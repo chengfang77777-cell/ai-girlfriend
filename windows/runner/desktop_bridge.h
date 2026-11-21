@@ -3,8 +3,14 @@
 
 #include <windows.h>
 
+#include <commdlg.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #include <mmsystem.h>
 #include <shellapi.h>
+#include <wincrypt.h>
+
+#include "silero_vad.h"
 
 #include <flutter/binary_messenger.h>
 #include <flutter/encodable_value.h>
@@ -61,6 +67,12 @@ class DesktopBridge {
                      std::vector<uint8_t>* thumb,
                      int* out_width,
                      int* out_height);
+  bool InitDxgiForMonitor(HMONITOR monitor);
+  void ReleaseDxgi();
+  bool CaptureMonitorDxgi(HMONITOR monitor,
+                          int target_width,
+                          int target_height,
+                          HBITMAP* out_bitmap);
 
   void SetPetMode(bool enabled, int width, int height, int x, int y,
                   bool has_position);
@@ -78,6 +90,19 @@ class DesktopBridge {
   bool MicStart();
   void MicStop();
   void OnMicData(WAVEHDR* header);
+
+  bool ProtectBytes(const std::vector<uint8_t>& plain,
+                    std::vector<uint8_t>* cipher);
+  bool UnprotectBytes(const std::vector<uint8_t>& cipher,
+                      std::vector<uint8_t>* plain);
+  std::optional<std::string> PickFile(const std::wstring& title,
+                                      const std::wstring& filter_spec);
+  std::optional<std::string> SaveFile(const std::wstring& title,
+                                      const std::wstring& default_name,
+                                      const std::wstring& filter_spec);
+  bool ReadClipboardImageJpeg(int max_width,
+                              int quality,
+                              std::vector<uint8_t>* jpeg);
 
   void Invoke(const char* method, flutter::EncodableValue argument);
 
@@ -108,6 +133,16 @@ class DesktopBridge {
   bool mic_running_ = false;
   std::array<WAVEHDR, kMicBufferCount> mic_headers_{};
   std::array<std::vector<char>, kMicBufferCount> mic_buffers_;
+  SileroVad silero_vad_;
+
+  // DXGI Desktop Duplication state (automatically falls back to GDI on error).
+  ID3D11Device* dxgi_device_ = nullptr;
+  ID3D11DeviceContext* dxgi_context_ = nullptr;
+  IDXGIOutputDuplication* dxgi_dupl_ = nullptr;
+  ID3D11Texture2D* dxgi_staging_ = nullptr;
+  HMONITOR dxgi_monitor_ = nullptr;
+  int dxgi_width_ = 0;
+  int dxgi_height_ = 0;
 };
 
 #endif  // RUNNER_DESKTOP_BRIDGE_H_

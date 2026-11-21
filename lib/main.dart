@@ -22,10 +22,9 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Hive.initFlutter();
 
-  globalStorageService = StorageService();
-  await globalStorageService.init();
-
   final desktopBridge = createDesktopBridge();
+  globalStorageService = StorageService();
+  await globalStorageService.init(bridge: desktopBridge);
   companionAutoStart = desktopBridge.isSupported;
   if (desktopBridge.isSupported) {
     // 语音对话的诊断日志（文档/ai_girlfriend_logs/voice.log）

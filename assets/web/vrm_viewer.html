@@ -19,6 +19,7 @@ body>canvas:not(#bg-canvas){position:relative;z-index:1}
 <script src="js/high-five.js"></script>
 <script src="js/gesture-library.js"></script>
 <script src="js/companion-background.js"></script>
+<script src="js/ambient-noise.js"></script>
 <script type="module">
 import * as THREE from 'three';
 import {OrbitControls} from '/js/OrbitControls.js';
@@ -638,6 +639,8 @@ controls.target.set(0,1.4,0);controls.enableDamping=true;controls.dampingFactor=
 controls.enableZoom=true;
 controls.minDistance=1.0;controls.maxDistance=4;controls.maxPolarAngle=Math.PI*0.6;
 controls.minPolarAngle=Math.PI*0.35;controls.update();
+window._cameraAnim=null;
+controls.addEventListener('start',()=>{window._cameraAnim=null;});
 
 // BEGIN WHEEL_ROUTING
 // Windows receives the modifier in Flutter; its WebView plugin forwards raw
@@ -645,6 +648,7 @@ controls.minPolarAngle=Math.PI*0.35;controls.update();
 const flutterWheelRouting = new URLSearchParams(window.location.search).get('wheelRouting') === 'flutter';
 window.zoomModelByWheel = function(deltaY) {
   if (!Number.isFinite(deltaY) || deltaY === 0) return;
+  window._cameraAnim = null;
   const offset = camera.position.clone().sub(controls.target);
   const distance = offset.length();
   if (distance === 0) return;
@@ -1163,6 +1167,13 @@ function animate(now){
   }
 
   _renderStats.rendered++;
+  if (window._cameraAnim) {
+    window._cameraAnim.t = Math.min(1, window._cameraAnim.t + dt * 4.5);
+    const ease = window._cameraAnim.t * window._cameraAnim.t * (3 - 2 * window._cameraAnim.t);
+    camera.position.lerpVectors(window._cameraAnim.fromPos, window._cameraAnim.toPos, ease);
+    controls.target.lerpVectors(window._cameraAnim.fromTarget, window._cameraAnim.toTarget, ease);
+    if (window._cameraAnim.t >= 1) window._cameraAnim = null;
+  }
   controls.update();
   updateSceneLight(dt);
 
@@ -1281,6 +1292,41 @@ window.onerror=(msg,src,line,col,err)=>{
 window.addEventListener('unhandledrejection',e=>{
   sendToFlutter('vrm_error:Promise:'+(e.reason?.message||e.reason));
 });
+
+window.setCameraPreset = preset => {
+  const presets = {
+    closeup: { pos: [0, 1.56, 1.25], target: [0, 1.52, 0] },
+    half: { pos: [0, 1.45, 2.5], target: [0, 1.4, 0] },
+    full: { pos: [0, 0.95, 3.6], target: [0, 0.85, 0] },
+  };
+  const spec = presets[preset] || presets.half;
+  window._cameraAnim = {
+    t: 0,
+    fromPos: camera.position.clone(),
+    fromTarget: controls.target.clone(),
+    toPos: new THREE.Vector3(...spec.pos),
+    toTarget: new THREE.Vector3(...spec.target),
+  };
+  return true;
+};
+window.capturePhoto = () => {
+  try {
+    renderer.render(scene, camera);
+    const glCanvas = renderer.domElement;
+    const bgCanvas = document.getElementById('bg-canvas');
+    const out = document.createElement('canvas');
+    out.width = glCanvas.width || window.innerWidth;
+    out.height = glCanvas.height || window.innerHeight;
+    const ctx = out.getContext('2d');
+    if (bgCanvas && bgCanvas.width > 0) ctx.drawImage(bgCanvas, 0, 0, out.width, out.height);
+    ctx.drawImage(glCanvas, 0, 0, out.width, out.height);
+    sendToFlutter('photo_data:' + out.toDataURL('image/png'));
+    return true;
+  } catch (e) {
+    sendToFlutter('vrm_error:Capture:' + (e?.message || e));
+    return false;
+  }
+};
 
 // Send ready message after page is fully loaded
 function sendReady() {
@@ -1422,14 +1468,24 @@ if (document.readyState === 'complete') {
       // Keep mouth ownership while it releases; updateLipSync hands it back.
     }
     function schedule(samples) {
+      var now = audioCtx.currentTime;
+      var recoveredGap = false;
+      if (!state.started || state.nextTime === 0) {
+        state.nextTime = now + 0.08;
+      } else if (state.nextTime < now + 0.005) {
+        // Real starvation/underrun: restart just ahead with a 3ms ramp so no click occurs.
+        state.nextTime = now + 0.04;
+        recoveredGap = true;
+      }
+      if (recoveredGap && samples.length > 0) {
+        var ramp = Math.min(samples.length, Math.round(rate * 0.003));
+        for (var r = 0; r < ramp; r++) samples[r] *= r / ramp;
+      }
       var buffer = audioCtx.createBuffer(1, samples.length, rate);
       buffer.copyToChannel(samples, 0);
       var source = audioCtx.createBufferSource();
       source.buffer = buffer;
       source.connect(analyser);
-      var now = audioCtx.currentTime;
-      // A small lead absorbs scheduling jitter; after a network gap restart just ahead of now.
-      if (state.nextTime < now + 0.02) state.nextTime = now + 0.05;
       source.start(state.nextTime);
       state.nextTime += buffer.duration;
       state.sources.push(source);
@@ -1456,7 +1512,8 @@ if (document.readyState === 'complete') {
       if (!response.ok || !response.body) throw new Error('HTTP ' + response.status);
       var reader = response.body.getReader();
       state.reader = reader;
-      var minSamples = Math.round(rate * 0.06);
+      var initialSamples = Math.round(rate * 0.24);
+      var minSamples = Math.round(rate * 0.12);
       var pending = [], pendingSamples = 0, carry = -1;
       function flush() {
         if (!pendingSamples) return;
@@ -1486,7 +1543,8 @@ if (document.readyState === 'complete') {
         for (var i = 0; i < count; i++) part[i] = view.getInt16(i * 2, true) / 32768;
         pending.push(part);
         pendingSamples += count;
-        if (pendingSamples >= minSamples) flush();
+        var threshold = state.started ? minSamples : initialSamples;
+        if (pendingSamples >= threshold) flush();
       }
       flush();
       state.done = true;

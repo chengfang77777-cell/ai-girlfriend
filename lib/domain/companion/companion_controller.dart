@@ -27,6 +27,7 @@ import 'screen_journal.dart';
 import 'screen_sense.dart';
 import 'companion_mode.dart';
 import 'voice_input.dart';
+import 'world_context.dart';
 
 /// 主页向陪伴控制器暴露的能力：谁在聊、现在忙不忙、怎么把一句话说出来。
 abstract class CompanionHost {
@@ -254,10 +255,11 @@ class CompanionController extends ChangeNotifier {
   }
 
   /// 现在的陪伴方式下，隔多久截一张图（用户在设置里调）。
-  Duration get shotInterval => Duration(
-      seconds: _mode == CompanionMode.game
-          ? _settings.gameShotSeconds
-          : _settings.workShotSeconds);
+  Duration get shotInterval => switch (_mode) {
+        CompanionMode.game => Duration(seconds: _settings.gameShotSeconds),
+        CompanionMode.watch => const Duration(seconds: 90),
+        _ => Duration(seconds: _settings.workShotSeconds),
+      };
 
   /// 截图间隔设得比默认节拍还短时，节拍跟着缩短，否则来不及按时截图。
   Duration get _tickPeriod {
@@ -559,7 +561,9 @@ class CompanionController extends ChangeNotifier {
     final due = _settings.memory ? memory.dueEvent(character.id, now) : null;
     // 她自己的作息、心情：普通聊天时，她在上课上班、或者正生着气，话少一些；按作息在睡觉时
     // 只说打招呼、早安晚安、记挂的事这几种一定要说的
-    final life = _settings.dailyLife ? DailyLife.at(character, now) : null;
+    final life = _settings.dailyLife
+        ? DailyLife.at(character, now, storage: storage)
+        : null;
     final feeling = _settings.moods ? mood.load(character.id) : null;
     var talkativeness = _mode.talkativeness(_settings.talkativeness);
     if (_mode == CompanionMode.chat) {
@@ -874,7 +878,7 @@ class CompanionController extends ChangeNotifier {
   }
 
   /// “此刻的情况”：时间、她看到的屏幕、她记得的事。放进提示词的第二条系统消息。
-  String buildSituation(String characterId) {
+  String buildSituation(String characterId, {String query = ''}) {
     final now = _clock();
     final buffer = StringBuffer()
       ..writeln('=== 此刻的情况（只有你知道，不要照着念出来）===')
@@ -892,11 +896,20 @@ class CompanionController extends ChangeNotifier {
     try {
       final about = UserProfile.load(storage).describe(now);
       if (about.isNotEmpty) buffer.writeln(about);
+      final worldLine = WorldContext.buildContextLine(storage, now: now);
+      if (worldLine.isNotEmpty) buffer.writeln(worldLine);
+      if (WorldContext.configuredCity(storage).isNotEmpty &&
+          WorldContext.cachedWeather(storage, now: now) == null) {
+        unawaited(WorldContext.refreshWeather(storage, now: now));
+      }
     } catch (error) {
       debugPrint('[Companion] user profile unavailable: $error');
     }
     final snapshot = sense.last;
-    if (!_seesScreen) buffer.writeln(notWatchingNote);
+    if (!_seesScreen) {
+      buffer.writeln(notWatchingNote);
+      if (_mode.brief != null) buffer.writeln(_mode.brief);
+    }
     final character = storage.getCharacter(characterId);
     // 屏幕上的事只在工作陪伴、游戏陪伴里才告诉她
     if (_seesScreen && snapshot != null) {
@@ -921,7 +934,7 @@ class CompanionController extends ChangeNotifier {
     if (_settings.dailyLife && character != null) {
       buffer
         ..writeln()
-        ..writeln(DailyLife.describe(character, now));
+        ..writeln(DailyLife.describe(character, now, storage: storage));
     }
     if (_settings.moods) {
       buffer
@@ -937,7 +950,14 @@ class CompanionController extends ChangeNotifier {
           ..writeln()
           ..writeln(plans);
       }
-      final remembered = memory.render(characterId);
+      final recentQuery = [
+        if (query.trim().isNotEmpty) query.trim(),
+        for (final m in history.length > 4
+            ? history.sublist(history.length - 4)
+            : history)
+          m.content,
+      ].join(' ');
+      final remembered = memory.render(characterId, query: recentQuery);
       if (remembered.isNotEmpty) {
         buffer
           ..writeln()
@@ -1048,7 +1068,7 @@ class CompanionController extends ChangeNotifier {
         debugPrint('[Companion] capture for chat failed: $error');
       }
     }
-    final situation = buildSituation(characterId);
+    final situation = buildSituation(characterId, query: userText);
     return (
       context: [situation, if (extra != null) extra, if (remembered != null) remembered]
           .join('\n\n'),

@@ -87,8 +87,23 @@ abstract class DesktopBridge {
   /// 从托盘图标弹一条通知（窗口最小化或藏起来时，应用里的提示看不到）。
   Future<void> notify(String title, String text);
 
+  /// 使用平台本机能力（如 Windows DPAPI）加密 / 解密本地敏感密钥字节。
+  Future<Uint8List?> protectBytes(Uint8List plain);
+  Future<Uint8List?> unprotectBytes(Uint8List cipher);
+
+  /// 调起系统原生文件打开/保存对话框；[filter] 格式为 `"描述|*.ext|全部|*.*"`。
+  Future<String?> pickFile({String title = '', String filter = ''});
+  Future<String?> saveFile(
+      {String title = '', String defaultName = '', String filter = ''});
+
+  /// 从系统剪贴板读取图片并压缩为 JPEG 字节（无图片时返回 null）。
+  Future<Uint8List?> readClipboardImage({int maxWidth = 1920, int quality = 85});
+
   /// 麦克风数据：16 kHz、单声道、16 位小端 PCM，每块约 100 毫秒。
   Stream<Uint8List> get micChunks;
+
+  /// 原生 Silero VAD 语音概率 [0.0, 1.0]；无原生 VAD 时为空流，退回本地能量判定。
+  Stream<double> get micVadProb;
 
   /// 按键说话键的按下（true）与松开（false）。
   Stream<bool> get pttKey;
@@ -136,7 +151,26 @@ class NoopDesktopBridge implements DesktopBridge {
   @override
   Future<void> notify(String title, String text) async {}
   @override
+  Future<Uint8List?> protectBytes(Uint8List plain) async => null;
+  @override
+  Future<Uint8List?> unprotectBytes(Uint8List cipher) async => null;
+  @override
+  Future<String?> pickFile({String title = '', String filter = ''}) async =>
+      null;
+  @override
+  Future<String?> saveFile(
+          {String title = '',
+          String defaultName = '',
+          String filter = ''}) async =>
+      null;
+  @override
+  Future<Uint8List?> readClipboardImage(
+          {int maxWidth = 1920, int quality = 85}) async =>
+      null;
+  @override
   Stream<Uint8List> get micChunks => const Stream.empty();
+  @override
+  Stream<double> get micVadProb => const Stream.empty();
   @override
   Stream<bool> get pttKey => const Stream.empty();
   @override
@@ -153,6 +187,7 @@ class WindowsDesktopBridge implements DesktopBridge {
   static const _channel = MethodChannel('ai_girlfriend/desktop');
 
   final _micChunks = StreamController<Uint8List>.broadcast();
+  final _micVadProb = StreamController<double>.broadcast();
   final _pttKey = StreamController<bool>.broadcast();
   final _trayCommands = StreamController<String>.broadcast();
 
@@ -161,6 +196,8 @@ class WindowsDesktopBridge implements DesktopBridge {
     switch (call.method) {
       case 'onMicChunk':
         if (argument is Uint8List) _micChunks.add(argument);
+      case 'onMicVad':
+        if (argument is num) _micVadProb.add(argument.toDouble());
       case 'onPttKey':
         if (argument is bool) _pttKey.add(argument);
       case 'onTrayCommand':
@@ -290,7 +327,36 @@ class WindowsDesktopBridge implements DesktopBridge {
   }
 
   @override
+  Future<Uint8List?> protectBytes(Uint8List plain) =>
+      _invoke<Uint8List>('protectBytes', {'data': plain});
+
+  @override
+  Future<Uint8List?> unprotectBytes(Uint8List cipher) =>
+      _invoke<Uint8List>('unprotectBytes', {'data': cipher});
+
+  @override
+  Future<String?> pickFile({String title = '', String filter = ''}) =>
+      _invoke<String>('pickFile', {'title': title, 'filter': filter});
+
+  @override
+  Future<String?> saveFile(
+          {String title = '', String defaultName = '', String filter = ''}) =>
+      _invoke<String>('saveFile', {
+        'title': title,
+        'defaultName': defaultName,
+        'filter': filter,
+      });
+
+  @override
+  Future<Uint8List?> readClipboardImage(
+          {int maxWidth = 1920, int quality = 85}) =>
+      _invoke<Uint8List>(
+          'readClipboardImage', {'maxWidth': maxWidth, 'quality': quality});
+
+  @override
   Stream<Uint8List> get micChunks => _micChunks.stream;
+  @override
+  Stream<double> get micVadProb => _micVadProb.stream;
   @override
   Stream<bool> get pttKey => _pttKey.stream;
   @override

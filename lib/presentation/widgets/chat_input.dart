@@ -4,11 +4,14 @@ import '../../core/theme.dart';
 
 /// Chat input widget with rounded text field and send button.
 ///
-/// Features a "说点什么吧..." hint, sage send button with
-/// paper plane icon, loading spinner while sending.
-/// Uses TextInputAction.send for keyboard submission.
+/// Supports optional image attachment (file pick + Ctrl+V paste) and stopping
+/// an active streaming generation via [onStop].
 class ChatInput extends StatefulWidget {
   final ValueChanged<String>? onSend;
+  final void Function(String text, Uint8List? imageBytes)? onSendWithImage;
+  final Future<Uint8List?> Function()? onPickImage;
+  final Future<Uint8List?> Function()? onPasteImage;
+  final VoidCallback? onStop;
   final bool isLoading;
   final String? errorMessage;
   final TextEditingController? controller;
@@ -16,6 +19,10 @@ class ChatInput extends StatefulWidget {
   const ChatInput({
     super.key,
     this.onSend,
+    this.onSendWithImage,
+    this.onPickImage,
+    this.onPasteImage,
+    this.onStop,
     this.isLoading = false,
     this.errorMessage,
     this.controller,
@@ -28,6 +35,7 @@ class ChatInput extends StatefulWidget {
 class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
   late TextEditingController _controller;
   late FocusNode _focusNode;
+  Uint8List? _pendingImage;
 
   @override
   void initState() {
@@ -83,17 +91,46 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  bool get _canSend => _controller.text.trim().isNotEmpty && !widget.isLoading;
+  bool get _canSend =>
+      (_controller.text.trim().isNotEmpty || _pendingImage != null) &&
+      !widget.isLoading;
 
   void _sendMessage() {
-    final text = _controller.text.trim();
     if (!_canSend) return;
+    final rawText = _controller.text.trim();
+    final image = _pendingImage;
+    final text = rawText.isNotEmpty ? rawText : '你看这张图';
 
     HapticFeedback.lightImpact();
-    widget.onSend?.call(text);
+    if (widget.onSendWithImage != null) {
+      widget.onSendWithImage!(text, image);
+    } else {
+      widget.onSend?.call(text);
+    }
     _controller.clear();
+    if (_pendingImage != null) {
+      setState(() => _pendingImage = null);
+    }
     // 保持输入框焦点
     _focusNode.requestFocus();
+  }
+
+  Future<void> _handlePickImage() async {
+    final picker = widget.onPickImage;
+    if (picker == null || widget.isLoading) return;
+    final bytes = await picker();
+    if (!mounted || bytes == null || bytes.isEmpty) return;
+    setState(() => _pendingImage = bytes);
+    _focusNode.requestFocus();
+  }
+
+  Future<bool> _handlePasteImageIfPresent() async {
+    final paster = widget.onPasteImage;
+    if (paster == null || widget.isLoading) return false;
+    final bytes = await paster();
+    if (!mounted || bytes == null || bytes.isEmpty) return false;
+    setState(() => _pendingImage = bytes);
+    return true;
   }
 
   @override
@@ -121,90 +158,189 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                 ),
               ),
             ),
+          if (_pendingImage != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8, left: 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.memory(
+                        _pendingImage!,
+                        width: 72,
+                        height: 72,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    Positioned(
+                      top: -6,
+                      right: -6,
+                      child: GestureDetector(
+                        onTap: () => setState(() => _pendingImage = null),
+                        child: Container(
+                          width: 20,
+                          height: 20,
+                          decoration: const BoxDecoration(
+                            color: Colors.black54,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.close,
+                              size: 13, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
+              if (widget.onPickImage != null) ...[
+                SizedBox(
+                  width: 40,
+                  height: 46,
+                  child: IconButton(
+                    tooltip: '发送图片（也支持 Ctrl+V 粘贴截图）',
+                    onPressed: widget.isLoading ? null : _handlePickImage,
+                    icon: const Icon(Icons.add_photo_alternate_outlined,
+                        size: 21, color: AppTheme.textSecondary),
+                  ),
+                ),
+                const SizedBox(width: 2),
+              ],
               // Text input field
               Expanded(
-                child: Container(
-                  constraints: const BoxConstraints(maxHeight: 120),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(.62),
-                    borderRadius: BorderRadius.circular(23),
-                    border: Border.all(
-                      color: _focusNode.hasFocus
-                          ? AppTheme.primaryColor
-                          : Colors.transparent,
-                      width: 1.2,
-                    ),
-                  ),
-                  child: TextField(
-                    controller: _controller,
-                    focusNode: _focusNode,
-                    autofocus: true,
-                    maxLines: null,
-                    textInputAction: TextInputAction.send,
-                    keyboardType: TextInputType.text,
-                    decoration: const InputDecoration(
-                      hintText: '说点什么吧...',
-                      hintStyle: TextStyle(
-                        color: AppTheme.textHint,
-                        fontSize: 15,
+                child: Shortcuts(
+                  shortcuts: widget.onPasteImage == null
+                      ? const <ShortcutActivator, Intent>{}
+                      : const {
+                          SingleActivator(LogicalKeyboardKey.keyV,
+                              control: true): PasteTextIntent(
+                              SelectionChangedCause.keyboard),
+                        },
+                  child: Actions(
+                    actions: {
+                      if (widget.onPasteImage != null)
+                        PasteTextIntent: CallbackAction<PasteTextIntent>(
+                          onInvoke: (intent) {
+                            _handlePasteImageIfPresent().then((handled) async {
+                              if (handled || !mounted) return;
+                              final data =
+                                  await Clipboard.getData('text/plain');
+                              final clip = data?.text;
+                              if (clip == null || clip.isEmpty || !mounted) {
+                                return;
+                              }
+                              final val = _controller.value;
+                              final sel = val.selection.isValid
+                                  ? val.selection
+                                  : TextSelection.collapsed(
+                                      offset: val.text.length);
+                              final nextText = val.text
+                                  .replaceRange(sel.start, sel.end, clip);
+                              _controller.value = TextEditingValue(
+                                text: nextText,
+                                selection: TextSelection.collapsed(
+                                    offset: sel.start + clip.length),
+                              );
+                            });
+                            return null;
+                          },
+                        ),
+                    },
+                    child: Container(
+                      constraints: const BoxConstraints(maxHeight: 120),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(.62),
+                        borderRadius: BorderRadius.circular(23),
+                        border: Border.all(
+                          color: _focusNode.hasFocus
+                              ? AppTheme.primaryColor
+                              : Colors.transparent,
+                          width: 1.2,
+                        ),
                       ),
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 13,
+                      child: TextField(
+                        controller: _controller,
+                        focusNode: _focusNode,
+                        autofocus: true,
+                        maxLines: null,
+                        textInputAction: TextInputAction.send,
+                        keyboardType: TextInputType.text,
+                        decoration: const InputDecoration(
+                          hintText: '说点什么吧...',
+                          hintStyle: TextStyle(
+                            color: AppTheme.textHint,
+                            fontSize: 15,
+                          ),
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 13,
+                          ),
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          filled: false,
+                        ),
+                        textCapitalization: TextCapitalization.sentences,
+                        // The default send action unfocuses before onSubmitted,
+                        // including when a blank/loading draft cannot be sent.
+                        onEditingComplete: _controller.clearComposing,
+                        onSubmitted: (_) => _sendMessage(),
+                        // Blank desktop clicks should not end typing. Other
+                        // fields and routes still request their own focus normally.
+                        onTapOutside: (_) {},
+                        style: const TextStyle(
+                          fontSize: 15,
+                          color: AppTheme.textPrimary,
+                        ),
                       ),
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      filled: false,
-                    ),
-                    textCapitalization: TextCapitalization.sentences,
-                    // The default send action unfocuses before onSubmitted,
-                    // including when a blank/loading draft cannot be sent.
-                    onEditingComplete: _controller.clearComposing,
-                    onSubmitted: (_) => _sendMessage(),
-                    // Blank desktop clicks should not end typing. Other
-                    // fields and routes still request their own focus normally.
-                    onTapOutside: (_) {},
-                    style: const TextStyle(
-                      fontSize: 15,
-                      color: AppTheme.textPrimary,
                     ),
                   ),
                 ),
               ),
               const SizedBox(width: 8),
-              // Send button
+              // Send / Stop button
               Container(
                 width: 46,
                 height: 46,
                 decoration: BoxDecoration(
-                  color: _canSend
-                      ? AppTheme.primaryColor
-                      : const Color(0x29787880),
+                  color: widget.isLoading && widget.onStop != null
+                      ? AppTheme.accentRose
+                      : _canSend
+                          ? AppTheme.primaryColor
+                          : const Color(0x29787880),
                   shape: BoxShape.circle,
                 ),
                 child: Tooltip(
-                  message: '发送消息',
+                  message:
+                      widget.isLoading && widget.onStop != null ? '停止生成' : '发送消息',
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
                       customBorder: const CircleBorder(),
-                      onTap: _canSend ? _sendMessage : null,
+                      onTap: widget.isLoading && widget.onStop != null
+                          ? widget.onStop
+                          : (_canSend ? _sendMessage : null),
                       child: Center(
                         child: widget.isLoading
-                            ? const SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.5,
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                    Colors.white,
-                                  ),
-                                ),
-                              )
+                            ? (widget.onStop != null
+                                ? const Icon(Icons.stop_rounded,
+                                    color: Colors.white, size: 22)
+                                : const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        Colors.white,
+                                      ),
+                                    ),
+                                  ))
                             : const Icon(
                                 Icons.arrow_upward_rounded,
                                 color: Colors.white,

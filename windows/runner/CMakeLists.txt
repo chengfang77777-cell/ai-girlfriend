@@ -10,6 +10,7 @@ add_executable(${BINARY_NAME} WIN32
   "desktop_bridge.cpp"
   "flutter_window.cpp"
   "main.cpp"
+  "silero_vad.cpp"
   "utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
@@ -35,9 +36,13 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
-# Desktop companion bridge: JPEG encoding (GDI+) and microphone capture (waveIn).
-target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib" "winmm.lib")
-target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+# Desktop companion bridge: JPEG encoding (GDI+), microphone capture (waveIn),
+# DPAPI encryption (Crypt32), DXGI desktop duplication (D3D11/DXGI), and file dialogs (Comdlg32).
+target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib" "winmm.lib" "crypt32.lib" "d3d11.lib" "dxgi.lib" "comdlg32.lib")
+target_include_directories(${BINARY_NAME} PRIVATE
+  "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/onnxruntime/include"
+)
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

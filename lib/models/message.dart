@@ -27,6 +27,12 @@ class Message {
   @HiveField(6)
   final String? action;
 
+  @HiveField(7)
+  final String? imagePath;
+
+  @HiveField(8)
+  final String? toolJson;
+
   const Message({
     required this.id,
     required this.characterId,
@@ -35,6 +41,8 @@ class Message {
     required this.timestamp,
     this.emotion = 'neutral',
     this.action,
+    this.imagePath,
+    this.toolJson,
   });
 
   /// Whether this message was sent by the user.
@@ -59,6 +67,9 @@ class Message {
     String? content,
     DateTime? timestamp,
     String? emotion,
+    String? action,
+    String? imagePath,
+    String? toolJson,
   }) {
     return Message(
       id: id ?? this.id,
@@ -67,6 +78,9 @@ class Message {
       content: content ?? this.content,
       timestamp: timestamp ?? this.timestamp,
       emotion: emotion ?? this.emotion,
+      action: action ?? this.action,
+      imagePath: imagePath ?? this.imagePath,
+      toolJson: toolJson ?? this.toolJson,
     );
   }
 

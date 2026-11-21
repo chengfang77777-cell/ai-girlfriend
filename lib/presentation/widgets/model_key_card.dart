@@ -132,7 +132,9 @@ class _ModelKeyCardState extends ConsumerState<ModelKeyCard> {
     final typed = _controller.text.trim();
     final key =
         typed.isNotEmpty ? typed : _keys.read(widget.role, _option.vendor);
-    if (key.isEmpty) {
+    final allowEmpty = _option.id == LlmProvider.customChatId ||
+        _option.id == LlmProvider.customVisionId;
+    if (key.isEmpty && !allowEmpty) {
       setState(() => _testResult = '还没有填密钥');
       return;
     }

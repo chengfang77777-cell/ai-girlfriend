@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants.dart';
@@ -5,6 +8,7 @@ import '../../core/theme.dart';
 import '../../core/backgrounds.dart';
 import '../../data/api_keys.dart';
 import '../../data/autostart.dart';
+import '../../data/backup_service.dart';
 import '../../data/deepseek_api.dart';
 import '../../data/doubao_tts.dart';
 import '../../data/llm_provider.dart';
@@ -19,9 +23,11 @@ import '../../domain/voice_provider.dart';
 import '../../domain/background_provider.dart';
 import '../../domain/companion/companion_controller.dart';
 import '../../domain/companion/companion_settings.dart';
+import '../../domain/companion/world_context.dart';
 import '../../models/character.dart';
 import '../../models/character_names.dart';
 import '../widgets/model_key_card.dart';
+import '../widgets/smooth_route.dart';
 import '../widgets/user_profile_card.dart';
 import 'memory_page.dart';
 
@@ -43,7 +49,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   // 桌面陪伴
   late TextEditingController _blockedAppsController;
   late TextEditingController _gameAppsController;
+  late TextEditingController _cityController;
   bool _autostart = false;
+  Timer? _autostartTimer;
 
   static const Map<String, String> _ttsVoices = {
     '冰糖': '冰糖 (温柔沉稳)',
@@ -60,18 +68,26 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         TextEditingController(text: companion.settings.blockedApps.join(', '));
     _gameAppsController =
         TextEditingController(text: companion.settings.gameApps.join(', '));
+    _cityController = TextEditingController(
+        text: WorldContext.configuredCity(ref.read(storageServiceProvider)));
+    _autostart = Autostart.cached ?? false;
     if (companion.started) {
-      Autostart.isEnabled().then((enabled) {
-        if (mounted) setState(() => _autostart = enabled);
+      // Defer registry lookup until after the 200ms route animation finishes.
+      _autostartTimer = Timer(const Duration(milliseconds: 250), () {
+        Autostart.isEnabled().then((enabled) {
+          if (mounted) setState(() => _autostart = enabled);
+        });
       });
     }
   }
 
   @override
   void dispose() {
+    _autostartTimer?.cancel();
     _doubaoSlotsController.dispose();
     _blockedAppsController.dispose();
     _gameAppsController.dispose();
+    _cityController.dispose();
     super.dispose();
   }
 
@@ -119,22 +135,40 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final noteStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
         color: Theme.of(context).colorScheme.onSurfaceVariant, height: 1.5);
 
+    final chatCustom = CustomLlmConfig.load(storage, forVision: false)
+        .toProvider(forVision: false);
+    final visionCustom = CustomLlmConfig.load(storage, forVision: true)
+        .toProvider(forVision: true);
+
     return [
       ModelKeyCard(
         icon: Icons.smart_toy_outlined,
         title: '语言模型',
         subtitle: '负责和你聊天。角色的性格与互动方式不随模型改变。',
         role: ModelRole.chat,
-        options: LlmProvider.chatModels.map(ModelOption.of).toList(),
+        options: [
+          ...LlmProvider.chatModels.map(ModelOption.of),
+          ModelOption.of(chatCustom),
+        ],
         selectedId: chat.id,
         onSelected: (id) async {
-          final next = LlmProvider.fromId(id);
+          final next = LlmProvider.fromId(id, storage: storage);
           await storage.setSetting(AppConstants.llmProviderKey, next.id);
           // 同步更新 Riverpod 状态，避免 Provider 缓存导致切换无效
           ref.read(llmProviderProvider.notifier).state = next;
         },
         onTest: (option, key) =>
-            _testChatModel(LlmProvider.fromId(option.id), key),
+            _testChatModel(LlmProvider.fromId(option.id, storage: storage), key),
+        child: chat.id == LlmProvider.customChatId
+            ? _CustomEndpointEditor(
+                forVision: false,
+                storage: storage,
+                onSaved: () {
+                  ref.read(customLlmVersionProvider.notifier).state++;
+                  _notice('已保存自定义语言模型端点');
+                },
+              )
+            : null,
       ),
       const SizedBox(height: 8),
       ModelKeyCard(
@@ -143,16 +177,29 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         subtitle: '只在「工作陪伴」「游戏陪伴」时用：截图发给它，由它写成文字记录给语言模型看。'
             '和语言模型选同一个时，聊天时她会直接看截图。',
         role: ModelRole.vision,
-        options: LlmProvider.visionModels.map(ModelOption.of).toList(),
+        options: [
+          ...LlmProvider.visionModels.map(ModelOption.of),
+          ModelOption.of(visionCustom),
+        ],
         selectedId: vision.id,
         onSelected: (id) async {
-          final next = LlmProvider.visionFromId(id);
+          final next = LlmProvider.visionFromId(id, storage: storage);
           if (next == null) return;
           await storage.setSetting(AppConstants.visionModelKey, next.id);
           ref.read(visionProviderProvider.notifier).state = next;
         },
         onTest: (option, key) =>
-            _testChatModel(LlmProvider.visionFromId(option.id)!, key),
+            _testChatModel(LlmProvider.visionFromId(option.id, storage: storage)!, key),
+        child: vision.id == LlmProvider.customVisionId
+            ? _CustomEndpointEditor(
+                forVision: true,
+                storage: storage,
+                onSaved: () {
+                  ref.read(customLlmVersionProvider.notifier).state++;
+                  _notice('已保存自定义识图模型端点');
+                },
+              )
+            : null,
       ),
       const SizedBox(height: 8),
       ModelKeyCard(
@@ -355,166 +402,235 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 960),
-              child: ListView(
-                padding: const EdgeInsets.all(24),
-                children: [
-                  Text('让陪伴更合心意',
+              child: Builder(builder: (context) {
+                final ttsEngine = ref.watch(ttsEngineIdProvider);
+                final companionStarted =
+                    ref.watch(companionControllerProvider).started;
+                final sections = <Widget Function()>[
+                  () => Text('让陪伴更合心意',
                       style: Theme.of(context).textTheme.headlineMedium),
-                  const SizedBox(height: 8),
-                  const Text('调整对话、声音和空间，保留你喜欢的相处方式。',
-                      style: TextStyle(color: AppTheme.textSecondary)),
-                  const SizedBox(height: 28),
-                  _sectionHeading('关于你', '告诉她你是谁，她才叫得出你的名字、记得你的日子'),
-                  const UserProfileCard(),
-                  const SizedBox(height: 16),
-
-                  _sectionHeading('模型与密钥',
-                      '语言、识图、语音各选各的模型、各填各的密钥，可以随意搭配；换模型时会带出之前填过的密钥'),
-                  ..._buildModelCards(),
-                  const SizedBox(height: 16),
-
-                  _sectionHeading('声音', '选择她的声音与朗读方式'),
-                  // Auto-play voice switch
-                  Card(
-                    child: SwitchListTile(
-                      title: const Text('自动朗读'),
-                      subtitle: const Text('AI 回复后自动朗读'),
-                      secondary: const Icon(Icons.volume_up),
-                      value: autoPlayVoice,
-                      onChanged: (value) {
-                        ref.read(autoPlayVoiceProvider.notifier).state = value;
-                        storage.setSetting(AppConstants.autoPlayKey, value);
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  _buildVoiceCard(),
-                  const SizedBox(height: 8),
-
-                  // TTS Voice selection（只有 MiMo 语音用得上）
-                  if (ref.watch(ttsEngineIdProvider) == TtsEngines.mimo)
-                    Card(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(24, 24, 24, 8),
-                          child: Row(
-                            children: [
-                              Icon(Icons.record_voice_over),
-                              SizedBox(width: 8),
-                              Text(
-                                '默认音色',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 15,
+                  () => const Padding(
+                        padding: EdgeInsets.only(top: 8, bottom: 28),
+                        child: Text('调整对话、声音和空间，保留你喜欢的相处方式。',
+                            style: TextStyle(color: AppTheme.textSecondary)),
+                      ),
+                  () => _sectionHeading('关于你', '告诉她你是谁，她才叫得出你的名字、记得你的日子'),
+                  () => const UserProfileCard(),
+                  () => Padding(
+                        padding: const EdgeInsets.only(top: 8, bottom: 16),
+                        child: Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _cityController,
+                                    decoration: const InputDecoration(
+                                      labelText: '所在城市（用于天气话题，可留空）',
+                                      hintText: '例如：北京 / 上海',
+                                      isDense: true,
+                                      prefixIcon: Icon(
+                                          Icons.wb_sunny_outlined,
+                                          size: 18),
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                FilledButton.tonal(
+                                  onPressed: () async {
+                                    final city = _cityController.text.trim();
+                                    await storage.setSetting(
+                                        WorldContext.citySettingKey, city);
+                                    if (city.isEmpty) {
+                                      _notice('已清空城市设置，不请求天气');
+                                      return;
+                                    }
+                                    final summary =
+                                        await WorldContext.refreshWeather(
+                                            storage);
+                                    if (!mounted) return;
+                                    _notice(summary != null
+                                        ? '已更新：$summary'
+                                        : '已保存城市，天气将在网络可用时更新');
+                                  },
+                                  child: const Text('保存城市'),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: Text(
-                            '预设角色有专属音色，此设置仅对未配置音色的自定义角色生效',
-                            style:
-                                Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
-                                    ),
+                      ),
+                  () => _sectionHeading('模型与密钥',
+                      '语言、识图、语音各选各的模型、各填各的密钥，可以随意搭配；换模型时会带出之前填过的密钥'),
+                  () => Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
+                          children: _buildModelCards(),
+                        ),
+                      ),
+                  () => _sectionHeading('声音', '选择她的声音与朗读方式'),
+                  () => Card(
+                        child: SwitchListTile(
+                          title: const Text('自动朗读'),
+                          subtitle: const Text('AI 回复后自动朗读'),
+                          secondary: const Icon(Icons.volume_up),
+                          value: autoPlayVoice,
+                          onChanged: (value) {
+                            ref.read(autoPlayVoiceProvider.notifier).state =
+                                value;
+                            storage.setSetting(AppConstants.autoPlayKey, value);
+                          },
+                        ),
+                      ),
+                  () => Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: _buildVoiceCard(),
+                      ),
+                  if (ttsEngine == TtsEngines.mimo)
+                    () => Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Card(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Padding(
+                                  padding: EdgeInsets.fromLTRB(24, 24, 24, 8),
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.record_voice_over),
+                                      SizedBox(width: 8),
+                                      Text(
+                                        '默认音色',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 15,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 24),
+                                  child: Text(
+                                    '预设角色有专属音色，此设置仅对未配置音色的自定义角色生效',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                ..._ttsVoices.entries.map(
+                                  (entry) => RadioListTile<String>(
+                                    title: Text(entry.value),
+                                    value: entry.key,
+                                    groupValue: currentVoice,
+                                    onChanged: (value) {
+                                      if (value != null) {
+                                        storage.setSetting(
+                                            AppConstants.ttsVoiceKey, value);
+                                        setState(() {});
+                                      }
+                                    },
+                                    activeColor: colorScheme.primary,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                        const SizedBox(height: 8),
-                        ..._ttsVoices.entries.map(
-                          (entry) => RadioListTile<String>(
-                            title: Text(entry.value),
-                            value: entry.key,
-                            groupValue: currentVoice,
-                            onChanged: (value) {
-                              if (value != null) {
-                                storage.setSetting(
-                                    AppConstants.ttsVoiceKey, value);
-                                setState(() {});
-                              }
-                            },
-                            activeColor: colorScheme.primary,
+                  () => const SizedBox(height: 16),
+                  if (companionStarted) ...[
+                    () =>
+                        _sectionHeading('桌面陪伴', '让她看得到屏幕、听得到你，并在合适的时候先开口'),
+                    () => Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            children: _buildCompanionCards(),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  if (ref.watch(companionControllerProvider).started) ...[
-                    _sectionHeading('桌面陪伴', '让她看得到屏幕、听得到你，并在合适的时候先开口'),
-                    ..._buildCompanionCards(),
-                    const SizedBox(height: 16),
                   ],
-
-                  _sectionHeading('陪伴空间', '选择与你此刻心情相配的背景'),
-                  _buildBackgroundCard(),
-                  const SizedBox(height: 28),
-                  _sectionHeading('应用与数据', '应用信息与聊天记录'),
-                  // About section
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
+                  () => _sectionHeading('陪伴空间', '选择与你此刻心情相配的背景'),
+                  () => Padding(
+                        padding: const EdgeInsets.only(bottom: 28),
+                        child: _buildBackgroundCard(),
+                      ),
+                  () => _sectionHeading('应用与数据', '应用信息与聊天记录'),
+                  () => Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(Icons.info_outline,
-                                  color: colorScheme.primary),
-                              const SizedBox(width: 8),
-                              Text(
-                                '关于',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .titleMedium
-                                    ?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                              Row(
+                                children: [
+                                  Icon(Icons.info_outline,
+                                      color: colorScheme.primary),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '关于',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium
+                                        ?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                  ),
+                                ],
                               ),
+                              const SizedBox(height: 16),
+                              _buildInfoRow('应用名称', 'AI 女友', colorScheme),
+                              const Divider(),
+                              _buildInfoRow('版本', '1.0.0', colorScheme),
+                              const Divider(),
+                              _buildInfoRow(
+                                  'AI 模型',
+                                  '${currentProvider.name} ${currentProvider.model}',
+                                  colorScheme),
+                              const Divider(),
+                              _buildInfoRow('SDK', 'Flutter 3.2+', colorScheme),
                             ],
                           ),
-                          const SizedBox(height: 16),
-                          _buildInfoRow('应用名称', 'AI 女友', colorScheme),
-                          const Divider(),
-                          _buildInfoRow('版本', '1.0.0', colorScheme),
-                          const Divider(),
-                          _buildInfoRow(
-                              'AI 模型',
-                              '${currentProvider.name} ${currentProvider.model}',
-                              colorScheme),
-                          const Divider(),
-                          _buildInfoRow('SDK', 'Flutter 3.2+', colorScheme),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // 危险操作：清除所有聊天记录
-                  Card(
-                    child: ListTile(
-                      leading:
-                          Icon(Icons.delete_sweep, color: colorScheme.error),
-                      title: Text(
-                        '清除所有聊天记录',
-                        style: TextStyle(
-                          color: colorScheme.error,
-                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                      subtitle: const Text('删除全部角色的对话记录，此操作不可恢复'),
-                      onTap: () {
-                        _showClearAllConfirmation();
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                ],
-              ))),
+                  () => Padding(
+                        padding: const EdgeInsets.only(top: 16),
+                        child: _buildBackupCard(),
+                      ),
+                  () => Padding(
+                        padding: const EdgeInsets.only(top: 16, bottom: 32),
+                        child: Card(
+                          child: ListTile(
+                            leading: Icon(Icons.delete_sweep,
+                                color: colorScheme.error),
+                            title: Text(
+                              '清除所有聊天记录',
+                              style: TextStyle(
+                                color: colorScheme.error,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            subtitle: const Text('删除全部角色的对话记录，此操作不可恢复'),
+                            onTap: _showClearAllConfirmation,
+                          ),
+                        ),
+                      ),
+                ];
+                return ListView.builder(
+                  padding: const EdgeInsets.all(24),
+                  cacheExtent: 600,
+                  itemCount: sections.length,
+                  itemBuilder: (context, index) => sections[index](),
+                );
+              }))),
     );
   }
 
@@ -642,8 +758,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             title: const Text('她记得的事'),
             subtitle: const Text('看看她记住了什么：可以改、可以删，也可以手动加一条；你说过要发生的事也在这里'),
             trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const MemoryPage())),
+            onTap: () => Navigator.of(context)
+                .push(smoothPageRoute<void>(const MemoryPage())),
           ),
           SwitchListTile(
             secondary: const Icon(Icons.more_horiz_rounded),
@@ -698,7 +814,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ListTile(
             leading: const Icon(Icons.keyboard_voice_outlined),
             title: const Text('按键说话'),
-            subtitle: const Text('按住说话、松开发送，在游戏里也能用；语音识别走小米 MiMo'),
+            subtitle: const Text('按住说话、松开发送，在游戏里也能用；配合原生 Silero VAD 降噪，使用上方所选语音识别引擎'),
             trailing: DropdownButton<int>(
               value: CompanionSettings.pushToTalkKeys
                       .containsKey(settings.pushToTalkKey)
@@ -778,9 +894,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ListTile(
             leading: const Icon(Icons.receipt_long_outlined),
             title: const Text('今天的模型用量'),
-            subtitle: Text('${usage.requests} 次请求，'
-                '输入 ${usage.promptTokens} / 输出 ${usage.completionTokens} Token'
-                '${provider.id == LlmProvider.mimo.id && vision.id == LlmProvider.mimo.id ? '，按 MiMo 标价约 ¥${usage.estimatedYuanOnMimoFlash.toStringAsFixed(3)}（未计缓存折扣）' : ''}'),
+            subtitle: Builder(builder: (_) {
+              final yuan = usage.estimatedYuanFor(provider.id);
+              final costNote = yuan == null
+                  ? '（自定义/本地端点）'
+                  : '，按${provider.vendorName}标价约 ¥${yuan.toStringAsFixed(3)}（未计缓存折扣）';
+              return Text('${usage.requests} 次请求，'
+                  '输入 ${usage.promptTokens} / 输出 ${usage.completionTokens} Token$costNote');
+            }),
           ),
           SwitchListTile(
             secondary: const Icon(Icons.power_settings_new_rounded),
@@ -1057,6 +1178,103 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     );
   }
 
+  bool _backupIncludeKeys = false;
+
+  Future<void> _exportBackup() async {
+    final bridge = ref.read(desktopBridgeProvider);
+    final now = DateTime.now();
+    final dateTag =
+        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+    final path = await bridge.saveFile(
+      title: '导出应用数据备份',
+      defaultName: 'ai_girlfriend_backup_$dateTag.json',
+      filter: 'JSON 备份 (*.json)|*.json|所有文件 (*.*)|*.*',
+    );
+    if (path == null || path.isEmpty) return;
+    try {
+      final jsonStr = BackupService(ref.read(storageServiceProvider))
+          .exportJson(includeApiKeys: _backupIncludeKeys);
+      await File(path).writeAsString(jsonStr, flush: true);
+      if (!mounted) return;
+      _notice('数据备份已导出到：$path');
+    } catch (e) {
+      _notice('导出失败：$e');
+    }
+  }
+
+  Future<void> _importBackup() async {
+    final bridge = ref.read(desktopBridgeProvider);
+    final path = await bridge.pickFile(
+      title: '选择备份文件导入',
+      filter: 'JSON 备份 (*.json)|*.json|所有文件 (*.*)|*.*',
+    );
+    if (path == null || path.isEmpty) return;
+    try {
+      final raw = await File(path).readAsString();
+      final res = await BackupService(ref.read(storageServiceProvider))
+          .importJson(raw, overwrite: false);
+      ref.read(characterNotifierProvider.notifier).refresh();
+      ref.read(messageRefreshProvider.notifier).state++;
+      ref.read(apiKeysVersionProvider.notifier).state++;
+      ref.read(customLlmVersionProvider.notifier).state++;
+      loadBackgroundChoice(ref);
+      if (!mounted) return;
+      _notice('已导入 ${res.characters} 个自定义角色、${res.messages} 条消息、${res.settings} 项设置');
+    } catch (e) {
+      _notice('导入失败：$e');
+    }
+  }
+
+  Widget _buildBackupCard() {
+    final bridge = ref.watch(desktopBridgeProvider);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Icon(Icons.backup_outlined,
+                  color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: 8),
+              const Text('数据备份与迁移',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+            ]),
+            const SizedBox(height: 6),
+            Text(
+              '导出角色设定、聊天记录、长期记忆、日记、心情亲密度及陪伴设置，换设备时可一键恢复。',
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('导出时包含 API Key'),
+              subtitle: const Text('默认关闭，避免在备份文件中保存明文密钥'),
+              value: _backupIncludeKeys,
+              onChanged: (v) => setState(() => _backupIncludeKeys = v),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: bridge.isSupported ? _exportBackup : null,
+                  icon: const Icon(Icons.upload_file_outlined, size: 18),
+                  label: const Text('导出 JSON 备份'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: bridge.isSupported ? _importBackup : null,
+                  icon: const Icon(Icons.download_outlined, size: 18),
+                  label: const Text('导入合并备份'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildInfoRow(String label, String value, ColorScheme colorScheme) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -1078,6 +1296,106 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           )),
         ],
       ),
+    );
+  }
+}
+
+/// 自定义 OpenAI 兼容端点表单卡片内嵌编辑器（支持 Ollama / LM Studio / OpenRouter 等）。
+class _CustomEndpointEditor extends StatefulWidget {
+  const _CustomEndpointEditor({
+    required this.forVision,
+    required this.storage,
+    required this.onSaved,
+  });
+
+  final bool forVision;
+  final dynamic storage;
+  final VoidCallback onSaved;
+
+  @override
+  State<_CustomEndpointEditor> createState() => _CustomEndpointEditorState();
+}
+
+class _CustomEndpointEditorState extends State<_CustomEndpointEditor> {
+  late TextEditingController _baseUrlCtrl;
+  late TextEditingController _modelCtrl;
+  late bool _supportsVision;
+  late bool _disableThinking;
+
+  @override
+  void initState() {
+    super.initState();
+    final cfg = CustomLlmConfig.load(widget.storage, forVision: widget.forVision);
+    _baseUrlCtrl = TextEditingController(text: cfg.baseUrl);
+    _modelCtrl = TextEditingController(text: cfg.model);
+    _supportsVision = cfg.supportsVision;
+    _disableThinking = cfg.disableThinking;
+  }
+
+  @override
+  void dispose() {
+    _baseUrlCtrl.dispose();
+    _modelCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final cfg = CustomLlmConfig(
+      name: widget.forVision ? '自定义识图（OpenAI / Ollama）' : '自定义（OpenAI / Ollama）',
+      baseUrl: _baseUrlCtrl.text,
+      model: _modelCtrl.text,
+      supportsVision: widget.forVision ? true : _supportsVision,
+      disableThinking: _disableThinking,
+    );
+    await cfg.save(widget.storage, forVision: widget.forVision);
+    widget.onSaved();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _baseUrlCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Base URL（含 /v1）',
+            hintText: '如 http://127.0.0.1:11434/v1 或 https://openrouter.ai/api/v1',
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _modelCtrl,
+          decoration: const InputDecoration(
+            labelText: '模型名 (Model)',
+            hintText: '如 qwen2.5:7b / llama3.2 / openai/gpt-4o-mini',
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (!widget.forVision)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('此模型支持看图 (Vision)'),
+            value: _supportsVision,
+            onChanged: (v) => setState(() => _supportsVision = v),
+          ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('关闭深度思考 (thinking: disabled)'),
+          subtitle: const Text('适配部分默认开启推理的兼容端点'),
+          value: _disableThinking,
+          onChanged: (v) => setState(() => _disableThinking = v),
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: FilledButton.tonal(
+            onPressed: _save,
+            child: const Text('保存端点配置'),
+          ),
+        ),
+      ],
     );
   }
 }

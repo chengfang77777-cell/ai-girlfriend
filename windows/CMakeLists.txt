@@ -87,6 +87,19 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# Bundle ONNX Runtime shared libraries for native Silero VAD inference.
+set(ORT_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/lib")
+if(EXISTS "${ORT_LIB_DIR}/onnxruntime.dll")
+  install(FILES "${ORT_LIB_DIR}/onnxruntime.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+if(EXISTS "${ORT_LIB_DIR}/onnxruntime_providers_shared.dll")
+  install(FILES "${ORT_LIB_DIR}/onnxruntime_providers_shared.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

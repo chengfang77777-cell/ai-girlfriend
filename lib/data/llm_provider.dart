@@ -1,4 +1,5 @@
 import '../core/constants.dart';
+import 'storage_service.dart';
 
 /// 对话 / 识图模型的接入配置。
 ///
@@ -95,7 +96,23 @@ class LlmProvider {
     'mimo': '小米 MiMo',
     'dashscope': '阿里云百炼',
     'doubao_speech': '豆包语音',
+    'custom_chat': '自定义端点',
+    'custom_vision': '自定义识图端点',
   };
+
+  static const String customChatId = 'custom_chat';
+  static const String customVisionId = 'custom_vision';
+
+  /// 是否允许空 API Key（用于 Ollama / LM Studio 等本地地址，或显式无鉴权本地服务）。
+  bool get allowsEmptyKey {
+    final uri = Uri.tryParse(baseUrl);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    return host == 'localhost' ||
+        host == '127.0.0.1' ||
+        host == '::1' ||
+        host.endsWith('.local');
+  }
 
   /// DeepSeek V4.1 Flash（默认语言模型）。
   /// 官方现在的模型名是 `deepseek-flash`（旧名 `deepseek-chat` 也会被路由到它），
@@ -224,8 +241,15 @@ class LlmProvider {
   /// 可选的语言模型（保留旧名字，等同于 [chatModels]）
   static const List<LlmProvider> all = chatModels;
 
-  /// 按 id 解析语言模型，未知值回退到 DeepSeek
-  static LlmProvider fromId(String? id) {
+  /// 按 id 解析语言模型，未知值回退到 DeepSeek。
+  /// 若 [id] 为 [customChatId] 且提供了 [storage]，则从本地配置读取自定义 OpenAI 兼容端点。
+  static LlmProvider fromId(String? id, {StorageService? storage}) {
+    if (id == customChatId) {
+      final cfg = storage == null
+          ? CustomLlmConfig.defaultChat()
+          : CustomLlmConfig.load(storage, forVision: false);
+      return cfg.toProvider(forVision: false);
+    }
     for (final provider in chatModels) {
       if (provider.id == id) return provider;
     }
@@ -233,7 +257,13 @@ class LlmProvider {
   }
 
   /// 按 id 解析识图模型；没存过或认不出时返回 null（由调用方决定默认值）。
-  static LlmProvider? visionFromId(String? id) {
+  static LlmProvider? visionFromId(String? id, {StorageService? storage}) {
+    if (id == customVisionId) {
+      final cfg = storage == null
+          ? CustomLlmConfig.defaultVision()
+          : CustomLlmConfig.load(storage, forVision: true);
+      return cfg.toProvider(forVision: true);
+    }
     for (final provider in visionModels) {
       if (provider.id == id) return provider;
     }
@@ -248,4 +278,100 @@ class LlmProvider {
     }
     return arkLite;
   }
+}
+
+/// 自定义 OpenAI 兼容端点配置（支持 Ollama / LM Studio / OpenRouter / Gemini / 中转服务）。
+class CustomLlmConfig {
+  const CustomLlmConfig({
+    required this.name,
+    required this.baseUrl,
+    required this.model,
+    this.supportsVision = false,
+    this.disableThinking = false,
+  });
+
+  final String name;
+  final String baseUrl;
+  final String model;
+  final bool supportsVision;
+  final bool disableThinking;
+
+  static const chatKey = 'custom_chat_llm_v1';
+  static const visionKey = 'custom_vision_llm_v1';
+
+  factory CustomLlmConfig.defaultChat() => const CustomLlmConfig(
+        name: '自定义（OpenAI / Ollama）',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        model: 'qwen2.5:7b',
+        supportsVision: false,
+        disableThinking: false,
+      );
+
+  factory CustomLlmConfig.defaultVision() => const CustomLlmConfig(
+        name: '自定义识图（OpenAI / Ollama）',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        model: 'qwen2.5vl:7b',
+        supportsVision: true,
+        disableThinking: false,
+      );
+
+  static String normalizeBaseUrl(String raw) {
+    var trimmed = raw.trim();
+    while (trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    if (trimmed.endsWith('/chat/completions')) {
+      trimmed = trimmed.substring(0, trimmed.length - '/chat/completions'.length);
+    }
+    return trimmed;
+  }
+
+  factory CustomLlmConfig.load(StorageService storage,
+      {required bool forVision}) {
+    final fallback =
+        forVision ? CustomLlmConfig.defaultVision() : CustomLlmConfig.defaultChat();
+    final raw =
+        storage.getSetting<dynamic>(forVision ? visionKey : chatKey);
+    if (raw is! Map) return fallback;
+    String str(String k, String def) =>
+        raw[k] is String && (raw[k] as String).trim().isNotEmpty
+            ? (raw[k] as String).trim()
+            : def;
+    return CustomLlmConfig(
+      name: str('name', fallback.name),
+      baseUrl: normalizeBaseUrl(str('baseUrl', fallback.baseUrl)),
+      model: str('model', fallback.model),
+      supportsVision:
+          forVision ? true : (raw['supportsVision'] == true),
+      disableThinking: raw['disableThinking'] == true,
+    );
+  }
+
+  Future<void> save(StorageService storage, {required bool forVision}) =>
+      storage.setSetting(forVision ? visionKey : chatKey, {
+        'name': name.trim().isEmpty
+            ? (forVision ? '自定义识图端点' : '自定义对话端点')
+            : name.trim(),
+        'baseUrl': normalizeBaseUrl(baseUrl),
+        'model': model.trim(),
+        'supportsVision': forVision ? true : supportsVision,
+        'disableThinking': disableThinking,
+      });
+
+  LlmProvider toProvider({required bool forVision}) => LlmProvider(
+        id: forVision ? LlmProvider.customVisionId : LlmProvider.customChatId,
+        name: name.trim().isEmpty
+            ? (forVision ? '自定义识图（OpenAI / Ollama）' : '自定义（OpenAI / Ollama）')
+            : name.trim(),
+        description: 'OpenAI 兼容接口（${normalizeBaseUrl(baseUrl)} · $model）'
+            '${baseUrl.contains('127.0.0.1') || baseUrl.contains('localhost') ? '；本地端点可不填密钥' : ''}',
+        vendor: forVision ? 'custom_vision' : 'custom_chat',
+        baseUrl: normalizeBaseUrl(baseUrl),
+        model: model.trim(),
+        useApiKeyHeader: false,
+        useMaxCompletionTokens: false,
+        supportsVision: forVision ? true : supportsVision,
+        supportsChat: !forVision,
+        disableThinking: disableThinking,
+      );
 }

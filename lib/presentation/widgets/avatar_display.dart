@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
+import '../../data/custom_vrm_store.dart';
 import '../../domain/audio_playback.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -86,6 +87,9 @@ class AvatarDisplay extends StatefulWidget {
   /// 你摸了摸她的头（`pat`）或戳了戳她的脸（`poke`）；第二个参数是这一小会儿里连着碰了几下。
   final void Function(String kind, int count)? onTouch;
 
+  /// 3D 拍照棚生成的 `data:image/png;base64,...` 回调。
+  final ValueChanged<String>? onPhotoData;
+
   const AvatarDisplay({
     super.key,
     required this.characterName,
@@ -106,6 +110,7 @@ class AvatarDisplay extends StatefulWidget {
     this.moodValence = 0,
     this.moodTone = '',
     this.onTouch,
+    this.onPhotoData,
   });
 
   @override
@@ -169,6 +174,27 @@ class _AvatarDisplayState extends State<AvatarDisplay>
 
   Future<void> celebrateStudyCompletion(String? replyId) =>
       _runScript('window.celebrateStudyCompletion?.(${jsonEncode(replyId)});');
+
+  Future<void> celebrateBackground() =>
+      _runScript('window.companionBackground?.celebrate?.();');
+
+  Future<void> setAmbientTrack(String id, bool enabled, double volume) =>
+      _runScript(
+          'window.ambientNoise?.setTrack(${jsonEncode(id)}, $enabled, ${volume.clamp(0.0, 1.0).toStringAsFixed(3)});');
+
+  Future<void> setAmbientMaster(double volume) => _runScript(
+      'window.ambientNoise?.setMasterVolume(${volume.clamp(0.0, 1.0).toStringAsFixed(3)});');
+
+  Future<void> setAmbientTimer(int minutes) =>
+      _runScript('window.ambientNoise?.setTimerMinutes($minutes);');
+
+  Future<void> stopAllAmbient() =>
+      _runScript('window.ambientNoise?.stopAll();');
+
+  Future<void> setCameraPreset(String preset) =>
+      _runScript('window.setCameraPreset?.(${jsonEncode(preset)});');
+
+  Future<void> capturePhoto() => _runScript('window.capturePhoto?.();');
 
   Future<void> _applyStudyQuiet() async {
     try {
@@ -556,7 +582,8 @@ class _AvatarDisplayState extends State<AvatarDisplay>
         'eye-life.js',
         'presence.js',
         'scene-light.js',
-        'companion-background.js'
+        'companion-background.js',
+        'ambient-noise.js',
       ]) {
         final data = await rootBundle.load('assets/web/js/$name');
         await File('${jsDir.path}/$name')
@@ -570,30 +597,6 @@ class _AvatarDisplayState extends State<AvatarDisplay>
         await _syncAsset('assets/animations/$f', File('${animDir.path}/$f'),
             checkTime: true);
       }
-      // 复制 wlipsync-processor.js (lip-sync AudioWorklet)
-      final lipsyncFile = File('assets/web/js/wlipsync-processor.js');
-      if (await lipsyncFile.exists()) {
-        final data =
-            await rootBundle.load('assets/web/js/wlipsync-processor.js');
-        await File('${jsDir.path}/wlipsync-processor.js')
-            .writeAsBytes(data.buffer.asUint8List());
-        debugPrint('VRM: Copied wlipsync-processor.js');
-      }
-      // 复制 services 目录 (gesture-engine.js, ws-blendshape-client.js)
-      final servicesDir = Directory('${vrmDir.path}/services');
-      if (!await servicesDir.exists()) {
-        await servicesDir.create(recursive: true);
-      }
-      for (final svcName in ['gesture-engine.js', 'ws-blendshape-client.js']) {
-        try {
-          final data = await rootBundle.load('assets/web/services/$svcName');
-          await File('${servicesDir.path}/$svcName')
-              .writeAsBytes(data.buffer.asUint8List());
-          debugPrint('VRM: Copied service: $svcName');
-        } catch (e) {
-          debugPrint('VRM: Service file not found: $svcName ($e)');
-        }
-      }
       // 强制覆盖 HTML
       final html = await rootBundle.loadString('assets/web/vrm_viewer.html');
       await File('${vrmDir.path}/viewer.html').writeAsString(html);
@@ -601,44 +604,59 @@ class _AvatarDisplayState extends State<AvatarDisplay>
 
       // Start server
       if (_server == null) {
+        final rootCanonical = vrmDir.resolveSymbolicLinksSync();
         Future<shelf.Response> handler(shelf.Request request) async {
-            final live = _liveAudio.remove(request.url.path);
-            if (live != null) {
-              // 流式语音：收到一块转发一块，不等凑满缓冲区
-              return shelf.Response.ok(live.audio, headers: {
-                'Content-Type': live.mime,
-                'Access-Control-Allow-Origin': '*',
-                'Cache-Control': 'no-store',
-              }, context: {
-                'shelf.io.buffer_output': false
-              });
+          final corsOrigin = 'http://127.0.0.1:$_port';
+          final live = _liveAudio.remove(request.url.path);
+          if (live != null) {
+            // 流式语音：收到一块转发一块，不等凑满缓冲区
+            return shelf.Response.ok(live.audio, headers: {
+              'Content-Type': live.mime,
+              'Access-Control-Allow-Origin': corsOrigin,
+              'Cache-Control': 'no-store',
+            }, context: {
+              'shelf.io.buffer_output': false
+            });
+          }
+          final segments = request.url.pathSegments;
+          if (segments.isEmpty ||
+              segments.any((s) => s.isEmpty || s == '.' || s == '..' || s.contains(':') || s.contains('\\'))) {
+            return shelf.Response.forbidden('');
+          }
+          final p = '${vrmDir.path}/${segments.join('/')}';
+          final f = File(p);
+          debugPrint('VRM Server: Request for: ${request.url.path}');
+          if (await f.exists()) {
+            final resolved = f.resolveSymbolicLinksSync();
+            final prefix = rootCanonical.endsWith(Platform.pathSeparator)
+                ? rootCanonical
+                : '$rootCanonical${Platform.pathSeparator}';
+            if (!resolved.startsWith(prefix)) {
+              return shelf.Response.forbidden('');
             }
-            final p = '${vrmDir.path}/${request.url.pathSegments.join('/')}';
-            final f = File(p);
-            debugPrint('VRM Server: Request for: ${request.url.path}');
-            if (await f.exists()) {
-              final bytes = await f.readAsBytes();
-              final mime = p.endsWith('.vrm')
-                  ? 'application/octet-stream'
-                  : p.endsWith('.vrma')
-                      ? 'application/octet-stream'
-                      : p.endsWith('.js')
-                          ? 'application/javascript'
-                          : p.endsWith('.html')
-                              ? 'text/html; charset=utf-8'
-                              : p.endsWith('.wav')
-                                  ? 'audio/wav'
-                                  : p.endsWith('.mp3')
-                                      ? 'audio/mpeg'
-                                      : 'text/plain';
-              return shelf.Response.ok(bytes, headers: {
-                'Content-Type': mime,
-                'Access-Control-Allow-Origin': '*',
-                'Cache-Control': 'no-store',
-              });
-            }
-            debugPrint('VRM Server: File not found: $p');
-            return shelf.Response.notFound('');
+            final length = await f.length();
+            final mime = p.endsWith('.vrm')
+                ? 'application/octet-stream'
+                : p.endsWith('.vrma')
+                    ? 'application/octet-stream'
+                    : p.endsWith('.js')
+                        ? 'application/javascript'
+                        : p.endsWith('.html')
+                            ? 'text/html; charset=utf-8'
+                            : p.endsWith('.wav')
+                                ? 'audio/wav'
+                                : p.endsWith('.mp3')
+                                    ? 'audio/mpeg'
+                                    : 'text/plain';
+            return shelf.Response.ok(f.openRead(), headers: {
+              'Content-Type': mime,
+              'Content-Length': '$length',
+              'Access-Control-Allow-Origin': corsOrigin,
+              'Cache-Control': 'no-store',
+            });
+          }
+          debugPrint('VRM Server: File not found: $p');
+          return shelf.Response.notFound('');
         }
 
         // 端口由系统随机分配，偶尔会分到浏览器内核禁用的端口（例如 6000），
@@ -663,16 +681,9 @@ class _AvatarDisplayState extends State<AvatarDisplay>
         debugPrint('VRM: Server started on port: $_port');
       }
 
-      // 优先使用 modelPath，否则按角色名查找，最后默认 senpai
-      String modelFile;
-      if (widget.modelPath != null && widget.modelPath!.isNotEmpty) {
-        final extracted = widget.modelPath!.split('/').last;
-        modelFile = extracted.isNotEmpty
-            ? extracted
-            : (_charModels[widget.characterName] ?? 'senpai.vrm');
-      } else {
-        modelFile = _charModels[widget.characterName] ?? 'senpai.vrm';
-      }
+      // 优先使用 modelPath（支持内置与 custom/*.vrm 导入路径），否则按角色名查找
+      final modelFile = CustomVrmStore.resolveServePath(
+          widget.modelPath, widget.characterName, _charModels);
       final base = 'http://127.0.0.1:$_port';
 
       debugPrint('VRM: Loading viewer from: $base/viewer.html');
@@ -694,6 +705,10 @@ class _AvatarDisplayState extends State<AvatarDisplay>
         }
 
         _webMessageSub = _windowsCtrl!.webMessage.listen((message) {
+          if (message is String && message.startsWith('photo_data:')) {
+            widget.onPhotoData?.call(message.substring('photo_data:'.length));
+            return;
+          }
           if (message is String) _handleInteractionMessage(message);
           debugPrint('VRM: Message from Windows WebView: $message');
           if (message is String) _playback?.handle(message);
@@ -749,6 +764,11 @@ class _AvatarDisplayState extends State<AvatarDisplay>
             },
           ))
           ..addJavaScriptChannel('flutter', onMessageReceived: (msg) {
+            if (msg.message.startsWith('photo_data:')) {
+              widget.onPhotoData
+                  ?.call(msg.message.substring('photo_data:'.length));
+              return;
+            }
             _handleInteractionMessage(msg.message);
             debugPrint('VRM: Message from Mobile WebView: ${msg.message}');
             _playback?.handle(msg.message);
@@ -842,7 +862,8 @@ class _AvatarDisplayState extends State<AvatarDisplay>
       unawaited(_applyStudyQuiet());
       unawaited(_applyStageInset());
     }
-    if (old.characterName != widget.characterName) {
+    if (old.characterName != widget.characterName ||
+        old.modelPath != widget.modelPath) {
       _reloadModel();
       return;
     }
@@ -876,15 +897,8 @@ class _AvatarDisplayState extends State<AvatarDisplay>
       _lastError = '';
     });
     _armLoadTimeout();
-    String m;
-    if (widget.modelPath != null && widget.modelPath!.isNotEmpty) {
-      final extracted = widget.modelPath!.split('/').last;
-      m = extracted.isNotEmpty
-          ? extracted
-          : (_charModels[widget.characterName] ?? 'senpai.vrm');
-    } else {
-      m = _charModels[widget.characterName] ?? 'senpai.vrm';
-    }
+    final m = CustomVrmStore.resolveServePath(
+        widget.modelPath, widget.characterName, _charModels);
     final url = 'http://127.0.0.1:$_port/$m';
 
     final script = 'window._characterName=${_js(widget.characterName)};'

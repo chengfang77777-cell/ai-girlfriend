@@ -1,4 +1,28 @@
+import 'dart:convert';
+
+import '../../data/storage_service.dart';
 import '../../models/character.dart';
+
+/// 自定义作息单条时段。
+class DailySlot {
+  const DailySlot({
+    required this.start,
+    required this.flag,
+    required this.doing,
+  });
+
+  final String start; // HH:MM
+  final String flag; // z | b | -
+  final String doing;
+
+  String formatLine() => '$start $flag $doing';
+
+  Map<String, String> toJson() => {
+        'start': start,
+        'flag': flag,
+        'doing': doing,
+      };
+}
 
 /// 她自己的作息（B5）：每个角色一张按时段排的日程，工作日和周末各一张。
 ///
@@ -185,8 +209,88 @@ class DailyLife {
     '23:30 - 准备睡了',
   ];
 
-  static List<String> _table(Character character, DateTime day) {
-    final weekend = day.weekday >= DateTime.saturday;
+  static const customKeyPrefix = 'custom_schedule_v1:';
+
+  static List<String>? loadCustom(StorageService? storage, String characterId) {
+    if (storage == null) return null;
+    try {
+      final raw = storage.getSetting<dynamic>('$customKeyPrefix$characterId');
+      if (raw is! List) return null;
+      final list = raw.whereType<String>().where((s) => s.trim().isNotEmpty).toList();
+      return list.isEmpty ? null : list;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveCustom(
+      StorageService storage, String characterId, List<DailySlot> slots) async {
+    if (slots.isEmpty) return;
+    final lines = [for (final s in slots) s.formatLine()];
+    await storage.setSetting('$customKeyPrefix$characterId', lines);
+  }
+
+  /// 解析 AI 生成的作息 JSON（支持 ```json 包裹或纯 JSON 数组 / {"slots": [...]}）。
+  static List<DailySlot>? parseScheduleJson(String raw) {
+    var text = raw.trim();
+    final fence = RegExp(r'```(?:json)?\s*([\s\S]*?)\s*```').firstMatch(text);
+    if (fence != null) text = fence.group(1)!.trim();
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {
+      final arrMatch = RegExp(r'\[[\s\S]*\]').firstMatch(text);
+      if (arrMatch == null) return null;
+      try {
+        decoded = jsonDecode(arrMatch.group(0)!);
+      } catch (_) {
+        return null;
+      }
+    }
+    final list = decoded is List
+        ? decoded
+        : (decoded is Map && decoded['slots'] is List)
+            ? decoded['slots'] as List
+            : null;
+    if (list == null || list.isEmpty) return null;
+
+    final timeRe = RegExp(r'^([01]?\d|2[0-3]):([0-5]\d)$');
+    final parsed = <(int, DailySlot)>[];
+    for (final item in list) {
+      if (item is! Map) continue;
+      final startRaw = (item['start'] ?? '').toString().trim();
+      final m = timeRe.firstMatch(startRaw);
+      if (m == null) continue;
+      final hh = int.parse(m.group(1)!);
+      final mm = int.parse(m.group(2)!);
+      final normalizedStart =
+          '${hh.toString().padLeft(2, '0')}:${mm.toString().padLeft(2, '0')}';
+      final rawFlag = (item['flag'] ?? '-').toString().trim().toLowerCase();
+      final flag = (rawFlag == 'z' || rawFlag == 'b') ? rawFlag : '-';
+      final doing = (item['doing'] ?? '')
+          .toString()
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (doing.isEmpty) continue;
+      parsed.add((
+        hh * 60 + mm,
+        DailySlot(
+          start: normalizedStart,
+          flag: flag,
+          doing: doing.length > 80 ? doing.substring(0, 80) : doing,
+        ),
+      ));
+    }
+    if (parsed.length < 3) return null;
+    parsed.sort((a, b) => a.$1.compareTo(b.$1));
+    return [for (final p in parsed.take(12)) p.$2];
+  }
+
+  static List<String> _table(Character character, DateTime now,
+      {StorageService? storage}) {
+    final saved = loadCustom(storage, character.id);
+    if (saved != null) return saved;
+    final weekend = now.weekday >= DateTime.saturday;
     final custom = !_weekday.containsKey(character.id);
     if (custom) return weekend ? _genericWeekend : _generic;
     final rest = _weekend[character.id];
@@ -194,10 +298,12 @@ class DailyLife {
   }
 
   /// 这一刻她在做什么，以及今天早些时候、接下来。
-  static LifeNow at(Character character, DateTime now) {
+  static LifeNow at(Character character, DateTime now,
+      {StorageService? storage}) {
+    final savedCustom = loadCustom(storage, character.id);
     final minutes = now.hour * 60 + now.minute;
     final slots = [
-      for (final (i, line) in _table(character, now).indexed)
+      for (final (i, line) in _table(character, now, storage: storage).indexed)
         _Slot.parse(line, i),
     ]..sort((a, b) => a.start.compareTo(b.start));
     // 0 点之后、第一段之前（比如 00:10 而第一段是 00:30 睡觉）算在最后一段里
@@ -217,13 +323,14 @@ class DailyLife {
       busy: current.busy,
       earlier: earlier,
       next: next == null ? null : '${_clock(slots[next].start)} ${text(next)}',
-      custom: !_weekday.containsKey(character.id),
+      custom: savedCustom == null && !_weekday.containsKey(character.id),
     );
   }
 
   /// 写进“此刻的情况”。
-  static String describe(Character character, DateTime now) {
-    final life = at(character, now);
+  static String describe(Character character, DateTime now,
+      {StorageService? storage}) {
+    final life = at(character, now, storage: storage);
     final buffer = StringBuffer('=== 你今天的生活（说起自己在做什么时要和这个对得上）===\n');
     if (life.asleep) {
       buffer.writeln('按你的作息，这个点你本来已经睡了。我这时候找你，你是还没睡着或者被我吵醒了：'

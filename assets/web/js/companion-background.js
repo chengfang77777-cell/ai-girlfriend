@@ -958,6 +958,20 @@
       if(disposed) return;disposed=true;listeners.forEach(remove=>remove());sprites.clear();blooms=[];trail=[];press=null;
       if(resizeTimer!==null) {environment.clearTimeout(resizeTimer);resizeTimer=null;}
     }
+    function celebrate() {
+      if(disposed||reduced||quiet) return false;
+      for(let i=0;i<5;i++) {
+        blooms.push({
+          u:0.2+i*0.15+(random()-0.5)*0.06,
+          v:0.26+(i%2)*0.16+(random()-0.5)*0.06,
+          born:effectTime+i*0.08,
+          phase:random()*TAU
+        });
+      }
+      blooms=blooms.slice(-10);
+      dirty=true;
+      return true;
+    }
     resize(options.width||environment?.innerWidth||800,options.height||environment?.innerHeight||600,
       options.dpr||environment?.devicePixelRatio||1);
     if(options.motionMode) setMotionMode(options.motionMode);
@@ -971,7 +985,7 @@
     listen(doc,'pointerleave',leavePointer);
     listen(preference,'change',event=>{if(motionMode==='system')setReducedMotion(event.matches);});
     listen(environment,'pagehide',dispose);
-    return {setTheme,resize,frame,setPointer,setReducedMotion,setMotionMode,dispose,
+    return {setTheme,resize,frame,setPointer,setReducedMotion,setMotionMode,celebrate,dispose,
       setQuiet:value=>{quiet=!!value;if(quiet){blooms=[];trail=[];press=null;}},
       getState:()=>({id,time,frames,motion,motionMode,reducedMotion:reduced,transition,particles:particles.length,
         hover,blooms:blooms.length,trail:trail.length,

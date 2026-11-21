@@ -32,10 +32,38 @@ class MemoryStorage implements StorageService {
     messages.add(message);
   }
 
+  @override
+  Future<void> addMessages(List<Message> list) async {
+    messages.addAll(list);
+  }
+
+  @override
+  Future<void> clearAllMessages() async {
+    messages.clear();
+  }
+
   final characters = <String, Character>{testCharacter.id: testCharacter};
 
   @override
   Character? getCharacter(String id) => characters[id];
+
+  @override
+  List<Character> getAllCharacters() => characters.values.toList();
+
+  @override
+  List<Character> getCustomCharacters() =>
+      characters.values.where((c) => !c.isPreset).toList();
+
+  @override
+  Future<void> addCharacter(Character character) async {
+    characters[character.id] = character;
+  }
+
+  @override
+  Future<void> deleteCharacter(String id) async {
+    characters.remove(id);
+    messages.removeWhere((m) => m.characterId == id);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -56,6 +84,7 @@ class FakeBridge extends NoopDesktopBridge {
   int micStarts = 0;
   int micStops = 0;
   final mic = StreamController<Uint8List>.broadcast(sync: true);
+  final micVad = StreamController<double>.broadcast(sync: true);
 
   @override
   bool get isSupported => true;
@@ -97,6 +126,8 @@ class FakeBridge extends NoopDesktopBridge {
 
   @override
   Stream<Uint8List> get micChunks => mic.stream;
+  @override
+  Stream<double> get micVadProb => micVad.stream;
 }
 
 const testCharacter = Character(

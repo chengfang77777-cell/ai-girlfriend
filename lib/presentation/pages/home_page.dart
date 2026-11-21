@@ -1,14 +1,17 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, File, Platform;
 import 'dart:convert';
 import 'dart:math' show Random, sin, min;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 import '../../core/constants.dart';
 import '../../core/reply_bubbles.dart';
 import '../../core/theme.dart';
-import '../../data/deepseek_api.dart' show ApiRequestException;
+import '../../data/deepseek_api.dart'
+    show ApiRequestException, CancelToken, CancelledException;
+import '../../data/user_profile.dart';
 import '../../data/voice_log.dart';
 import '../../domain/character_provider.dart';
 import '../../domain/chat_provider.dart';
@@ -17,10 +20,12 @@ import '../../domain/background_provider.dart';
 import '../../domain/companion/companion_controller.dart';
 import '../../domain/companion/companion_mode.dart';
 import '../../domain/companion/companion_settings.dart';
+import '../../domain/companion/companion_tools.dart';
 import '../../domain/companion/voice_input.dart';
 import '../../models/character.dart';
 import '../../models/character_names.dart';
 import '../../models/message.dart';
+import '../widgets/ambient_noise_panel.dart';
 import '../widgets/avatar_display.dart'
     if (dart.library.html) '../widgets/avatar_display_web.dart';
 import '../widgets/chat_bubble.dart';
@@ -28,13 +33,15 @@ import '../widgets/chat_input.dart';
 import '../widgets/chat_wheel_region.dart';
 import '../widgets/glass.dart';
 import '../widgets/high_five_control.dart';
+import '../widgets/photo_studio_overlay.dart';
+import '../widgets/smooth_route.dart';
 import '../widgets/study_panel.dart';
 import '../widgets/study_music_panel.dart';
 import 'character_list_page.dart';
 import 'settings_page.dart';
 
-/// 主页顶部的四种陪伴方式。
-enum _HomeMode { chat, work, game, study }
+/// 主页顶部的陪伴方式。
+enum _HomeMode { chat, work, game, watch, study }
 
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({super.key});
@@ -236,7 +243,7 @@ class _HomePageState extends ConsumerState<HomePage>
   int _sendsInFlight = 0;
 
   /// 语言模型过了这么久还没写出第一个字，她先“嗯……”一声（声音接在同一句话前面）。
-  static const _thinkingSoundDelay = Duration(milliseconds: 1300);
+  static const _thinkingSoundDelay = Duration(milliseconds: 2200);
 
   /// 先应的那一声。念出来的只是语气，不进聊天记录。
   static const _thinkingSounds = ['嗯…', '唔…', '嗯，'];
@@ -272,15 +279,46 @@ class _HomePageState extends ConsumerState<HomePage>
   /// 聊天面板收起：只留最新一句和输入框，把舞台让给她
   bool _chatCollapsed = false;
 
+  /// 流式请求取消令牌（点停止按钮中断正在进行的生成）
+  CancelToken? _activeCancelToken;
+
+  /// 聊天记录关键词搜索
+  bool _searchingChat = false;
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
+
+  /// 环境白噪音、节日纪念日庆祝与 3D 拍照棚状态
+  final AmbientNoiseController _ambientController = AmbientNoiseController();
+  final List<Timer> _toolTimers = [];
+  bool _celebrationDismissed = false;
+  bool _celebratedOnce = false;
+  bool _photoStudioMode = false;
+  String _studioCamera = 'half';
+  String _studioEmotion = 'happy';
+  String _studioAction = 'talk';
+  bool _capturingPhoto = false;
+  bool _subpageOpen = false;
+
+  Future<void> _openSubpage(Widget page) async {
+    if (_subpageOpen) return;
+    setState(() => _subpageOpen = true);
+    try {
+      await Navigator.of(context).push(smoothPageRoute<void>(page));
+    } finally {
+      if (mounted) setState(() => _subpageOpen = false);
+    }
+  }
+
   _HomeMode get _homeMode => _studyMode
       ? _HomeMode.study
       : switch (_companion.mode) {
           CompanionMode.work => _HomeMode.work,
           CompanionMode.game => _HomeMode.game,
+          CompanionMode.watch => _HomeMode.watch,
           CompanionMode.chat => _HomeMode.chat,
         };
 
-  /// 切换陪伴方式。工作陪伴、游戏陪伴一点下去就开始看屏幕，所以每次都明确提示。
+  /// 切换陪伴方式。工作/游戏/看剧会看屏幕。
   Future<void> _selectMode(_HomeMode next) async {
     if (next == _homeMode || ref.read(isSendingProvider)) return;
     if (next == _HomeMode.study) {
@@ -291,6 +329,7 @@ class _HomePageState extends ConsumerState<HomePage>
     final target = switch (next) {
       _HomeMode.work => CompanionMode.work,
       _HomeMode.game => CompanionMode.game,
+      _HomeMode.watch => CompanionMode.watch,
       _ => CompanionMode.chat,
     };
     if (_companion.started && !await _companion.setMode(target)) return;
@@ -308,9 +347,160 @@ class _HomePageState extends ConsumerState<HomePage>
                 : '游戏陪伴开始了，但自动朗读是关着的——藏起来之后你会听不到我，请先在设置里打开。');
       case CompanionMode.work:
         showCompanionNotice('工作陪伴开始了：我会隔一会儿看一眼屏幕，安静地陪着你。');
+      case CompanionMode.watch:
+        showCompanionNotice('看剧陪伴开始了：我会隔一会儿看一眼画面，轻声陪你一起看。');
       case CompanionMode.chat:
         showCompanionNotice('已经不看屏幕了。');
     }
+  }
+
+  void _openAmbientNoiseSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (_) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: AmbientNoiseSheet(
+          controller: _ambientController,
+          onTrackChanged: (id, enabled, volume) async {
+            await (_avatarKey.currentState as dynamic)
+                ?.setAmbientTrack(id, enabled, volume);
+          },
+          onMasterChanged: (volume) async {
+            await (_avatarKey.currentState as dynamic)
+                ?.setAmbientMaster(volume);
+          },
+          onTimerChanged: (minutes) async {
+            await (_avatarKey.currentState as dynamic)?.setAmbientTimer(minutes);
+          },
+          onStopAll: () async {
+            await (_avatarKey.currentState as dynamic)?.stopAllAmbient();
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onPhotoData(String dataUrl) async {
+    if (!mounted) return;
+    setState(() => _capturingPhoto = false);
+    try {
+      final clean =
+          dataUrl.replaceFirst(RegExp(r'^data:image/[^;]+;base64,'), '');
+      final bytes = base64Decode(clean);
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final defaultName = 'ai_girlfriend_$ts.png';
+      String? targetPath;
+      if (_companion.bridge.isSupported) {
+        targetPath = await _companion.bridge.saveFile(
+          title: '保存 3D 合影照片',
+          defaultName: defaultName,
+          filter: 'PNG 图片 (*.png)|*.png',
+        );
+        if (targetPath == null || targetPath.isEmpty) return;
+      } else {
+        final docs = await getApplicationDocumentsDirectory();
+        final dir = Directory(
+            '${docs.path}${Platform.pathSeparator}ai_girlfriend_photos');
+        if (!await dir.exists()) await dir.create(recursive: true);
+        targetPath = '${dir.path}${Platform.pathSeparator}$defaultName';
+      }
+      await File(targetPath).writeAsBytes(bytes, flush: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('照片已保存：$targetPath')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('保存照片失败：$e')),
+      );
+    }
+  }
+
+  Future<void> _executeToolCall(
+      CompanionToolCall call, Character character) async {
+    if (!mounted) return;
+    switch (call.name) {
+      case 'set_timer':
+        final minutes = call.args['minutes'] as int;
+        final label = (call.args['label'] as String?) ?? '计时结束';
+        late final Timer timer;
+        timer = Timer(Duration(minutes: minutes), () {
+          _toolTimers.remove(timer);
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('计时到点：$label（$minutes 分钟）')),
+          );
+          unawaited(_companion.bridge.notify('AI 女友', '$label（$minutes 分钟计时到点啦）'));
+          if (ref.read(autoPlayVoiceProvider)) {
+            _speakLine(character, '$minutes分钟到啦，$label。');
+          }
+        });
+        _toolTimers.add(timer);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已开启 $minutes 分钟倒计时：$label')),
+        );
+      case 'add_reminder':
+        final text = call.args['text'] as String;
+        final date = call.args['date'] as String?;
+        final part = (call.args['part'] as String?) ?? '';
+        await _companion.memory
+            .addEvent(character.id, text: text, date: date, part: part);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已添到日程提醒：$text')),
+        );
+      case 'change_background':
+        saveBackgroundChoice(ref, call.args['id'] as String);
+      case 'switch_mode':
+        final target = switch (call.args['mode'] as String) {
+          'work' => _HomeMode.work,
+          'game' => _HomeMode.game,
+          'watch' => _HomeMode.watch,
+          'study' => _HomeMode.study,
+          _ => _HomeMode.chat,
+        };
+        await _selectMode(target);
+      case 'toggle_white_noise':
+        final track = call.args['track'] as String;
+        final enabled = call.args['enabled'] as bool;
+        if (track == 'all') {
+          if (!enabled) {
+            _ambientController.stopAllLocal();
+            unawaited((_avatarKey.currentState as dynamic)?.stopAllAmbient()
+                as Future<void>?);
+          } else {
+            _ambientController.setTrackLocal('rain', enabled: true, volume: 0.6);
+            unawaited((_avatarKey.currentState as dynamic)
+                ?.setAmbientTrack('rain', true, 0.6) as Future<void>?);
+          }
+        } else {
+          final vol = _ambientController.trackOf(track).volume;
+          _ambientController.setTrackLocal(track, enabled: enabled);
+          unawaited((_avatarKey.currentState as dynamic)
+              ?.setAmbientTrack(track, enabled, vol) as Future<void>?);
+        }
+    }
+  }
+
+  String? _celebrationText() {
+    if (_celebrationDismissed) return null;
+    final profile = UserProfile.load(ref.read(storageServiceProvider));
+    final now = DateTime.now();
+    if (profile.hasBirthday && profile.daysToBirthday(now) == 0) {
+      return '今天是你的生日，生日快乐！快和她分享这份喜悦吧。';
+    }
+    final days = profile.daysTogether(now);
+    final ann = profile.anniversary;
+    if (days != null &&
+        days > 0 &&
+        (days % 100 == 0 ||
+            (ann != null && ann.month == now.month && ann.day == now.day))) {
+      return '今天是你们相伴的第 $days 天，纪念日快乐！';
+    }
+    return null;
   }
   final ScrollController _studyScrollController = ScrollController();
 
@@ -440,10 +630,17 @@ class _HomePageState extends ConsumerState<HomePage>
   @override
   void dispose() {
     if (identical(_companion.host, this)) _companion.host = null;
+    _activeCancelToken?.cancel();
+    for (final t in _toolTimers) {
+      t.cancel();
+    }
+    _toolTimers.clear();
     _petBubbleTimer?.cancel();
     _attentiveTimer?.cancel();
     _scrollController.dispose();
     _studyScrollController.dispose();
+    _searchController.dispose();
+    _ambientController.dispose();
     _inputController.removeListener(_onDraftChanged);
     _inputController.dispose();
     _liveReply.dispose();
@@ -575,7 +772,77 @@ class _HomePageState extends ConsumerState<HomePage>
     await _sendMessage(message.content);
   }
 
-  Future<void> _sendMessage(String text) async {
+  Future<Uint8List?> _pickChatImage() async {
+    final path = await _companion.bridge.pickFile(
+      title: '选择要发送的图片',
+      filter: '图片文件 (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp',
+    );
+    if (path == null || path.isEmpty) return null;
+    try {
+      final bytes = await File(path).readAsBytes();
+      return bytes.isEmpty ? null : bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Uint8List?> _pasteChatImage() async {
+    if (!_companion.bridge.isSupported) return null;
+    return _companion.bridge.readClipboardImage();
+  }
+
+  void _stopGeneration() {
+    _activeCancelToken?.cancel();
+    ++_replyGeneration;
+    _reactionId = null;
+    ref.read(voiceNotifierProvider.notifier).stop();
+    _stopAvatarAudio();
+  }
+
+  Future<String?> _saveChatImage(String id, Uint8List bytes) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final imgDir =
+          Directory('${dir.path}${Platform.pathSeparator}chat_images');
+      if (!await imgDir.exists()) await imgDir.create(recursive: true);
+      final file = File('${imgDir.path}${Platform.pathSeparator}$id.jpg');
+      await file.writeAsBytes(bytes, flush: true);
+      return file.path;
+    } catch (e) {
+      debugPrint('[HomePage] Save chat image failed: $e');
+      return null;
+    }
+  }
+
+  Future<void> _regenerateFromAiMessage(Message aiMessage) async {
+    final character = ref.read(currentCharacterProvider);
+    if (character == null || ref.read(isSendingProvider)) return;
+    final list = ref.read(currentMessagesProvider);
+    final idx = list.indexWhere((m) => m.id == aiMessage.id);
+    if (idx <= 0) return;
+    Message? prevUser;
+    for (var i = idx - 1; i >= 0; i--) {
+      if (list[i].isUser) {
+        prevUser = list[i];
+        break;
+      }
+    }
+    if (prevUser == null) return;
+    Uint8List? imageBytes;
+    if (prevUser.imagePath != null && prevUser.imagePath!.isNotEmpty) {
+      final f = File(prevUser.imagePath!);
+      if (await f.exists()) imageBytes = await f.readAsBytes();
+    }
+    final chat = ref.read(chatNotifierProvider.notifier);
+    // 删除该 AI 回复与原用户消息后重新发送
+    await chat.deleteMessage(character.id, aiMessage.id);
+    await chat.deleteMessage(character.id, prevUser.id);
+    if (!mounted) return;
+    ref.read(messageRefreshProvider.notifier).state++;
+    await _sendMessage(prevUser.content, attachedImage: imageBytes);
+  }
+
+  Future<void> _sendMessage(String text, {Uint8List? attachedImage}) async {
     final character = ref.read(currentCharacterProvider);
     if (character == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -597,6 +864,8 @@ class _HomePageState extends ConsumerState<HomePage>
     // 语音插话时会同时有两条在等回复：按个数算，先结束的那条不会把状态提前清掉
     _sendsInFlight++;
     ref.read(isSendingProvider.notifier).state = true;
+    final cancelToken = CancelToken();
+    _activeCancelToken = cancelToken;
     final replyWatch = Stopwatch()..start();
     var loggedFirstWords = false;
     VoiceLog.write('[回复] 发出：${text.length > 30 ? '${text.substring(0, 30)}…' : text}');
@@ -612,8 +881,14 @@ class _HomePageState extends ConsumerState<HomePage>
     Timer? thinkingTimer;
 
     try {
+      String? savedImagePath;
+      if (attachedImage != null && attachedImage.isNotEmpty) {
+        savedImagePath = await _saveChatImage(
+            '${DateTime.now().millisecondsSinceEpoch}_img', attachedImage);
+      }
       // 先把你这句话存下来、显示出来，再去准备别的（看屏幕、等回复都要好几秒）
-      userMessage = await chat.addUserMessage(character.id, text);
+      userMessage = await chat.addUserMessage(character.id, text,
+          imagePath: savedImagePath);
       if (!mounted || userMessage == null) return;
       ref.read(messageRefreshProvider.notifier).state++;
       _scrollToBottom(force: true);
@@ -642,6 +917,22 @@ class _HomePageState extends ConsumerState<HomePage>
       // 这句话在指屏幕上的东西时再附一张当前截图。未启用时两者都为空。
       final preparation = await _companion.prepareChat(text, character.id);
       if (!mounted) return;
+
+      Uint8List? finalImage = attachedImage ?? preparation.image;
+      String? extraContext = preparation.context;
+      if (attachedImage != null && !api.supportsVision) {
+        final visionApi = ref.read(visionApiProvider);
+        if (visionApi != null) {
+          final desc = await visionApi.lookCloser(attachedImage, question: text);
+          if (desc != null && desc.trim().isNotEmpty) {
+            extraContext = [
+              if (extraContext != null && extraContext.isNotEmpty) extraContext,
+              '=== 我随消息发了一张图片 ===\n你看到了图片内容：$desc\n请自然结合这张图的内容来回答我。',
+            ].join('\n\n');
+          }
+        }
+        finalImage = null;
+      }
       // 她想得久的时候先应一声：过了 1.3 秒模型还没写出第一个字，就往这句话的语音前面
       // 送一个“嗯…”。只在边写边读时有（声音和后面的话是同一次合成，语气连得上）；
       // 不是每次都应，也不连着两句都应。
@@ -661,8 +952,9 @@ class _HomePageState extends ConsumerState<HomePage>
       }
       final aiMessage = await chat.requestReply(
         userMessage,
-        extraContext: preparation.context,
-        imageJpeg: preparation.image,
+        extraContext: extraContext,
+        imageJpeg: finalImage,
+        cancelToken: cancelToken,
         // 她还在生你的气时，不会下一句就笑着回你（你在道歉、哄她除外）
         emotionFilter: (emotion) =>
             _companion.moodEmotion(character.id, emotion, text),
@@ -717,18 +1009,27 @@ class _HomePageState extends ConsumerState<HomePage>
       if (aiMessage != null) {
         _companion.afterReply(character);
         if (generation == _replyGeneration) _showPetBubble(aiMessage.content);
+        if (aiMessage.toolJson != null) {
+          final call = CompanionToolParser.parseJsonString(aiMessage.toolJson);
+          if (call != null) {
+            unawaited(_executeToolCall(call, character));
+          }
+        }
       }
 
       // TTS + 情绪/动作触发动画
       if (aiMessage != null &&
           generation == _replyGeneration &&
           ref.read(currentCharacterIdProvider) == character.id) {
-        // 由DeepSeek的 action 字段驱动身体动作（emotion 驱动面部表情）
-        // 流式时表情动作已经提前触发过；只有事后补出了动作（模型给的是 talk、
-        // 整句话里意思很明确）或者流式没走通时才再触发一次
-        if (!metaSeen ||
-            earlyAction != aiMessage.action ||
-            earlyEmotion != aiMessage.emotion) {
+        // 已经在流式元信息阶段触发过有效动作且表情未变时，不再半途重复加载动作切片（防止播音期掉帧/卡顿）
+        final alreadyActed = metaSeen &&
+            earlyAction != null &&
+            earlyAction != 'talk' &&
+            earlyEmotion == aiMessage.emotion;
+        if (!alreadyActed &&
+            (!metaSeen ||
+                earlyAction != aiMessage.action ||
+                earlyEmotion != aiMessage.emotion)) {
           _triggerAction(aiMessage.action, aiMessage.emotion);
         }
 
@@ -759,6 +1060,28 @@ class _HomePageState extends ConsumerState<HomePage>
                 emotion: aiMessage.emotion,
               );
         }
+      }
+    } on CancelledException {
+      feed?.cancel();
+      if (liveToken == _liveToken) {
+        final partial = _liveReply.value.trim();
+        _liveReply.value = '';
+        if (partial.isNotEmpty) {
+          final partialMsg = Message(
+            id: '${DateTime.now().millisecondsSinceEpoch}_ai_part',
+            characterId: character.id,
+            role: 'assistant',
+            content: partial,
+            timestamp: DateTime.now(),
+          );
+          await ref.read(storageServiceProvider).addMessage(partialMsg);
+          if (mounted) ref.read(messageRefreshProvider.notifier).state++;
+        }
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已停止生成'), duration: Duration(seconds: 1)),
+        );
       }
     } catch (e) {
       // 回复中途失败：已经开始念的那半句也停下，写了一半的字收掉
@@ -792,6 +1115,9 @@ class _HomePageState extends ConsumerState<HomePage>
       }
     } finally {
       thinkingTimer?.cancel();
+      if (identical(_activeCancelToken, cancelToken)) {
+        _activeCancelToken = null;
+      }
       _sendsInFlight--;
       if (_sendsInFlight <= 0) {
         _sendsInFlight = 0;
@@ -910,6 +1236,7 @@ class _HomePageState extends ConsumerState<HomePage>
                 message: message.content,
                 type: MessageType.user,
                 timestamp: message.timestamp,
+                imagePath: message.imagePath,
                 onCopy: () {},
                 onDelete: delete),
             if (failed)
@@ -920,6 +1247,12 @@ class _HomePageState extends ConsumerState<HomePage>
           ]);
     }
 
+    final replayVoice = character == null
+        ? null
+        : () => _speakLine(character, message.content, emotion: message.emotion);
+    final regenerate = character == null
+        ? null
+        : () => unawaited(_regenerateFromAiMessage(message));
     final parts = splitReplyBubbles(message.content);
     // 刚刚边写边显示过的回复：文字已经在屏幕上了，换成正式气泡时不再动一次
     final animateIn = message.id != _streamedMessageId;
@@ -930,6 +1263,8 @@ class _HomePageState extends ConsumerState<HomePage>
           type: MessageType.ai,
           timestamp: message.timestamp,
           animateIn: animateIn,
+          onReplayVoice: replayVoice,
+          onRegenerate: regenerate,
           onCopy: () {},
           onDelete: delete);
     }
@@ -946,6 +1281,8 @@ class _HomePageState extends ConsumerState<HomePage>
                 showTime: i == parts.length - 1,
                 animateIn: animateIn,
                 copyText: message.content,
+                onReplayVoice: i == parts.length - 1 ? replayVoice : null,
+                onRegenerate: i == parts.length - 1 ? regenerate : null,
                 onCopy: () {},
                 onDelete: delete),
         ]);
@@ -1130,6 +1467,24 @@ class _HomePageState extends ConsumerState<HomePage>
           .addPostFrameCallback((_) => _jumpToBottomIfNeeded());
     }
 
+    final displayedMessages = _searchingChat && _searchQuery.trim().isNotEmpty
+        ? messages
+            .where((m) => m.content
+                .toLowerCase()
+                .contains(_searchQuery.trim().toLowerCase()))
+            .toList()
+        : messages;
+
+    final celebrationText = _celebrationText();
+    if (celebrationText != null && !_celebratedOnce && character != null) {
+      _celebratedOnce = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited((_avatarKey.currentState as dynamic)?.celebrateBackground()
+            as Future<void>?);
+      });
+    }
+
     final activeScroll =
         _studyMode ? _studyScrollController : _scrollController;
     final panel = _studyMode && character != null
@@ -1153,6 +1508,7 @@ class _HomePageState extends ConsumerState<HomePage>
         : GlassSurface(
             radius: 26,
             color: panelColor,
+            blur: !_subpageOpen,
             child: Column(children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(22, 18, 10, 10),
@@ -1168,6 +1524,20 @@ class _HomePageState extends ConsumerState<HomePage>
                             style: Theme.of(context).textTheme.bodySmall),
                       ])),
                   GlassIconButton(
+                      onPressed: character == null
+                          ? null
+                          : () => setState(() {
+                                _searchingChat = !_searchingChat;
+                                if (!_searchingChat) {
+                                  _searchQuery = '';
+                                  _searchController.clear();
+                                }
+                              }),
+                      active: _searchingChat,
+                      tooltip: '搜索聊天记录',
+                      size: 36,
+                      icon: Icons.search_rounded),
+                  GlassIconButton(
                       onPressed:
                           character == null ? null : _showClearChatConfirmation,
                       tooltip: '清除聊天记录',
@@ -1180,9 +1550,66 @@ class _HomePageState extends ConsumerState<HomePage>
                       icon: Icons.keyboard_arrow_down_rounded),
                 ]),
               ),
+              if (celebrationText != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: colorScheme.primary.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.celebration_rounded,
+                            size: 18, color: colorScheme.primary),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            celebrationText,
+                            style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: colorScheme.primary),
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.close_rounded, size: 16),
+                          onPressed: () =>
+                              setState(() => _celebrationDismissed = true),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (_searchingChat)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: TextField(
+                    controller: _searchController,
+                    autofocus: true,
+                    onChanged: (v) => setState(() => _searchQuery = v),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: '搜索聊天内容（匹配 ${displayedMessages.length} 条）',
+                      prefixIcon: const Icon(Icons.search, size: 18),
+                      suffixIcon: _searchQuery.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.close, size: 16),
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() => _searchQuery = '');
+                              },
+                            ),
+                    ),
+                  ),
+                ),
               const Divider(color: Glass.hairline, height: 1),
               Expanded(
-                  child: messages.isEmpty && !isSending
+                  child: displayedMessages.isEmpty && !isSending
                       ? Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 30),
                           // 面板很矮时（小屏、半屏）可以滚动，不溢出
@@ -1197,7 +1624,12 @@ class _HomePageState extends ConsumerState<HomePage>
                                     size: 38,
                                     color: colorScheme.primary.withOpacity(.5)),
                                 const SizedBox(height: 18),
-                                Text(character == null ? '选一个想见的人' : '今天过得怎么样？',
+                                Text(
+                                    _searchingChat && _searchQuery.trim().isNotEmpty
+                                        ? '没有找到匹配的记录'
+                                        : character == null
+                                            ? '选一个想见的人'
+                                            : '今天过得怎么样？',
                                     style: Theme.of(context)
                                         .textTheme
                                         .titleMedium),
@@ -1220,9 +1652,10 @@ class _HomePageState extends ConsumerState<HomePage>
                             controller: _scrollController,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 18, vertical: 18),
-                            itemCount: messages.length + (isSending ? 1 : 0),
+                            itemCount:
+                                displayedMessages.length + (isSending ? 1 : 0),
                             itemBuilder: (context, index) {
-                              if (index == messages.length) {
+                              if (index == displayedMessages.length) {
                                 // 还没出字时是“正在输入”的三个点，出字以后边写边显示
                                 return ValueListenableBuilder<String>(
                                     valueListenable: _liveReply,
@@ -1231,20 +1664,22 @@ class _HomePageState extends ConsumerState<HomePage>
                                             ? const _TypingIndicator()
                                             : _buildLiveReply(live));
                               }
-                              final bubble =
-                                  _buildMessage(character, messages[index]);
+                              final bubble = _buildMessage(
+                                  character, displayedMessages[index]);
                               // 隔天的地方插一行日期
-                              if (!HomePage.startsNewDay(messages, index)) {
+                              if (!HomePage.startsNewDay(
+                                  displayedMessages, index)) {
                                 return bubble;
                               }
                               return Column(
-                                  key: ValueKey('day:${messages[index].id}'),
+                                  key: ValueKey(
+                                      'day:${displayedMessages[index].id}'),
                                   mainAxisSize: MainAxisSize.min,
                                   crossAxisAlignment:
                                       CrossAxisAlignment.stretch,
                                   children: [
                                     _DayDivider(HomePage.dayLabel(
-                                        messages[index].timestamp,
+                                        displayedMessages[index].timestamp,
                                         DateTime.now())),
                                     bubble,
                                   ]);
@@ -1253,6 +1688,15 @@ class _HomePageState extends ConsumerState<HomePage>
               ChatInput(
                   controller: _inputController,
                   onSend: _sendMessage,
+                  onSendWithImage: (t, img) =>
+                      _sendMessage(t, attachedImage: img),
+                  onPickImage: _companion.bridge.isSupported
+                      ? _pickChatImage
+                      : null,
+                  onPasteImage: _companion.bridge.isSupported
+                      ? _pasteChatImage
+                      : null,
+                  onStop: _stopGeneration,
                   isLoading: isSending),
             ]),
           );
@@ -1261,14 +1705,14 @@ class _HomePageState extends ConsumerState<HomePage>
     final screenSize = MediaQuery.sizeOf(context);
     final wideScreen = screenSize.width >= 900;
     final sidebarWidth = min(420.0, screenSize.width * .35).clamp(360.0, 420.0);
-    final chatOpen = _studyMode || !_chatCollapsed;
+    final chatOpen = !_photoStudioMode && (_studyMode || !_chatCollapsed);
     // 她这阵子的心情（脸上的底色、待机小动作）：按 0.05 取整，心情慢慢回落时不用每次都通知页面
     final feeling = character == null ? null : companion.moodOf(character.id);
     final avatar = AvatarDisplay(
       key: _avatarKey,
       stageInset: !petMode && wideScreen && chatOpen ? sidebarWidth + 16 : 0,
-      // 她被藏起来时（打游戏只留声音）页面不渲染，不跟游戏抢显卡
-      windowHidden: companion.started && companion.windowHidden,
+      // 离开或打开全屏子页时暂停 WebView 动画与 BG 循环，把 GPU/UI 帧率留给路由转场
+      windowHidden: _subpageOpen || (companion.started && companion.windowHidden),
       // 你正在对她说话时她侧耳听；你在打字时她看着你
       listening: voiceState == VoiceInputState.recording,
       attentive: _attentive && !_studyMode,
@@ -1277,6 +1721,7 @@ class _HomePageState extends ConsumerState<HomePage>
       // 摸头、戳脸：页面上已经有了表情和小动作，这里让她再回一句话
       onTouch: (kind, count) =>
           unawaited(_companion.reactToTouch(kind, count)),
+      onPhotoData: _onPhotoData,
       characterName: character?.name ?? '选择角色',
       modelPath: character?.avatarModelPath,
       currentEmotion: Emotion.neutral,
@@ -1347,6 +1792,11 @@ class _HomePageState extends ConsumerState<HomePage>
             tooltip: companion.settings.hideInFullscreen
                 ? '游戏陪伴：她看着游戏画面，藏起来只用声音陪你'
                 : '游戏陪伴：她看着游戏画面陪你（不藏起来）'),
+        const GlassSegment(
+            value: _HomeMode.watch,
+            label: '看剧',
+            icon: Icons.movie_outlined,
+            tooltip: '看剧陪伴：她陪你一起看视频，偶尔轻声吐槽剧情'),
       ],
       if (character != null)
         const GlassSegment(
@@ -1362,12 +1812,17 @@ class _HomePageState extends ConsumerState<HomePage>
       accent: watching ? AppTheme.accentRose : null,
       onSelected: (mode) => unawaited(_selectMode(mode)),
     );
+    final scrollableModeSwitch = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: modeSwitch,
+    );
     final talkKey =
         CompanionSettings.pushToTalkKeys[companion.settings.pushToTalkKey] ??
             '说话键';
     final topBar = GlassSurface(
       radius: 28,
       color: barColor,
+      blur: !_subpageOpen,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       child: Row(children: [
         Container(
@@ -1409,9 +1864,41 @@ class _HomePageState extends ConsumerState<HomePage>
                       height: 1.3,
                       color: AppTheme.textSecondary)),
             ])),
-        if (wideScreen) ...[modeSwitch, const Spacer()],
+        if (wideScreen) ...[
+          Flexible(flex: 2, child: scrollableModeSwitch),
+          const SizedBox(width: 6),
+        ],
+        if (character != null) ...[
+          ListenableBuilder(
+            listenable: _ambientController,
+            builder: (context, _) => GlassIconButton(
+              size: 36,
+              tooltip: '环境白噪音',
+              icon: Icons.waves_rounded,
+              active: _ambientController.anyPlaying,
+              onPressed: _openAmbientNoiseSheet,
+            ),
+          ),
+          GlassIconButton(
+            size: 36,
+            tooltip: '3D 拍照棚',
+            icon: Icons.photo_camera_outlined,
+            active: _photoStudioMode,
+            onPressed: () {
+              setState(() {
+                _photoStudioMode = !_photoStudioMode;
+                if (_photoStudioMode && _studyMode) _toggleStudy();
+              });
+              if (!_photoStudioMode) {
+                unawaited((_avatarKey.currentState as dynamic)
+                    ?.setCameraPreset('half') as Future<void>?);
+              }
+            },
+          ),
+        ],
         if (companion.started && character != null)
           GlassIconButton(
+              size: 36,
               tooltip: voiceState == VoiceInputState.recording
                   ? '点一下结束并发送'
                   : '语音输入（也可以按住$talkKey说话）',
@@ -1426,15 +1913,16 @@ class _HomePageState extends ConsumerState<HomePage>
                 _ => Icons.mic_none_rounded,
               }),
         GlassIconButton(
+            size: 36,
             tooltip: '切换角色',
             icon: Icons.people_outline_rounded,
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => const CharacterListPage()))),
+            onPressed: () =>
+                unawaited(_openSubpage(const CharacterListPage()))),
         GlassIconButton(
+            size: 36,
             tooltip: '设置',
             icon: Icons.tune_rounded,
-            onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const SettingsPage()))),
+            onPressed: () => unawaited(_openSubpage(const SettingsPage()))),
       ]),
     );
 
@@ -1474,8 +1962,9 @@ class _HomePageState extends ConsumerState<HomePage>
                     child: GlassSurface(
                         radius: 22,
                         color: barColor,
+                        blur: !_subpageOpen,
                         shadow: false,
-                        child: modeSwitch))),
+                        child: scrollableModeSwitch))),
           Positioned(
               left: 16,
               bottom: stageBottom,
@@ -1484,7 +1973,7 @@ class _HomePageState extends ConsumerState<HomePage>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (companion.started && !_studyMode) ...[
+                    if (companion.started && !_studyMode && !_photoStudioMode) ...[
                       GlassPill(
                           color: barColor,
                           icon: watching
@@ -1532,7 +2021,47 @@ class _HomePageState extends ConsumerState<HomePage>
                     enabled: !isSending && voiceStatus == null,
                     onStart: _startHighFive,
                     onCancel: _cancelHighFive)),
-          if (chatOpen)
+          if (_photoStudioMode)
+            Positioned(
+              left: 16,
+              right: wide ? null : 16,
+              bottom: bottom,
+              width: wide ? 460 : null,
+              child: PhotoStudioOverlay(
+                cameraPreset: _studioCamera,
+                emotion: _studioEmotion,
+                action: _studioAction,
+                backgroundId: background.id,
+                capturing: _capturingPhoto,
+                onCameraPreset: (preset) {
+                  setState(() => _studioCamera = preset);
+                  unawaited((_avatarKey.currentState as dynamic)
+                      ?.setCameraPreset(preset) as Future<void>?);
+                },
+                onEmotion: (emotion) {
+                  setState(() => _studioEmotion = emotion);
+                  _triggerAction(_studioAction, emotion);
+                },
+                onAction: (action) {
+                  setState(() => _studioAction = action);
+                  _triggerAction(action, _studioEmotion);
+                },
+                onBackground: (bgId) {
+                  saveBackgroundChoice(ref, bgId);
+                },
+                onCapture: () {
+                  setState(() => _capturingPhoto = true);
+                  unawaited((_avatarKey.currentState as dynamic)?.capturePhoto()
+                      as Future<void>?);
+                },
+                onClose: () {
+                  setState(() => _photoStudioMode = false);
+                  unawaited((_avatarKey.currentState as dynamic)
+                      ?.setCameraPreset('half') as Future<void>?);
+                },
+              ),
+            )
+          else if (chatOpen)
             Positioned(
                 right: 16,
                 left: wide ? null : 16,

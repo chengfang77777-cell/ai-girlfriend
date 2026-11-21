@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart';
 import '../core/constants.dart';
+import '../domain/companion/companion_tools.dart';
 import '../models/character.dart';
 import '../models/message.dart';
 import 'llm_provider.dart';
@@ -82,6 +83,7 @@ class DeepSeekApi {
     Uint8List? imageJpeg,
     void Function(String delta)? onReplyDelta,
     void Function(String? emotion, String? action)? onMeta,
+    CancelToken? cancelToken,
   }) async {
     _validateInput(character, userMessage);
     _resetCounterIfNeeded();
@@ -114,14 +116,18 @@ class DeepSeekApi {
                 : (emotion, action) => onMeta(
                     _correctEmotionWithContext(
                         emotion ?? 'neutral', userMessage),
-                    _sanitizeAction(action)));
+                    _sanitizeAction(action)),
+            cancelToken: cancelToken);
         _requestCount++;
         return _postProcess(result, userMessage);
+      } on CancelledException {
+        rethrow;
       } on ApiRequestException {
         // 密钥不对、请求被拒绝：换成整段请求再试也一样，直接报出去
         _errorCount++;
         rethrow;
       } catch (error) {
+        if (cancelToken?.isCancelled ?? false) throw const CancelledException();
         _errorCount++;
         debugPrint('Streaming request failed: $error');
         if (emitted) rethrow;
@@ -129,6 +135,7 @@ class DeepSeekApi {
     }
 
     while (attempt < _maxRetries) {
+      if (cancelToken?.isCancelled ?? false) throw const CancelledException();
       attempt++;
       try {
         result = await _executeRequest(url, requestBody, attempt);
@@ -181,9 +188,11 @@ class DeepSeekApi {
     Uri url,
     Map<String, dynamic> requestBody,
     void Function(String delta) onDelta,
-    void Function(String? emotion, String? action)? onMeta,
-  ) async {
+    void Function(String? emotion, String? action)? onMeta, {
+    CancelToken? cancelToken,
+  }) async {
     for (;;) {
+      if (cancelToken?.isCancelled ?? false) throw const CancelledException();
       final withUsage = _streamUsageAccepted;
       final request = http.Request('POST', url)
         ..headers.addAll(_buildHeaders())
@@ -193,6 +202,7 @@ class DeepSeekApi {
           if (withUsage) 'stream_options': {'include_usage': true},
         });
       final response = await _client.send(request).timeout(_baseTimeout);
+      if (cancelToken?.isCancelled ?? false) throw const CancelledException();
       if (response.statusCode != 200) {
         final body = await response.stream.bytesToString();
         if (response.statusCode == 400 && withUsage) {
@@ -214,6 +224,7 @@ class DeepSeekApi {
           .transform(const LineSplitter())
           .timeout(_baseTimeout);
       await for (final line in lines) {
+        if (cancelToken?.isCancelled ?? false) throw const CancelledException();
         if (!line.startsWith('data:')) continue;
         final payload = line.substring(5).trim();
         if (payload.isEmpty || payload == '[DONE]') continue;
@@ -707,11 +718,13 @@ class DeepSeekApi {
       'Accept': 'application/json',
       'User-Agent': 'AI-Girlfriend/1.0',
     };
-    // DeepSeek：Authorization: Bearer；MiMo：api-key
-    if (provider.useApiKeyHeader) {
-      headers['api-key'] = apiKey;
-    } else {
-      headers['Authorization'] = 'Bearer $apiKey';
+    if (apiKey.trim().isNotEmpty) {
+      // DeepSeek：Authorization: Bearer；MiMo：api-key；本地 Ollama 等允许空 Key 不发鉴权头
+      if (provider.useApiKeyHeader) {
+        headers['api-key'] = apiKey;
+      } else {
+        headers['Authorization'] = 'Bearer $apiKey';
+      }
     }
     return headers;
   }
@@ -920,10 +933,12 @@ class DeepSeekApi {
       final reply = (parsed['reply'] as String?) ?? content;
       final emotion =
           _correctEmotion(reply, (parsed['emotion'] as String?) ?? 'neutral');
+      final toolCall = CompanionToolParser.parse(parsed['tool']);
       return {
         'reply': reply,
         'emotion': emotion,
         'action': _sanitizeAction(parsed['action'] as String?),
+        if (toolCall != null) 'tool': jsonEncode(toolCall.toJson()),
       };
     } catch (_) {
       // Try to find a JSON object anywhere in the text
@@ -986,6 +1001,40 @@ class DeepSeekApi {
   /// 释放资源
   void dispose() {
     _client.close();
+  }
+}
+
+/// 用户主动中止当前正在流式输出的回复时抛出。
+class CancelledException implements Exception {
+  const CancelledException();
+  @override
+  String toString() => 'CancelledException: 已停止生成';
+}
+
+/// 轻量流式请求取消令牌：在聊天输入栏点击“停止生成”时触发。
+class CancelToken {
+  bool _cancelled = false;
+  final List<void Function()> _listeners = [];
+
+  bool get isCancelled => _cancelled;
+
+  void addListener(void Function() listener) {
+    if (_cancelled) {
+      listener();
+    } else {
+      _listeners.add(listener);
+    }
+  }
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    for (final fn in List<void Function()>.of(_listeners)) {
+      try {
+        fn();
+      } catch (_) {}
+    }
+    _listeners.clear();
   }
 }
 

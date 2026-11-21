@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../data/custom_vrm_store.dart';
 import '../../domain/character_provider.dart';
+import '../../domain/chat_provider.dart';
+import '../../domain/companion/companion_controller.dart';
+import '../../domain/companion/daily_life.dart';
 import '../../core/theme.dart';
 import '../../models/character.dart';
 
@@ -64,6 +68,9 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
   ];
 
   late String _selectedModel;
+  List<CustomVrmEntry> _customVrms = const [];
+  List<DailySlot>? _customSchedule;
+  bool _generatingSchedule = false;
 
   @override
   void initState() {
@@ -80,13 +87,33 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
     _myWechatNameController =
         TextEditingController(text: char?.wechatMyName ?? '');
     _chatLogController = TextEditingController(text: char?.wechatChatLog ?? '');
+    final storage = ref.read(storageServiceProvider);
+    _customVrms = CustomVrmStore(storage).list();
     if (char != null) {
+      final savedLines = DailyLife.loadCustom(storage, char.id);
+      if (savedLines != null) {
+        _customSchedule = [
+          for (final line in savedLines)
+            if (line.split(' ').length >= 3)
+              DailySlot(
+                start: line.split(' ')[0],
+                flag: line.split(' ')[1],
+                doing: line.split(' ').sublist(2).join(' '),
+              ),
+        ];
+      }
       _selectedTraits.addAll(char.personalityTags);
-      // 从已有角色的 modelPath 提取文件名
-      final modelFile = char.avatarModelPath.split('/').last;
-      _selectedModel = _availableModels.any((m) => m['file'] == modelFile)
-          ? modelFile
-          : _availableModels.first['file']!;
+      final rawPath = char.avatarModelPath.replaceAll('\\', '/');
+      if (rawPath.startsWith('custom/') &&
+          _customVrms.any((e) => e.relativePath == rawPath)) {
+        _selectedModel = rawPath;
+      } else {
+        // 从已有角色的 modelPath 提取文件名
+        final modelFile = rawPath.split('/').last;
+        _selectedModel = _availableModels.any((m) => m['file'] == modelFile)
+            ? modelFile
+            : _availableModels.first['file']!;
+      }
     } else {
       _selectedModel = _availableModels.first['file']!;
     }
@@ -139,13 +166,17 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
     final myName = _myWechatNameController.text.trim();
     final chatLog = _chatLogController.text.trim();
 
+    final avatarPath = _selectedModel.startsWith('custom/')
+        ? _selectedModel
+        : 'assets/models/$_selectedModel';
+
     final character = Character(
       id: widget.editingCharacter?.id ?? _generateId(),
       name: name,
       age: age,
       personalityTags: _selectedTraits.toList(),
       speakingStyle: style,
-      avatarModelPath: 'assets/models/$_selectedModel',
+      avatarModelPath: avatarPath,
       isPreset: false,
       voiceDescription: voiceDesc.isNotEmpty ? voiceDesc : null,
       wechatOtherName: otherName.isNotEmpty ? otherName : null,
@@ -164,6 +195,10 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
             .addCharacter(character);
         // Set the newly created character as current
         ref.read(currentCharacterIdProvider.notifier).state = character.id;
+      }
+      if (_customSchedule != null && _customSchedule!.isNotEmpty) {
+        await DailyLife.saveCustom(
+            ref.read(storageServiceProvider), character.id, _customSchedule!);
       }
     } catch (e) {
       if (mounted) {
@@ -187,6 +222,99 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
       ),
     );
     Navigator.of(context).pop();
+  }
+
+  Future<void> _importLocalVrm() async {
+    final bridge = ref.read(desktopBridgeProvider);
+    final picked = await bridge.pickFile(
+      title: '选择本地 VRM 3D 模型',
+      filter: 'VRM 模型 (*.vrm)|*.vrm|所有文件 (*.*)|*.*',
+    );
+    if (picked == null || picked.isEmpty) return;
+    try {
+      final store = CustomVrmStore(ref.read(storageServiceProvider));
+      final entry = await store.importFile(picked);
+      if (!mounted) return;
+      setState(() {
+        _customVrms = store.list();
+        _selectedModel = entry.relativePath;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已导入 VRM 模型「${entry.name}」')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导入失败：$e')),
+      );
+    }
+  }
+
+  Future<void> _generateSchedule() async {
+    final api = ref.read(llmApiProvider);
+    if (api == null ||
+        (!api.provider.allowsEmptyKey && api.apiKey.trim().isEmpty)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先在设置中配置对话模型 API Key')),
+      );
+      return;
+    }
+    setState(() => _generatingSchedule = true);
+    try {
+      final name = _nameController.text.trim().isEmpty
+          ? '她'
+          : _nameController.text.trim();
+      final traits = _selectedTraits.isEmpty
+          ? '温柔自然'
+          : _selectedTraits.join('、');
+      final style = _styleController.text.trim();
+      final raw = await api.completeText(
+        messages: [
+          {
+            'role': 'system',
+            'content': '你是一个角色日常作息生成器，只输出纯 JSON 对象，不要解释。格式：'
+                '{"slots":[{"start":"HH:MM","flag":"z或b或-","doing":"在做什么"}]}'
+                '。要求 6 到 8 个时间段覆盖全天，flag 中 z 表示睡觉，b 表示上课/上班，- 表示日常空闲。',
+          },
+          {
+            'role': 'user',
+            'content': '角色名：$name；性格：$traits；人设风格：$style。生成贴合人设的日常作息表。',
+          },
+        ],
+        maxTokens: 500,
+        temperature: 0.6,
+        json: true,
+      );
+      final parsed = DailyLife.parseScheduleJson(raw);
+      if (!mounted) return;
+      if (parsed == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('生成格式未通过校验，请重试')),
+        );
+      } else {
+        setState(() => _customSchedule = parsed);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('生成作息失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _generatingSchedule = false);
+    }
+  }
+
+  Future<void> _removeCustomVrm(CustomVrmEntry entry) async {
+    final store = CustomVrmStore(ref.read(storageServiceProvider));
+    await store.remove(entry.id);
+    if (!mounted) return;
+    setState(() {
+      _customVrms = store.list();
+      if (_selectedModel == entry.relativePath) {
+        _selectedModel = _availableModels.first['file']!;
+      }
+    });
   }
 
   Widget _formSection(String title, List<Widget> children) {
@@ -267,11 +395,23 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                     )),
                     const SizedBox(height: 28),
                     // Model selector
-                    Text(
-                      '选择建模',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '选择建模',
+                          style:
+                              Theme.of(context).textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                        ),
+                        if (ref.read(desktopBridgeProvider).isSupported)
+                          TextButton.icon(
+                            onPressed: _importLocalVrm,
+                            icon: const Icon(Icons.file_upload_outlined, size: 18),
+                            label: const Text('导入本地 .vrm'),
                           ),
+                      ],
                     ),
                     const SizedBox(height: 8),
                     LayoutBuilder(builder: (context, constraints) {
@@ -282,9 +422,59 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                       return Wrap(
                           spacing: 12,
                           runSpacing: 12,
-                          children: _availableModels.map((model) {
-                            final selected = _selectedModel == model['file'];
-                            return SizedBox(
+                          children: [
+                            ..._availableModels.map((model) {
+                              final selected = _selectedModel == model['file'];
+                              return SizedBox(
+                                  width: width,
+                                  child: Semantics(
+                                    selected: selected,
+                                    child: Material(
+                                      color: selected
+                                          ? AppTheme.primarySoft
+                                          : AppTheme.bgCardLight,
+                                      shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          side: BorderSide(
+                                              color: selected
+                                                  ? AppTheme.primaryColor
+                                                  : AppTheme.border)),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: InkWell(
+                                        onTap: () => setState(() =>
+                                            _selectedModel = model['file']!),
+                                        child: Padding(
+                                            padding: const EdgeInsets.all(16),
+                                            child: Column(children: [
+                                              Icon(
+                                                  selected
+                                                      ? Icons
+                                                          .check_circle_outline
+                                                      : Icons
+                                                          .view_in_ar_outlined,
+                                                  size: 25),
+                                              const SizedBox(height: 10),
+                                              Text(model['name']!,
+                                                  style: const TextStyle(
+                                                      fontSize: 13,
+                                                      fontWeight:
+                                                          FontWeight.w600)),
+                                              const SizedBox(height: 4),
+                                              Text(model['desc']!,
+                                                  style: const TextStyle(
+                                                      fontSize: 12,
+                                                      color: AppTheme
+                                                          .textSecondary)),
+                                            ])),
+                                      ),
+                                    ),
+                                  ));
+                            }),
+                            ..._customVrms.map((entry) {
+                              final selected =
+                                  _selectedModel == entry.relativePath;
+                              return SizedBox(
                                 width: width,
                                 child: Semantics(
                                   selected: selected,
@@ -301,32 +491,59 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                                     clipBehavior: Clip.antiAlias,
                                     child: InkWell(
                                       onTap: () => setState(() =>
-                                          _selectedModel = model['file']!),
-                                      child: Padding(
+                                          _selectedModel = entry.relativePath),
+                                      onLongPress: () => _removeCustomVrm(entry),
+                                      child: Stack(children: [
+                                        Padding(
                                           padding: const EdgeInsets.all(16),
-                                          child: Column(children: [
-                                            Icon(
-                                                selected
-                                                    ? Icons.check_circle_outline
-                                                    : Icons.view_in_ar_outlined,
-                                                size: 25),
-                                            const SizedBox(height: 10),
-                                            Text(model['name']!,
-                                                style: const TextStyle(
-                                                    fontSize: 13,
-                                                    fontWeight:
-                                                        FontWeight.w600)),
-                                            const SizedBox(height: 4),
-                                            Text(model['desc']!,
-                                                style: const TextStyle(
-                                                    fontSize: 12,
-                                                    color: AppTheme
-                                                        .textSecondary)),
-                                          ])),
+                                          child: SizedBox(
+                                            width: double.infinity,
+                                            child: Column(children: [
+                                              Icon(
+                                                  selected
+                                                      ? Icons
+                                                          .check_circle_outline
+                                                      : Icons
+                                                          .view_in_ar_rounded,
+                                                  size: 25),
+                                              const SizedBox(height: 10),
+                                              Text(entry.name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                      fontSize: 13,
+                                                      fontWeight:
+                                                          FontWeight.w600)),
+                                              const SizedBox(height: 4),
+                                              const Text('本地导入',
+                                                  style: TextStyle(
+                                                      fontSize: 12,
+                                                      color: AppTheme
+                                                          .textSecondary)),
+                                            ]),
+                                          ),
+                                        ),
+                                        Positioned(
+                                          top: 2,
+                                          right: 2,
+                                          child: IconButton(
+                                            icon: const Icon(Icons.close,
+                                                size: 14),
+                                            tooltip: '移除模型',
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onPressed: () =>
+                                                _removeCustomVrm(entry),
+                                          ),
+                                        ),
+                                      ]),
                                     ),
                                   ),
-                                ));
-                          }).toList());
+                                ),
+                              );
+                            }),
+                          ]);
                     }),
                     const SizedBox(height: 28),
                     _formSection('基本信息', [
@@ -484,6 +701,112 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                       ),
                       const SizedBox(height: 32),
                     ]),
+                    const SizedBox(height: 24),
+                    // 专属作息表（AI 生成）
+                    Card(
+                      elevation: 0,
+                      color: AppTheme.bgCardLight,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(Icons.schedule_rounded,
+                                    color: colorScheme.primary),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    '专属作息表（可选）',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium
+                                        ?.copyWith(fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                                FilledButton.tonalIcon(
+                                  onPressed: _generatingSchedule
+                                      ? null
+                                      : _generateSchedule,
+                                  icon: _generatingSchedule
+                                      ? const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                              strokeWidth: 2))
+                                      : const Icon(Icons.auto_awesome,
+                                          size: 16),
+                                  label: Text(_generatingSchedule
+                                      ? '生成中…'
+                                      : 'AI 生成专属作息'),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              '生成后会按时段注入日常情境（睡眠 / 忙碌 / 空闲），保存角色后生效。',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(
+                                      color: colorScheme.onSurfaceVariant),
+                            ),
+                            if (_customSchedule != null &&
+                                _customSchedule!.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              for (final slot in _customSchedule!)
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 3),
+                                  child: Row(
+                                    children: [
+                                      SizedBox(
+                                        width: 48,
+                                        child: Text(slot.start,
+                                            style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: colorScheme.primary)),
+                                      ),
+                                      Container(
+                                        width: 38,
+                                        alignment: Alignment.center,
+                                        margin:
+                                            const EdgeInsets.only(right: 8),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 4, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: colorScheme.primary
+                                              .withOpacity(0.1),
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          slot.flag == 'z'
+                                              ? '睡眠'
+                                              : slot.flag == 'b'
+                                                  ? '忙碌'
+                                                  : '空闲',
+                                          style: const TextStyle(fontSize: 10.5),
+                                        ),
+                                      ),
+                                      Expanded(
+                                        child: Text(slot.doing,
+                                            style:
+                                                const TextStyle(fontSize: 13)),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
                     const SizedBox(height: 24),
                     // 微信聊天风格模仿
                     Card(

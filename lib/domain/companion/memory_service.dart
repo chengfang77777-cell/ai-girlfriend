@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -293,10 +294,11 @@ class MemoryService {
   static const keepRecent = 8;
 
   /// 模型整理出来的事实最多留这么多条（你让她记的不占这个数）
-  static const maxAutoFacts = 40;
+  static const maxAutoFacts = 200;
 
   /// 你让她记的事最多留这么多条，再多就把最早的挤掉
-  static const maxPinnedFacts = 40;
+  static const maxPinnedFacts = 200;
+  static const _fullRenderLimit = 24;
   static const _maxEvents = 20;
   static const _maxDiaryDays = 14;
 
@@ -404,6 +406,42 @@ class MemoryService {
           for (final event in memory.events)
             if (event.id != id) event,
         ]));
+  }
+
+  /// 添加一条提醒/日程事项。
+  Future<void> addEvent(
+    String characterId, {
+    required String text,
+    String? date,
+    String part = '',
+  }) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final now = _clock();
+    final targetDate = (date != null && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date))
+        ? date
+        : dateKey(now);
+    final validPart = MemoryEvent.parts.contains(part) ? part : '';
+    final memory = load(characterId);
+    final event = MemoryEvent(
+      id: 'ev_${now.millisecondsSinceEpoch}',
+      text: trimmed,
+      date: targetDate,
+      part: validPart,
+      createdMs: now.millisecondsSinceEpoch,
+    );
+    await _save(characterId, memory.copyWith(events: [...memory.events, event]));
+  }
+
+  /// 在今天写入或更新一句日记随笔。
+  Future<void> writeDiaryNote(String characterId, String note) async {
+    final trimmed = note.trim();
+    if (trimmed.isEmpty) return;
+    final memory = load(characterId);
+    final today = dateKey(_clock());
+    final nextDiary = Map<String, String>.from(memory.diary);
+    nextDiary[today] = trimmed;
+    await _save(characterId, memory.copyWith(diary: nextDiary));
   }
 
   // ---------------------------------------------------------------- “记住……”
@@ -679,8 +717,109 @@ class MemoryService {
 
   // ---------------------------------------------------------------- 提示词
 
+  /// 将文本切成中文 2-gram 与英文词/数字 token，供轻量相关性召回使用。
+  static Set<String> _tokenize(String text) {
+    final lower = text.toLowerCase();
+    final tokens = <String>{};
+    for (final m in RegExp(r'[a-z0-9_]{2,}').allMatches(lower)) {
+      tokens.add(m.group(0)!);
+    }
+    final cjkOnly = lower.replaceAll(RegExp(r'[^\u4e00-\u9fff]'), '');
+    for (var i = 0; i < cjkOnly.length; i++) {
+      if (i + 1 < cjkOnly.length) {
+        tokens.add(cjkOnly.substring(i, i + 2));
+      } else if (cjkOnly.length == 1) {
+        tokens.add(cjkOnly[i]);
+      }
+    }
+    return tokens;
+  }
+
+  /// 在事实超过 [_fullRenderLimit] 条时执行“常驻画像 + 按需召回”分层筛选：
+  /// 1. 常驻层：全部 [MemoryCategories.basic] + 最近 6 条 [MemoryFact.pinned]。
+  /// 2. 召回层：对其余事实用当前对话 [query] 做中文 2-gram + 英文词 IDF 相似度打分取 Top-K，
+  ///    外加最近记下的 4 条事实作为近期上下文。
+  List<MemoryFact> selectFactsForPrompt(
+    List<MemoryFact> facts, {
+    String query = '',
+    int maxRecall = 16,
+  }) {
+    if (facts.length <= _fullRenderLimit) return facts;
+
+    final selectedIds = <String>{};
+    final result = <MemoryFact>[];
+
+    void addFact(MemoryFact fact) {
+      if (selectedIds.add(fact.id)) result.add(fact);
+    }
+
+    // 常驻：基本情况全部保留
+    for (final fact in facts) {
+      if (fact.category == MemoryCategories.basic) addFact(fact);
+    }
+    // 常驻：最近 6 条你亲口让她记住的事
+    final pinnedList = facts.where((f) => f.pinned).toList()
+      ..sort((a, b) => b.createdMs.compareTo(a.createdMs));
+    for (final fact in pinnedList.take(6)) {
+      addFact(fact);
+    }
+
+    final remaining = facts.where((f) => !selectedIds.contains(f.id)).toList();
+    if (remaining.isEmpty || maxRecall <= 0) return result;
+
+    final recentReserve = math.min(4, maxRecall);
+    final relevanceSlots = math.max(0, maxRecall - recentReserve);
+
+    final queryTokens = _tokenize(query);
+    if (queryTokens.isNotEmpty && relevanceSlots > 0) {
+      // 计算候选文档频率，抑制“喜欢 / 平时 / 工作”等高频词干扰
+      final df = <String, int>{};
+      final docTokensList = <Set<String>>[];
+      for (final fact in remaining) {
+        final docTokens = _tokenize('${fact.category} ${fact.text}');
+        docTokensList.add(docTokens);
+        for (final t in docTokens) {
+          df[t] = (df[t] ?? 0) + 1;
+        }
+      }
+      final n = remaining.length;
+      final scored = <({MemoryFact fact, double score})>[];
+      for (var i = 0; i < remaining.length; i++) {
+        final fact = remaining[i];
+        final docTokens = docTokensList[i];
+        var score = 0.0;
+        for (final t in queryTokens) {
+          if (docTokens.contains(t)) {
+            final idf = math.log((n + 1) / ((df[t] ?? 0) + 1)) + 1.0;
+            score += idf;
+          }
+        }
+        if (score > 0) {
+          if (fact.pinned) score *= 1.15;
+          scored.add((fact: fact, score: score));
+        }
+      }
+      scored.sort((a, b) {
+        final cmp = b.score.compareTo(a.score);
+        return cmp != 0 ? cmp : b.fact.createdMs.compareTo(a.fact.createdMs);
+      });
+      for (final entry in scored.take(relevanceSlots)) {
+        addFact(entry.fact);
+      }
+    }
+
+    // 补充最近记下的事实直到占满召回预算
+    final byRecency = remaining.where((f) => !selectedIds.contains(f.id)).toList()
+      ..sort((a, b) => b.createdMs.compareTo(a.createdMs));
+    final budgetLeft = math.max(recentReserve, maxRecall - (result.length - (facts.length - remaining.length)));
+    for (final fact in byRecency.take(budgetLeft)) {
+      addFact(fact);
+    }
+    return result;
+  }
+
   /// 渲染成提示词片段；没有记忆时返回空串。
-  String render(String characterId) {
+  String render(String characterId, {String query = '', int maxRecall = 16}) {
     final memory = load(characterId);
     if (memory.summary.isEmpty && memory.facts.isEmpty && memory.diary.isEmpty) {
       return '';
@@ -688,14 +827,19 @@ class MemoryService {
     final buffer = StringBuffer('=== 你记得的事（长期记忆）===\n');
     if (memory.summary.isNotEmpty) buffer.writeln(memory.summary);
     if (memory.facts.isNotEmpty) {
+      final selected = selectFactsForPrompt(
+        memory.facts,
+        query: query,
+        maxRecall: maxRecall,
+      );
       buffer.writeln('关于我：');
       for (final category in MemoryCategories.all) {
         final group =
-            memory.facts.where((fact) => fact.category == category).toList();
+            selected.where((fact) => fact.category == category).toList();
         if (group.isEmpty) continue;
         // 旧数据没有分类，全在“其他”里：这时不必写小标题
         final onlyOther = category == MemoryCategories.other &&
-            group.length == memory.facts.length;
+            group.length == selected.length;
         if (!onlyOther) buffer.writeln('【$category】');
         for (final fact in group) {
           final notes = [

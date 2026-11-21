@@ -13,6 +13,9 @@ import 'character_provider.dart';
 /// 不用重启就能生效。
 final apiKeysVersionProvider = StateProvider<int>((ref) => 0);
 
+/// 自定义 OpenAI 兼容端点改动计数。
+final customLlmVersionProvider = StateProvider<int>((ref) => 0);
+
 /// 当前选择的语言模型
 ///
 /// 使用 StateProvider 而非 Provider：Provider 的结果会被永久缓存，
@@ -20,18 +23,24 @@ final apiKeysVersionProvider = StateProvider<int>((ref) => 0);
 /// 初始值从本地存储读取，切换时由调用方同时写存储并更新 state，
 /// 以便 [llmApiProvider] 等依赖者自动重建。
 final llmProviderProvider = StateProvider<LlmProvider>((ref) {
+  ref.watch(customLlmVersionProvider);
   final storage = ref.watch(storageServiceProvider);
   return LlmProvider.fromId(
-      storage.getSetting<String>(AppConstants.llmProviderKey));
+    storage.getSetting<String>(AppConstants.llmProviderKey),
+    storage: storage,
+  );
 });
 
 /// 当前选择的识图模型（工作陪伴、游戏陪伴时看屏幕用）。
 ///
 /// 没选过时按实测的推荐顺序挑一个已经有密钥的（见 [LlmProvider.defaultVision]）。
 final visionProviderProvider = StateProvider<LlmProvider>((ref) {
+  ref.watch(customLlmVersionProvider);
   final storage = ref.watch(storageServiceProvider);
   final saved = LlmProvider.visionFromId(
-      storage.getSetting<String>(AppConstants.visionModelKey));
+    storage.getSetting<String>(AppConstants.visionModelKey),
+    storage: storage,
+  );
   if (saved != null) return saved;
   return LlmProvider.defaultVision(ApiKeys(storage).has);
 });
@@ -42,9 +51,11 @@ final llmApiProvider = Provider<DeepSeekApi?>((ref) {
   final provider = ref.watch(llmProviderProvider);
   ref.watch(apiKeysVersionProvider);
   final apiKey = ApiKeys(storage).read(ModelRole.chat, provider.vendor);
-  if (apiKey.isEmpty) return null;
+  if (apiKey.isEmpty && !provider.allowsEmptyKey) return null;
   final meter = UsageMeter(storage);
-  return DeepSeekApi(apiKey: apiKey, provider: provider, onUsage: meter.add);
+  final api = DeepSeekApi(apiKey: apiKey, provider: provider, onUsage: meter.add);
+  ref.onDispose(api.dispose);
+  return api;
 });
 
 /// 识图模型客户端：只用来把截图变成文字记录。没填密钥时为 null。
@@ -53,9 +64,11 @@ final visionApiProvider = Provider<DeepSeekApi?>((ref) {
   final provider = ref.watch(visionProviderProvider);
   ref.watch(apiKeysVersionProvider);
   final apiKey = ApiKeys(storage).read(ModelRole.vision, provider.vendor);
-  if (apiKey.isEmpty) return null;
+  if (apiKey.isEmpty && !provider.allowsEmptyKey) return null;
   final meter = UsageMeter(storage);
-  return DeepSeekApi(apiKey: apiKey, provider: provider, onUsage: meter.add);
+  final api = DeepSeekApi(apiKey: apiKey, provider: provider, onUsage: meter.add);
+  ref.onDispose(api.dispose);
+  return api;
 });
 
 // 消息刷新计数器——每次发消息+1，触发UI重建
@@ -90,11 +103,14 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
     String content, {
     String? extraContext,
     Uint8List? imageJpeg,
+    String? userImagePath,
     void Function(String delta)? onReplyDelta,
     void Function(String? emotion, String? action)? onMeta,
+    CancelToken? cancelToken,
   }) async {
     if (_api == null) return null;
-    final userMessage = await addUserMessage(characterId, content);
+    final userMessage = await addUserMessage(characterId, content,
+        imagePath: userImagePath);
     if (userMessage == null) return null;
     return requestReply(
       userMessage,
@@ -102,6 +118,7 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
       imageJpeg: imageJpeg,
       onReplyDelta: onReplyDelta,
       onMeta: onMeta,
+      cancelToken: cancelToken,
     );
   }
 
@@ -110,7 +127,8 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
   ///
   /// 原来“存你的话”和“等她回复”绑在一起，界面要等她回复完才刷新，
   /// 你发出去的话要过几秒才出现在聊天里。
-  Future<Message?> addUserMessage(String characterId, String content) async {
+  Future<Message?> addUserMessage(String characterId, String content,
+      {String? imagePath}) async {
     if (_storage.getCharacter(characterId) == null) return null;
     final now = DateTime.now();
     final userMessage = Message(
@@ -119,6 +137,7 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
       role: 'user',
       content: content,
       timestamp: now,
+      imagePath: imagePath,
     );
     await _storage.addMessage(userMessage);
     state = {...state, characterId: _storage.getMessages(characterId)};
@@ -136,6 +155,7 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
     void Function(String delta)? onReplyDelta,
     void Function(String? emotion, String? action)? onMeta,
     String Function(String emotion)? emotionFilter,
+    CancelToken? cancelToken,
   }) async {
     final api = _api;
     if (api == null) return null;
@@ -159,6 +179,7 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
         additionalSystemPrompt: extraContext,
         imageJpeg: imageJpeg,
         onReplyDelta: onReplyDelta,
+        cancelToken: cancelToken,
         onMeta: onMeta == null
             ? null
             : (emotion, action) => onMeta(
@@ -178,6 +199,7 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
         timestamp: DateTime.now(),
         emotion: emotionFilter == null ? emotion : emotionFilter(emotion),
         action: response['action'],
+        toolJson: response['tool'],
       );
       await _storage.addMessage(aiMessage);
 

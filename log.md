@@ -568,3 +568,131 @@
 
 - 用户删了 `build/` 要重新构建。第一次 `flutter build windows --release` 在安装那一步失败：`file INSTALL cannot find "build/native_assets/windows"`。原因是 `.dart_tool` 里的缓存还在，Flutter 认为“原生资源”这一步已经做过、没有重新建这个文件夹（本项目没有原生资源，文件夹是空的）。手动建好空的 `build/native_assets/windows` 再构建就过了（也可以 `flutter clean` 后重来，但要重新生成全部缓存）。
 - 结果：`build/windows/x64/runner/Release/ai_girlfriend.exe`（11-17 21:48），`webview_windows_plugin.dll` 是带第 32 条退出修复的新版本，页面脚本是最新的（动作库里只有真人动作）。代码没有改动。
+
+## 2026-11-21
+
+### 34. Git 提交 version_3(total renewal)（用户授权执行）
+
+- 用户要求把当前改动提交，提交说明 `version_3(total renewal)`：分支 `dev_cf`，提交 `61e6024`，128 个文件（第 18~33 条的全部工作：桌面陪伴、语音、真人动作、检修几批、心情作息喊名字、退出崩溃修复、探针和测试）。没有推送。
+- 提交前查过要提交的内容里有没有密钥（sk- 开头、UUID 格式、Bearer、长串引号字符串）：只有豆包音色名和插件的方法名，没有密钥。
+- 没提交：项目根目录的 `Mma Kick.fbx`（第 28 条验证转换流程用的测试文件，应用没用到），还在磁盘上。这条日志本身是提交之后写的，还没提交。
+- 用户提交之后，仓库外的三份备份（`ai_girlfriend_vrm_backup_20261114_1230`、`_20261115_1100`、`_20261116_2050`）可以删了。
+
+
+## 2026-11-21 17:21:00
+
+### 35. v4 升级 Phase 1：安全加密、资源生命周期与打包清理
+
+- **Hive 本地 AES-256 加密与 Windows DPAPI 密钥托管**（`windows/runner/desktop_bridge.cpp/.h`、`lib/data/hive_cipher_store.dart`、`lib/data/storage_service.dart`、`lib/main.dart`）：
+  - 原生桥新增 `protectBytes` / `unprotectBytes`（链接 `crypt32.lib` 调用 `CryptProtectData`/`CryptUnprotectData`），仅限当前 Windows 用户解密。
+  - 新增 `HiveCipherStore`，首次生成 32 字节密钥经 DPAPI 密文存盘（`ai_girlfriend_sec/hive_key.dpapi`）；迁移机制按 Box 逐个读取旧明文数据并以 `HiveAesCipher` 重建后原子写入 `.hive_encrypted_v1` 标记。
+  - 经验总结：Hive 2.2.3 的 `openBox` 在校验失败时会将内部 `Completer` 异步置错导致 Zone 未捕获异常，故迁移前先依据逐 Box 迁移清单读取旧明文再切换密文，避免先用密文试探明文 Box。
+- **连接池与模型切换修复**（`lib/domain/chat_provider.dart`、`lib/presentation/widgets/avatar_display.dart`）：
+  - `llmApiProvider` / `visionApiProvider` 补充 `ref.onDispose(api.dispose)`，消除切换密钥/模型时的 `http.Client` 泄漏。
+  - `AvatarDisplay.didUpdateWidget` 同步对比 `old.modelPath != widget.modelPath`，修正同角色换模不重载问题。
+- **本地 `shelf` 服务器收口与冗余清理**：
+  - 静态文件读取改用 `f.openRead()` 流式传输与 `Content-Length`，校验 `resolveSymbolicLinksSync()` 位于 `vrmDir` 内，CORS 收口为 `http://127.0.0.1:$_port`。
+  - 移除对已删旧 JS（`wlipsync-processor.js` / `gesture-engine.js` / `ws-blendshape-client.js`）的无效拷贝，`pubspec.yaml` 显式列出运行时 JS 资产；将未使用的 `Mma Kick.fbx`、`flutter_01.log` 及 4 个 `*.umd.js`/`three-vrm.cjs` 移入系统回收站。
+- **验证**：`flutter test` **389 项全过**（含新增 `test/hive_encryption_test.dart`）、全部 `.cjs` 测试 **0 失败**、`flutter analyze`（Phase 1 修改文件）**0 issues**。
+
+
+## 2026-11-21 17:31:00
+
+### 36. v4 升级 Phase 2：DXGI 截屏、Silero VAD、长期记忆按需召回与 VRM 瘦身
+
+- **DXGI Desktop Duplication 截屏升级**（`windows/runner/desktop_bridge.h/.cpp`、`CMakeLists.txt`）：
+  - 链接 `d3d11.lib`、`dxgi.lib`，实现 `InitDxgiForMonitor` + `CaptureMonitorDxgi` 复用 D3D11 设备与 `IDXGIOutputDuplication`，遇到切换显示器或 `DXGI_ERROR_ACCESS_LOST` 自动重建，任何失败无缝回退 GDI `StretchBlt`，并保留遮盖应用自身窗口与 16×16 灰度指纹逻辑。
+- **ONNX Runtime + Silero VAD v5 原生接入**（`windows/runner/silero_vad.h/.cpp`、`windows/CMakeLists.txt`、`lib/domain/companion/voice_input.dart`）：
+  - 使用纯 C API (`onnxruntime_c_api.h` v1.20.1) + `LoadLibraryW` 动态加载 `onnxruntime.dll`，加载 `assets/models/vad/silero_vad.onnx`（输入 `input [1, 576]` 含 64 采样上下文、`state [2, 1, 128]`、`sr []`），保持 `/W4 /WX` 与 `_HAS_EXCEPTIONS=0` 零编译警告。
+  - 原生端通过 `onMicVad` 通道回报帧级人声概率；`EnergyVad.add` 支持双滞回概率阈值（起音 ≥ 0.50、保持 ≥ 0.35）屏蔽机械键盘/鼠标敲击声，未收到原生概率时无缝回退自适应底噪能量判定。
+- **长期记忆分层与按需召回**（`lib/domain/companion/memory_service.dart`、`companion_controller.dart`）：
+  - `maxAutoFacts` / `maxPinnedFacts` 上限均扩展至 `200`。
+  - 当事实超过 24 条时启用分层渲染：全部 `basic` 画像 + 最近 6 条 `pinned` 常驻，其余基于当前输入及近 2 轮对话做中文 2-gram + 英文词 IDF 相似度召回 Top-K（含最近 4 条保留）。
+- **VRM 内置贴图压缩瘦身**（`tool/compress_vrm_textures.py`）：
+  - 原始未压缩模型已备份至 `D:\AIcursorclaude\vrm_originals_backup\`。将超 1024 px 贴图 Lanczos 等比缩放，非透明/全不透明 RGBA 贴图转 JPEG (q=85)，真透明纹理保留优化 PNG 并重建 4 字节对齐 GLB/VRM：
+    - `genki.vrm`: 25.54 MB → 7.94 MB (-68.9%)
+    - `iyashi.vrm`: 16.32 MB → 6.27 MB (-61.6%)
+    - `oneesan.vrm`: 29.39 MB → 15.07 MB (-48.7%)
+    - `ram.vrm`: 17.09 MB → 7.77 MB (-54.5%)
+    - `rem.vrm`: 17.37 MB → 7.76 MB (-55.3%)
+    - `senpai.vrm`: 16.57 MB → 7.85 MB (-52.6%)
+    - `tsundere.vrm`: 27.02 MB → 8.44 MB (-68.8%)
+    - 合计：**149.30 MB → 61.11 MB（-59.1%）**。
+- **验证**：`flutter test` **393 项全过**（含新增 `test/silero_vad_routing_test.dart`、`test/memory_recall_test.dart`）、全部 `.cjs` **0 失败**、`flutter build windows --release` 构建通过并产出完整 `ai_girlfriend.exe`、`onnxruntime.dll` 与 `silero_vad.onnx`。
+
+
+## 2026-11-21 17:42:52
+
+### 37. v4 升级 Phase 3：核心能力补全（自定义 VRM、自定义端点、识图贴图、停止/搜聊、安全备份）
+
+- **外部 `.vrm` 模型导入与校验**（`lib/data/custom_vrm_store.dart`、`lib/presentation/pages/character_create_page.dart`、`lib/presentation/widgets/avatar_display.dart`、`windows/runner/desktop_bridge.cpp/.h`）：
+  - 新增原生文件选择 `pickFile`/`saveFile`（链接 `comdlg32.lib` 调用 `GetOpenFileNameW`/`GetSaveFileNameW`）。
+  - `CustomVrmStore` 校验 GLB 魔数与 `extensions.VRM` / `extensions.VRMC_vrm` 结构，复制到 `${appDir}/vrm/custom/` 并通过本地静态服务器提供 `custom/*.vrm` 路由。
+- **自定义 OpenAI 兼容 / Ollama 端点与自定义模型名**（`lib/data/llm_provider.dart`、`lib/domain/chat_provider.dart`、`lib/presentation/widgets/model_key_card.dart`、`lib/presentation/pages/settings_page.dart`）：
+  - 新增 `CustomLlmConfig`（`custom_chat` / `custom_vision`），兼容本地 Ollama / vLLM / LM Studio 等 `http://localhost`/`127.0.0.1`/`::1` 端点（允许无 API Key 且请求不附带 `Authorization` 头），支持视觉开关配置。
+- **聊天图片发送、剪贴板 Ctrl+V 贴图与视觉模型桥接**（`windows/runner/desktop_bridge.cpp`、`lib/models/message.dart`、`message.g.dart`、`lib/presentation/widgets/chat_input.dart`、`chat_bubble.dart`、`home_page.dart`）：
+  - Windows 原生 `readClipboardImage` 读取 `CF_DIB`/`CF_DIBV5` 通过 WIC 编码为 JPEG 字节；聊天输入框支持选图、Ctrl+V 贴图预览与撤销，消息泡泡支持缩略图与点击大图预览，并新增 Hive 字段 `@HiveField(7) imagePath`、`@HiveField(8) toolJson`。
+  - 支持直接发图给具备 Vision 能力的模型，或由配置的识图模型先转写画面描述后注入文本模型上下文。
+- **流式停止生成、语音重播、重新生成与历史记录搜索**（`lib/data/deepseek_api.dart`、`lib/presentation/pages/home_page.dart`、`chat_input.dart`、`chat_bubble.dart`）：
+  - 新增 `CancelToken` 与 `CancelledException`，中止 SSE 流并保留已生成片段、中断 TTS 播放；助手消息支持一键重播语音与重新生成；聊天面板支持关键词搜索与日期跳转过滤。
+- **数据一键 JSON 备份与迁移 + 槽位查找修复**（`lib/data/backup_service.dart`、`lib/domain/character_provider.dart`、`lib/data/doubao_tts.dart`）：
+  - `BackupService` 导出/合并导入自定义角色、聊天消息、长期记忆、心情与档案等，默认剥离 `apikey.*`/`_api_key`/`doubao_tts_slots` 等全部敏感密钥；新增 `CharacterNotifier.refresh()`。
+  - 修复 `DoubaoTts._otherCharacters` 在存储实例仅含部分角色时漏查 `VoiceProfiles.presets.keys` 导致槽位冲突的问题。
+- **验证**：新增 [phase3_features_test.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/test/phase3_features_test.dart)（4 项全过）；全量 `flutter test --reporter=compact` **397 项全过**；全部 `test/*.cjs` 脚本 **0 失败**；17 个 Phase 3 相关 Dart 文件 `flutter analyze` **0 issues**。
+
+
+## 2026-11-21 17:53:49
+
+### 38. v4 升级 Phase 4：日记日历、陪伴模式扩展、离线环境白噪音、现实感知与 3D 拍照棚
+
+- **日记日历、5 阶亲密度里程碑与生日/纪念日动效**（`lib/domain/companion/mood_service.dart`、`lib/presentation/pages/memory_page.dart`、`assets/web/js/companion-background.js`、`home_page.dart`）：
+  - `MoodService` 新增 `ClosenessMilestone` 5 阶成长体系（Lv.1 初识 → Lv.5 挚爱）、`milestoneOf`、`nextMilestoneProgress`，并在 `describe()` 写入等级称谓。
+  - [memory_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/memory_page.dart) 升级亲密度卡片进度条与 5 阶徽章，日记区改为月度交互日历（标注有日记的日期，点击即查看对应内容）。
+  - `companion-background.js` 新增 `celebrate()` 粒子绽放效果；主页结合 `UserProfile` 在用户生日或相伴整百天/周年纪念日展示横幅并触发庆祝光效。
+- **看剧陪伴（`watch`）与睡前陪伴（`bedtime`）模式**（`companion_mode.dart`、`companion_controller.dart`、`scene-light.js`、`vrm_viewer.html`、`home_page.dart`）：
+  - `CompanionMode` 扩展 `watch`（90 秒识图间隔、不剧透吐槽）与 `bedtime`（`watchesScreen == false` 绝不截屏、轻柔哄睡引导）。
+  - `SceneLight` 新增独立 `BEDTIME_PRESET`（暖黄低照度床头灯）与 `setBedtime(enabled)` 平滑过渡（不改动原有 8 组场景预设键名）；睡前结束可将晚安随笔写入今日日记（`MemoryService.writeDiaryNote`）。
+- **跨平台离线环境白噪音混音器**（`assets/web/js/ambient-noise.js`、`lib/presentation/widgets/ambient_noise_panel.dart`、`avatar_display.dart`）：
+  - 基于 Web Audio API 零音频素材程序化合成 5 条音轨（细雨、壁炉炭火、海浪潮汐、咖啡馆低语、森林微风），支持独立音量、总音量及定时关闭最后 60 秒淡出，Windows 与移动端通用。
+- **AI 自定义作息生成 + 内置节日与免费城市天气**（`daily_life.dart`、`character_create_page.dart`、`world_context.dart`、`settings_page.dart`）：
+  - `DailyLife` 支持自定义作息 `parseScheduleJson` 解析与本机保存（角色创建/编辑页支持一键调用语言模型生成专属作息表）。
+  - 新增 [world_context.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/world_context.dart)（内置公历与 2025–2030 农历主要节日，基于 Open-Meteo 免 Key 查询城市天气并缓存 2 小时、3 秒超时静默回退）；设置页新增可选城市输入框。
+- **3D 拍照棚与机位预设**（`assets/web/vrm_viewer.html`、`photo_studio_overlay.dart`、`avatar_display.dart`、`home_page.dart`）：
+  - 新增特写 / 半身 / 全身镜头平滑插值 `setCameraPreset` 与叠加 `#bg-canvas` + WebGL 画布的 `capturePhoto()` 合成导出 PNG。
+- **验证**：新增 [test/ambient_noise_test.cjs](file:///D:/AIcursorclaude/ai_girlfriend_vrm/test/ambient_noise_test.cjs)（2 项全过）与 [test/world_context_test.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/test/world_context_test.dart)（4 项全过）；UI 与核心测试（`world_context_test`、`memory_page_test`、`companion_ui_test`、`companion_pages_layout_test`、`home_chat_test`）**29 项全过**；全部 `test/*.cjs` **0 失败**（其中修正了 `window._cameraAnim` 在 Node VM 沙箱作用域下的引用问题）；14 个 Phase 4 修改文件 `flutter analyze` **0 issues**。
+
+
+## 2026-11-21 17:58:43
+
+### 39. v4 升级 Phase 5：轻量白名单工具调用、文案与用量估算同步及 Release 全量验收
+
+- **轻量白名单工具调用**（[lib/domain/companion/companion_tools.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_tools.dart)、`lib/models/character.dart`、`lib/data/deepseek_api.dart`、`lib/presentation/pages/home_page.dart`）：
+  - 新增 `CompanionToolParser`，严格白名单放行 `set_timer`（1–240 分钟，含可选提醒语）、`add_reminder`、`change_background`、`switch_mode`、`toggle_white_noise`，未知工具或越界参数静默丢弃。
+  - 更新角色系统提示词与 `_parseResponse` / 流式 `StreamedReplyParser`、`HomePage._executeToolCall`（自动清理 `_toolTimers`，计时到点触发 SnackBar、系统托盘通知与语音播报）。
+- **费用估算、文案与文档同步**（[lib/data/usage_meter.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/data/usage_meter.dart)、`lib/presentation/pages/settings_page.dart`、[README.md](file:///D:/AIcursorclaude/ai_girlfriend_vrm/README.md)）：
+  - `UsageToday` 新增多供应商按量估算 `estimatedYuanFor(providerId)`（覆盖 DeepSeek / 火山方舟 / MiMo，自定义端点标示本地/自定义）；修正设置页按键说话识别描述并更新 `README.md` v4 文档。
+- **v4 全量终版验收**：
+  - `flutter analyze lib test`：**0 个新增问题**（仅存 10 条既有 `*_web.dart` / `*_platform.dart` / `*_wrapper.dart` 基线告警，已清理 `silero_vad_routing_test.dart` 多余导入）。
+  - `flutter test --reporter=compact`：**403 项全部通过**（含新增 [companion_tools_test.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/test/companion_tools_test.dart) 等全量单测与组件布局测试）。
+  - `test/*.cjs`（13 个脚本）：**105 项全部通过，0 失败**。
+  - `flutter build windows --release`：在 57.7 秒内零警告编译通过，产出 `build\windows\x64\runner\Release\ai_girlfriend.exe`（附带 `onnxruntime.dll`、`onnxruntime_providers_shared.dll`、`webview_windows_plugin.dll`、`silero_vad.onnx` 及瘦身后的 VRM/Web 资产）。
+
+
+## 2026-11-21 18:58:04
+
+### 40. 体验打磨与缺陷修复：移除睡前模式、消除说一半卡顿、丝滑设置/切换角色转场
+
+- **1. 删除「睡前」选项**（[companion_mode.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_mode.dart)、[companion_tools.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_tools.dart)、[home_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)、[avatar_display.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/widgets/avatar_display.dart)、[vrm_viewer.html](file:///D:/AIcursorclaude/ai_girlfriend_vrm/assets/web/vrm_viewer.html)、[scene-light.js](file:///D:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/scene-light.js)、[README.md](file:///D:/AIcursorclaude/ai_girlfriend_vrm/README.md)）：
+  - 移除 `CompanionMode.bedtime` / `_HomeMode.bedtime`、顶栏「睡前」分段、睡前暖黄床头灯预设 `BEDTIME_PRESET`/`setBedtimeLight`、`switch_mode` 白名单中的 `bedtime` 及睡前底栏（保留独立白噪音按钮与原 B3 定时问候文案）。
+- **2. 修复说话说一半卡一下的问题**（[vrm_viewer.html](file:///D:/AIcursorclaude/ai_girlfriend_vrm/assets/web/vrm_viewer.html)、[doubao_tts.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/data/doubao_tts.dart)、[home_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)、[test/doubao_tts_test.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/test/doubao_tts_test.dart)）：
+  - 根因：`playPcm` 原在 `state.nextTime < now + 0.02` 时人为顺延至 `now + 0.05` 插入静默空隙且首包缓冲偏小（60ms）；豆包单向流式 `DoubaoSpeechSession` 原先串行合成每句且 `doubaoFirstClauseChars = 6`；且首字填充音触发较早（1.3s）、偶发流式末段重复触发动作重载。
+  - 修复：`playPcm` 引入 240ms 初始抖动缓冲 + 120ms 稳态分块，仅在真正欠载（`< now + 0.005`）时续接并带 3ms 线性淡入消爆音，消除人为静音空档；`DoubaoSpeechSession` 扩展微任务调度后台单槽并发预取下一句并按严格顺序吐出音频流，`doubaoFirstClauseChars` 提至 `10`；`home_page.dart` 将填充音延迟放宽至 `2200ms`，并在流式阶段已触发有效动作且情绪未变时跳过半途重复触发动作。
+- **3. 优化设置页与切换人物页流畅度**（新增 [smooth_route.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/widgets/smooth_route.dart)，调整 [home_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)、[settings_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/settings_page.dart)、[character_list_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/character_list_page.dart)、[autostart.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/data/autostart.dart)）：
+  - 新增 `smoothPageRoute`（不透明 `RepaintBoundary` + `GlassBackdrop`、200ms `easeOutCubic` 淡入微移转场）。
+  - `HomePage` 打开子页面期间通过 `_subpageOpen` 临时置 `windowHidden = true`（暂停 WebView 3D/背景 60fps 渲染）并关闭 `HomePage` 的大面积 `BackdropFilter` 模糊重绘。
+  - `SettingsPage` 改为 `ListView.builder` 按视口懒加载各分组；`Autostart` 缓存状态并在转场后延迟 250ms 查询注册表；`CharacterListPage` 为角色卡片包上 `RepaintBoundary`。
+- **验证**：`flutter analyze lib test` 0 新增告警（仅存 10 条既有基线 info/warning）；`flutter test --reporter=compact` **404 项全过**（含新增豆包并发预取单测）；13 个 `test/*.cjs` **105 项全过**；`flutter build windows --release` 因后台运行中的 [ai_girlfriend.exe](file:///D:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)（PID `26760`）占用文件句柄在链接阶段报 `LNK1104`，待用户退出运行实例后即可直接重新打包覆盖。
+
+## 2026-11-21 19:02:45
+
+- 用户关闭旧进程后重新执行 `flutter build windows --release` 成功（用时 28.9 秒），生成最新正式版 [ai_girlfriend.exe](file:///D:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)（179,200 字节，`2026/11/21 19:02:36`）。

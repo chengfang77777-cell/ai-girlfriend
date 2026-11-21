@@ -8,6 +8,9 @@ class Autostart {
 
   static const _key = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
   static const _name = 'AiGirlfriend';
+  static bool? _cached;
+
+  static bool? get cached => _cached;
 
   static String get _reg {
     final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
@@ -23,10 +26,10 @@ class Autostart {
     try {
       final result = await Process.run(_reg, ['query', _key, '/v', _name])
           .timeout(const Duration(seconds: 3));
-      return result.exitCode == 0;
+      return _cached = result.exitCode == 0;
     } catch (error) {
       debugPrint('[Autostart] query failed: $error');
-      return false;
+      return _cached ?? false;
     }
   }
 

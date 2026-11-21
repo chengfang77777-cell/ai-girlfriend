@@ -1,9 +1,13 @@
+import 'dart:io';
+
 import 'package:hive/hive.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:flutter/foundation.dart';
 import '../models/message.dart';
 import '../models/character.dart';
 import '../core/constants.dart';
+import 'desktop_bridge.dart';
+import 'hive_cipher_store.dart';
 import 'preset_characters.dart';
 import '../core/secrets.dart';
 import 'api_keys.dart';
@@ -34,7 +38,14 @@ class StorageService {
   Box get settingsBox => _settingsBox;
 
   /// 初始化存储服务 - 必须在使用前调用
-  Future<void> init() async {
+  ///
+  /// 传入 [bridge] 时启用本地 AES-256 加密（Windows 经 DPAPI 托管密钥），
+  /// 若检测到旧版明文 Box 则在首次启动时无损迁移至加密存储。
+  Future<void> init({
+    DesktopBridge? bridge,
+    Future<Directory> Function()? keyDirectoryProvider,
+    bool enableEncryption = !kIsWeb,
+  }) async {
     // Hive.initFlutter() 已在 main.dart 中调用，此处不再重复
 
     // 注册适配器需包裹在try-catch中防止重复注册
@@ -45,16 +56,33 @@ class StorageService {
       debugPrint('Adapter already registered: $e');
     }
 
-    // 打开Box，使用压缩策略
-    _charactersBox = await Hive.openBox<Character>(
-      AppConstants.charactersBox,
-    );
-    _messagesBox = await Hive.openBox<Message>(
-      AppConstants.messagesBox,
-    );
-    _settingsBox = await Hive.openBox(
-      AppConstants.settingsBox,
-    );
+    HiveCipher? cipher;
+    HiveCipherStore? cipherStore;
+    if (enableEncryption) {
+      try {
+        cipherStore = HiveCipherStore(
+          bridge: bridge,
+          directoryProvider: keyDirectoryProvider,
+        );
+        cipher = await cipherStore.loadOrCreateCipher();
+      } catch (e) {
+        debugPrint('[Storage] Cipher unavailable, falling back: $e');
+      }
+    }
+
+    if (cipher != null && cipherStore != null) {
+      await _openEncryptedBoxes(cipher, cipherStore);
+    } else {
+      _charactersBox = await Hive.openBox<Character>(
+        AppConstants.charactersBox,
+      );
+      _messagesBox = await Hive.openBox<Message>(
+        AppConstants.messagesBox,
+      );
+      _settingsBox = await Hive.openBox(
+        AppConstants.settingsBox,
+      );
+    }
 
     // 首次运行初始化预设角色
     if (_charactersBox.isEmpty) {
@@ -86,6 +114,67 @@ class StorageService {
     }
 
     debugPrint('StorageService initialized successfully');
+  }
+
+  Future<void> _openEncryptedBoxes(
+      HiveCipher cipher, HiveCipherStore cipherStore) async {
+    final migrated = await cipherStore.migratedBoxes();
+    for (final entry in <(String, Future<void> Function())>[
+      (
+        AppConstants.charactersBox,
+        () => _migrateBoxToEncrypted<Character>(
+            AppConstants.charactersBox, cipher)
+      ),
+      (
+        AppConstants.messagesBox,
+        () =>
+            _migrateBoxToEncrypted<Message>(AppConstants.messagesBox, cipher)
+      ),
+      (
+        AppConstants.settingsBox,
+        () => _migrateBoxToEncrypted<dynamic>(AppConstants.settingsBox, cipher)
+      ),
+    ]) {
+      if (!migrated.contains(entry.$1)) {
+        await entry.$2();
+        await cipherStore.markBoxMigrated(entry.$1);
+      }
+    }
+    _charactersBox = await Hive.openBox<Character>(
+      AppConstants.charactersBox,
+      encryptionCipher: cipher,
+    );
+    _messagesBox = await Hive.openBox<Message>(
+      AppConstants.messagesBox,
+      encryptionCipher: cipher,
+    );
+    _settingsBox = await Hive.openBox(
+      AppConstants.settingsBox,
+      encryptionCipher: cipher,
+    );
+  }
+
+  /// 将旧明文 Box 无损迁移至 AES 加密 Box（调用方已通过 migratedBoxes 确认未迁移）。
+  Future<void> _migrateBoxToEncrypted<T>(String name, HiveCipher cipher) async {
+    final exists = await Hive.boxExists(name);
+    if (!exists) return;
+
+    Map<dynamic, T> snapshot = const {};
+    try {
+      final legacyBox = await Hive.openBox<T>(name);
+      snapshot = Map<dynamic, T>.from(legacyBox.toMap());
+      await legacyBox.close();
+    } catch (e) {
+      debugPrint('[Storage] Legacy plain open failed for $name: $e');
+      return;
+    }
+
+    await Hive.deleteBoxFromDisk(name);
+    final encrypted = await Hive.openBox<T>(name, encryptionCipher: cipher);
+    if (snapshot.isNotEmpty) {
+      await encrypted.putAll(snapshot);
+    }
+    await encrypted.close();
   }
 
   // ========== 消息操作 ==========

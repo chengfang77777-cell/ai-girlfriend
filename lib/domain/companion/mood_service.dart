@@ -7,6 +7,22 @@ import '../../data/storage_service.dart';
 import '../../models/message.dart';
 import 'memory_service.dart';
 
+/// 亲密度 5 阶成长里程碑。
+@immutable
+class ClosenessMilestone {
+  const ClosenessMilestone({
+    required this.level,
+    required this.minCloseness,
+    required this.title,
+    required this.perk,
+  });
+
+  final int level;
+  final double minCloseness;
+  final String title;
+  final String perk;
+}
+
 /// 她此刻的心情和你们的亲密度（B4）。
 ///
 /// - 心情 [valence]：-1（很低落 / 很生气）~ 1（很开心）。跟着聊天变：你说了伤人的话一下子掉下去，
@@ -311,6 +327,39 @@ class MoodService {
     return emotion;
   }
 
+  /// 5 阶亲密度里程碑表（按升序排列）
+  static const List<ClosenessMilestone> milestones = [
+    ClosenessMilestone(
+        level: 1, minCloseness: 0, title: '初识', perk: '温柔相伴，初次建立羁绊'),
+    ClosenessMilestone(
+        level: 2, minCloseness: 25, title: '熟悉', perk: '记得你的作息与小习惯'),
+    ClosenessMilestone(
+        level: 3, minCloseness: 50, title: '信赖', perk: '解锁撒娇与更多日常惦记'),
+    ClosenessMilestone(
+        level: 4, minCloseness: 75, title: '亲密', perk: '心有灵犀，自然分享私密心情'),
+    ClosenessMilestone(
+        level: 5, minCloseness: 90, title: '挚爱', perk: '专属默契与深度情感共鸣'),
+  ];
+
+  static ClosenessMilestone milestoneOf(double closeness) {
+    var result = milestones.first;
+    for (final m in milestones) {
+      if (closeness >= m.minCloseness) result = m;
+    }
+    return result;
+  }
+
+  /// 当前距离下一等级的进度（0.0 ~ 1.0；满级为 1.0）。
+  static double nextMilestoneProgress(double closeness) {
+    final current = milestoneOf(closeness);
+    final idx = milestones.indexWhere((m) => m.level == current.level);
+    if (idx < 0 || idx + 1 >= milestones.length) return 1.0;
+    final next = milestones[idx + 1];
+    final span = next.minCloseness - current.minCloseness;
+    if (span <= 0) return 1.0;
+    return ((closeness - current.minCloseness) / span).clamp(0.0, 1.0);
+  }
+
   /// 亲密度的档位说法
   static String closenessLabel(double closeness) {
     if (closeness < 25) return '刚在一起不久';
@@ -345,7 +394,9 @@ class MoodService {
       buffer.writeln('你现在心情很好$cause，说话轻快一点。');
     }
     final c = state.closeness;
-    buffer.write('你们的亲密度：${closenessLabel(c)}（${c.round()}/100）。');
+    final milestone = milestoneOf(c);
+    buffer.write(
+        '你们的亲密度：${closenessLabel(c)}（${c.round()}/100，Lv.${milestone.level} ${milestone.title}）。');
     buffer.write(switch (c) {
       < 25 => '还在慢慢熟悉：亲昵的话说得少一些，偶尔会害羞、有点拘谨。',
       < 50 => '说话自然随意，像熟悉的恋人。',

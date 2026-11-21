@@ -165,6 +165,9 @@ class Character {
         'emotion 取值：happy / shy / angry / sad / surprised / neutral / refuse / thankful');
     buffer.writeln('action 取值：上面列出的英文名之一，或者 talk。');
     buffer.writeln('情绪按语义选，没有明显情绪时 emotion=neutral；动作按这句话的意思选。');
+    buffer.writeln('可选工具字段：仅当用户明确要求设倒计时/添提醒/换背景/切换陪伴模式/开关白噪音时，'
+        '可附加 "tool":{"name":"set_timer|add_reminder|change_background|switch_mode|toggle_white_noise","args":{...}}；'
+        '其余情况不要输出 tool 字段。');
 
     return buffer.toString();
   }

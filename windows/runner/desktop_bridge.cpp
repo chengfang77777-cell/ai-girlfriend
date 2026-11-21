@@ -158,6 +158,8 @@ DesktopBridge::DesktopBridge(flutter::BinaryMessenger* messenger, HWND window)
 DesktopBridge::~DesktopBridge() {
   channel_->SetMethodCallHandler(nullptr);
   MicStop();
+  silero_vad_.Shutdown();
+  ReleaseDxgi();
   SetPushToTalkKey(0);
   SetTray(false, std::wstring());
   if (gdiplus_token_ != 0) {
@@ -258,6 +260,42 @@ void DesktopBridge::HandleMethodCall(
   } else if (method == "quit") {
     result->Success(EncodableValue(true));
     PostMessage(window_, WM_CLOSE, 0, 0);
+  } else if (method == "protectBytes") {
+    const auto* data_val = Find(args, "data");
+    const auto* bytes = data_val ? std::get_if<std::vector<uint8_t>>(data_val) : nullptr;
+    std::vector<uint8_t> cipher;
+    if (!bytes || !ProtectBytes(*bytes, &cipher)) {
+      result->Error("dpapi_failed", "CryptProtectData failed");
+      return;
+    }
+    result->Success(EncodableValue(std::move(cipher)));
+  } else if (method == "unprotectBytes") {
+    const auto* data_val = Find(args, "data");
+    const auto* bytes = data_val ? std::get_if<std::vector<uint8_t>>(data_val) : nullptr;
+    std::vector<uint8_t> plain;
+    if (!bytes || !UnprotectBytes(*bytes, &plain)) {
+      result->Error("dpapi_failed", "CryptUnprotectData failed");
+      return;
+    }
+    result->Success(EncodableValue(std::move(plain)));
+  } else if (method == "pickFile") {
+    const auto picked = PickFile(Utf16FromUtf8(GetString(args, "title")),
+                                 Utf16FromUtf8(GetString(args, "filter")));
+    result->Success(picked ? EncodableValue(*picked) : EncodableValue());
+  } else if (method == "saveFile") {
+    const auto saved = SaveFile(Utf16FromUtf8(GetString(args, "title")),
+                                Utf16FromUtf8(GetString(args, "defaultName")),
+                                Utf16FromUtf8(GetString(args, "filter")));
+    result->Success(saved ? EncodableValue(*saved) : EncodableValue());
+  } else if (method == "readClipboardImage") {
+    const int max_width = std::clamp(GetInt(args, "maxWidth", 1920), 320, 3840);
+    const int quality = std::clamp(GetInt(args, "quality", 85), 30, 95);
+    std::vector<uint8_t> jpeg;
+    if (!ReadClipboardImageJpeg(max_width, quality, &jpeg)) {
+      result->Success(EncodableValue());
+      return;
+    }
+    result->Success(EncodableValue(std::move(jpeg)));
   } else {
     result->NotImplemented();
   }
@@ -335,6 +373,221 @@ EncodableMap DesktopBridge::WindowRect() {
   return map;
 }
 
+void DesktopBridge::ReleaseDxgi() {
+  if (dxgi_staging_) {
+    dxgi_staging_->Release();
+    dxgi_staging_ = nullptr;
+  }
+  if (dxgi_dupl_) {
+    dxgi_dupl_->Release();
+    dxgi_dupl_ = nullptr;
+  }
+  if (dxgi_context_) {
+    dxgi_context_->Release();
+    dxgi_context_ = nullptr;
+  }
+  if (dxgi_device_) {
+    dxgi_device_->Release();
+    dxgi_device_ = nullptr;
+  }
+  dxgi_monitor_ = nullptr;
+  dxgi_width_ = 0;
+  dxgi_height_ = 0;
+}
+
+bool DesktopBridge::InitDxgiForMonitor(HMONITOR monitor) {
+  if (dxgi_dupl_ && dxgi_monitor_ == monitor) {
+    return true;
+  }
+  ReleaseDxgi();
+
+  IDXGIFactory1* factory = nullptr;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1),
+                                reinterpret_cast<void**>(&factory))) ||
+      !factory) {
+    return false;
+  }
+
+  IDXGIAdapter1* target_adapter = nullptr;
+  IDXGIOutput* target_output = nullptr;
+  for (UINT ai = 0;; ++ai) {
+    IDXGIAdapter1* adapter = nullptr;
+    if (factory->EnumAdapters1(ai, &adapter) == DXGI_ERROR_NOT_FOUND) {
+      break;
+    }
+    for (UINT oi = 0;; ++oi) {
+      IDXGIOutput* output = nullptr;
+      if (adapter->EnumOutputs(oi, &output) == DXGI_ERROR_NOT_FOUND) {
+        break;
+      }
+      DXGI_OUTPUT_DESC desc{};
+      if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == monitor) {
+        target_adapter = adapter;
+        target_output = output;
+        break;
+      }
+      output->Release();
+    }
+    if (target_output) {
+      break;
+    }
+    adapter->Release();
+  }
+  factory->Release();
+
+  if (!target_adapter || !target_output) {
+    if (target_output) target_output->Release();
+    if (target_adapter) target_adapter->Release();
+    return false;
+  }
+
+  D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+  const HRESULT dev_hr = D3D11CreateDevice(
+      target_adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+      D3D11_SDK_VERSION, &dxgi_device_, &level, &dxgi_context_);
+  target_adapter->Release();
+  if (FAILED(dev_hr) || !dxgi_device_ || !dxgi_context_) {
+    target_output->Release();
+    ReleaseDxgi();
+    return false;
+  }
+
+  IDXGIOutput1* output1 = nullptr;
+  const HRESULT qi_hr = target_output->QueryInterface(
+      __uuidof(IDXGIOutput1), reinterpret_cast<void**>(&output1));
+  target_output->Release();
+  if (FAILED(qi_hr) || !output1) {
+    ReleaseDxgi();
+    return false;
+  }
+
+  const HRESULT dup_hr = output1->DuplicateOutput(dxgi_device_, &dxgi_dupl_);
+  output1->Release();
+  if (FAILED(dup_hr) || !dxgi_dupl_) {
+    ReleaseDxgi();
+    return false;
+  }
+
+  DXGI_OUTDUPL_DESC dupl_desc{};
+  dxgi_dupl_->GetDesc(&dupl_desc);
+  dxgi_width_ = static_cast<int>(dupl_desc.ModeDesc.Width);
+  dxgi_height_ = static_cast<int>(dupl_desc.ModeDesc.Height);
+  if (dxgi_width_ <= 0 || dxgi_height_ <= 0) {
+    ReleaseDxgi();
+    return false;
+  }
+
+  D3D11_TEXTURE2D_DESC tex_desc{};
+  tex_desc.Width = static_cast<UINT>(dxgi_width_);
+  tex_desc.Height = static_cast<UINT>(dxgi_height_);
+  tex_desc.MipLevels = 1;
+  tex_desc.ArraySize = 1;
+  tex_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  tex_desc.SampleDesc.Count = 1;
+  tex_desc.Usage = D3D11_USAGE_STAGING;
+  tex_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  if (FAILED(dxgi_device_->CreateTexture2D(&tex_desc, nullptr, &dxgi_staging_)) ||
+      !dxgi_staging_) {
+    ReleaseDxgi();
+    return false;
+  }
+
+  dxgi_monitor_ = monitor;
+  return true;
+}
+
+bool DesktopBridge::CaptureMonitorDxgi(HMONITOR monitor,
+                                         int target_width,
+                                         int target_height,
+                                         HBITMAP* out_bitmap) {
+  if (!out_bitmap || !InitDxgiForMonitor(monitor)) {
+    return false;
+  }
+
+  IDXGIResource* resource = nullptr;
+  DXGI_OUTDUPL_FRAME_INFO frame_info{};
+  HRESULT hr = dxgi_dupl_->AcquireNextFrame(50, &frame_info, &resource);
+  if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+    hr = dxgi_dupl_->AcquireNextFrame(100, &frame_info, &resource);
+  }
+  if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
+    ReleaseDxgi();
+    return false;
+  }
+  if (FAILED(hr) || !resource) {
+    return false;
+  }
+
+  ID3D11Texture2D* frame_tex = nullptr;
+  const HRESULT tex_hr = resource->QueryInterface(
+      __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&frame_tex));
+  resource->Release();
+  if (FAILED(tex_hr) || !frame_tex) {
+    dxgi_dupl_->ReleaseFrame();
+    return false;
+  }
+
+  dxgi_context_->CopyResource(dxgi_staging_, frame_tex);
+  frame_tex->Release();
+  dxgi_dupl_->ReleaseFrame();
+
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  if (FAILED(dxgi_context_->Map(dxgi_staging_, 0, D3D11_MAP_READ, 0, &mapped)) ||
+      !mapped.pData) {
+    return false;
+  }
+
+  BITMAPINFO src_info{};
+  src_info.bmiHeader.biSize = sizeof(src_info.bmiHeader);
+  src_info.bmiHeader.biWidth = dxgi_width_;
+  src_info.bmiHeader.biHeight = -dxgi_height_;
+  src_info.bmiHeader.biPlanes = 1;
+  src_info.bmiHeader.biBitCount = 32;
+  src_info.bmiHeader.biCompression = BI_RGB;
+
+  const HDC screen = GetDC(nullptr);
+  if (!screen) {
+    dxgi_context_->Unmap(dxgi_staging_, 0);
+    return false;
+  }
+  const HDC dst_dc = CreateCompatibleDC(screen);
+  const HBITMAP dst_bmp = CreateCompatibleBitmap(screen, target_width, target_height);
+  bool copied = false;
+  if (dst_dc && dst_bmp) {
+    const HGDIOBJ prev = SelectObject(dst_dc, dst_bmp);
+    SetStretchBltMode(dst_dc, HALFTONE);
+    SetBrushOrgEx(dst_dc, 0, 0, nullptr);
+    // StretchDIBits handles arbitrary row pitch by copying row by row if needed.
+    if (mapped.RowPitch == static_cast<UINT>(dxgi_width_ * 4)) {
+      copied = StretchDIBits(dst_dc, 0, 0, target_width, target_height, 0, 0,
+                             dxgi_width_, dxgi_height_, mapped.pData, &src_info,
+                             DIB_RGB_COLORS, SRCCOPY) > 0;
+    } else {
+      std::vector<uint8_t> packed(static_cast<size_t>(dxgi_width_) * dxgi_height_ * 4);
+      const auto* src_bytes = static_cast<const uint8_t*>(mapped.pData);
+      const size_t row_bytes = static_cast<size_t>(dxgi_width_) * 4;
+      for (int y = 0; y < dxgi_height_; ++y) {
+        memcpy(packed.data() + static_cast<size_t>(y) * row_bytes,
+               src_bytes + static_cast<size_t>(y) * mapped.RowPitch, row_bytes);
+      }
+      copied = StretchDIBits(dst_dc, 0, 0, target_width, target_height, 0, 0,
+                             dxgi_width_, dxgi_height_, packed.data(), &src_info,
+                             DIB_RGB_COLORS, SRCCOPY) > 0;
+    }
+    SelectObject(dst_dc, prev);
+  }
+  if (dst_dc) DeleteDC(dst_dc);
+  ReleaseDC(nullptr, screen);
+  dxgi_context_->Unmap(dxgi_staging_, 0);
+
+  if (!copied) {
+    if (dst_bmp) DeleteObject(dst_bmp);
+    return false;
+  }
+  *out_bitmap = dst_bmp;
+  return true;
+}
+
 bool DesktopBridge::CaptureScreen(int max_width,
                                   int max_pixels,
                                   int quality,
@@ -371,18 +624,24 @@ bool DesktopBridge::CaptureScreen(int max_width,
     return false;
   }
   const HDC memory = CreateCompatibleDC(screen);
-  const HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+  HBITMAP bitmap = nullptr;
+  bool ok = CaptureMonitorDxgi(handle, width, height, &bitmap);
+  if (!ok) {
+    bitmap = CreateCompatibleBitmap(screen, width, height);
+  }
   const HDC thumb_dc = CreateCompatibleDC(screen);
   const HBITMAP thumb_bitmap = CreateCompatibleBitmap(screen, 16, 16);
-  bool ok = memory && bitmap && thumb_dc && thumb_bitmap;
+  const bool ready = memory && bitmap && thumb_dc && thumb_bitmap;
 
-  if (ok) {
+  if (ready) {
     const HGDIOBJ previous = SelectObject(memory, bitmap);
-    SetStretchBltMode(memory, HALFTONE);
-    SetBrushOrgEx(memory, 0, 0, nullptr);
-    ok = StretchBlt(memory, 0, 0, width, height, screen,
-                    monitor.rcMonitor.left, monitor.rcMonitor.top, source_width,
-                    source_height, SRCCOPY | CAPTUREBLT) != FALSE;
+    if (!ok) {
+      SetStretchBltMode(memory, HALFTONE);
+      SetBrushOrgEx(memory, 0, 0, nullptr);
+      ok = StretchBlt(memory, 0, 0, width, height, screen,
+                      monitor.rcMonitor.left, monitor.rcMonitor.top, source_width,
+                      source_height, SRCCOPY | CAPTUREBLT) != FALSE;
+    }
 
     // Never show the companion her own window.
     RECT own{};
@@ -432,6 +691,8 @@ bool DesktopBridge::CaptureScreen(int max_width,
       }
     }
     SelectObject(memory, previous);
+  } else {
+    ok = false;
   }
 
   if (ok) {
@@ -687,6 +948,10 @@ bool DesktopBridge::MicStart() {
     MicStop();
     return false;
   }
+  if (!silero_vad_.IsAvailable()) {
+    silero_vad_.Init();
+  }
+  silero_vad_.Reset();
   return true;
 }
 
@@ -709,6 +974,13 @@ void DesktopBridge::OnMicData(WAVEHDR* header) {
     return;
   }
   if (header->dwBytesRecorded > 0) {
+    if (silero_vad_.IsAvailable()) {
+      const size_t sample_count = header->dwBytesRecorded / sizeof(int16_t);
+      const auto* samples = reinterpret_cast<const int16_t*>(header->lpData);
+      if (const auto prob = silero_vad_.ProcessPcm16(samples, sample_count)) {
+        Invoke("onMicVad", EncodableValue(static_cast<double>(*prob)));
+      }
+    }
     const auto* begin = reinterpret_cast<const uint8_t*>(header->lpData);
     std::vector<uint8_t> chunk(begin, begin + header->dwBytesRecorded);
     Invoke("onMicChunk", EncodableValue(std::move(chunk)));
@@ -746,4 +1018,195 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(HWND hwnd,
     tray_added_ = Shell_NotifyIconW(NIM_ADD, &tray_data_) != FALSE;
   }
   return std::nullopt;
+}
+
+bool DesktopBridge::ProtectBytes(const std::vector<uint8_t>& plain,
+                                 std::vector<uint8_t>* cipher) {
+  if (plain.empty() || !cipher) {
+    return false;
+  }
+  DATA_BLOB input{};
+  input.pbData = const_cast<BYTE*>(plain.data());
+  input.cbData = static_cast<DWORD>(plain.size());
+  DATA_BLOB output{};
+  if (!CryptProtectData(&input, L"AiGirlfriendHiveKey", nullptr, nullptr,
+                        nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+    return false;
+  }
+  cipher->assign(output.pbData, output.pbData + output.cbData);
+  LocalFree(output.pbData);
+  return true;
+}
+
+bool DesktopBridge::UnprotectBytes(const std::vector<uint8_t>& cipher,
+                                   std::vector<uint8_t>* plain) {
+  if (cipher.empty() || !plain) {
+    return false;
+  }
+  DATA_BLOB input{};
+  input.pbData = const_cast<BYTE*>(cipher.data());
+  input.cbData = static_cast<DWORD>(cipher.size());
+  DATA_BLOB output{};
+  if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
+                          CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+    return false;
+  }
+  plain->assign(output.pbData, output.pbData + output.cbData);
+  SecureZeroMemory(output.pbData, output.cbData);
+  LocalFree(output.pbData);
+  return true;
+}
+
+namespace {
+
+// Converts a semicolon-delimited filter like "VRM (*.vrm)|*.vrm|All|*.*" into
+// a double-null-terminated Win32 OPENFILENAME filter buffer.
+std::wstring BuildDialogFilter(const std::wstring& spec) {
+  if (spec.empty()) {
+    std::wstring fallback = L"All Files (*.*)";
+    fallback.push_back(L'\0');
+    fallback += L"*.*";
+    fallback.push_back(L'\0');
+    fallback.push_back(L'\0');
+    return fallback;
+  }
+  std::wstring out;
+  for (wchar_t ch : spec) {
+    out.push_back(ch == L'|' ? L'\0' : ch);
+  }
+  out.push_back(L'\0');
+  out.push_back(L'\0');
+  return out;
+}
+
+}  // namespace
+
+std::optional<std::string> DesktopBridge::PickFile(
+    const std::wstring& title,
+    const std::wstring& filter_spec) {
+  wchar_t buffer[4096] = L"";
+  const std::wstring filter = BuildDialogFilter(filter_spec);
+  OPENFILENAMEW ofn{};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = window_;
+  ofn.lpstrFilter = filter.c_str();
+  ofn.nFilterIndex = 1;
+  ofn.lpstrFile = buffer;
+  ofn.nMaxFile = static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0]));
+  ofn.lpstrTitle = title.empty() ? nullptr : title.c_str();
+  ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetOpenFileNameW(&ofn)) {
+    return std::nullopt;
+  }
+  return Utf8FromUtf16(buffer);
+}
+
+std::optional<std::string> DesktopBridge::SaveFile(
+    const std::wstring& title,
+    const std::wstring& default_name,
+    const std::wstring& filter_spec) {
+  wchar_t buffer[4096] = L"";
+  if (!default_name.empty()) {
+    wcsncpy_s(buffer, default_name.c_str(), _TRUNCATE);
+  }
+  const std::wstring filter = BuildDialogFilter(filter_spec);
+  OPENFILENAMEW ofn{};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = window_;
+  ofn.lpstrFilter = filter.c_str();
+  ofn.nFilterIndex = 1;
+  ofn.lpstrFile = buffer;
+  ofn.nMaxFile = static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0]));
+  ofn.lpstrTitle = title.empty() ? nullptr : title.c_str();
+  ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetSaveFileNameW(&ofn)) {
+    return std::nullopt;
+  }
+  return Utf8FromUtf16(buffer);
+}
+
+bool DesktopBridge::ReadClipboardImageJpeg(int max_width,
+                                           int quality,
+                                           std::vector<uint8_t>* jpeg) {
+  if (!jpeg || !IsClipboardFormatAvailable(CF_DIB) || !OpenClipboard(window_)) {
+    return false;
+  }
+  bool ok = false;
+  HANDLE handle = GetClipboardData(CF_DIB);
+  if (handle) {
+    const void* raw = GlobalLock(handle);
+    if (raw) {
+      const auto* bmi = static_cast<const BITMAPINFO*>(raw);
+      const int src_w = bmi->bmiHeader.biWidth;
+      const int src_h = std::abs(bmi->bmiHeader.biHeight);
+      if (src_w > 0 && src_h > 0 && bmi->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER)) {
+        const BYTE* base = static_cast<const BYTE*>(raw);
+        DWORD palette_bytes = 0;
+        if (bmi->bmiHeader.biBitCount <= 8) {
+          const DWORD colors = bmi->bmiHeader.biClrUsed != 0
+                                   ? bmi->bmiHeader.biClrUsed
+                                   : (1u << bmi->bmiHeader.biBitCount);
+          palette_bytes = colors * sizeof(RGBQUAD);
+        } else if (bmi->bmiHeader.biCompression == BI_BITFIELDS) {
+          palette_bytes = 3 * sizeof(DWORD);
+        }
+        const void* bits = base + bmi->bmiHeader.biSize + palette_bytes;
+        const int dst_w = std::min(src_w, max_width);
+        const int dst_h = std::max(1, MulDiv(src_h, dst_w, src_w));
+
+        const HDC screen = GetDC(nullptr);
+        if (screen) {
+          const HDC mem_dc = CreateCompatibleDC(screen);
+          const HBITMAP bmp = CreateCompatibleBitmap(screen, dst_w, dst_h);
+          if (mem_dc && bmp) {
+            const HGDIOBJ prev = SelectObject(mem_dc, bmp);
+            SetStretchBltMode(mem_dc, HALFTONE);
+            SetBrushOrgEx(mem_dc, 0, 0, nullptr);
+            const bool stretched = StretchDIBits(
+                mem_dc, 0, 0, dst_w, dst_h, 0, 0, src_w, src_h, bits, bmi,
+                DIB_RGB_COLORS, SRCCOPY) > 0;
+            SelectObject(mem_dc, prev);
+            if (stretched) {
+              CLSID encoder{};
+              IStream* stream = nullptr;
+              if (FindJpegEncoder(&encoder) &&
+                  SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+                  stream) {
+                Gdiplus::Bitmap gdip_bmp(bmp, nullptr);
+                ULONG q = static_cast<ULONG>(quality);
+                Gdiplus::EncoderParameters params{};
+                params.Count = 1;
+                params.Parameter[0].Guid = Gdiplus::EncoderQuality;
+                params.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
+                params.Parameter[0].NumberOfValues = 1;
+                params.Parameter[0].Value = &q;
+                if (gdip_bmp.Save(stream, &encoder, &params) == Gdiplus::Ok) {
+                  STATSTG stat{};
+                  HGLOBAL global = nullptr;
+                  if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) &&
+                      SUCCEEDED(GetHGlobalFromStream(stream, &global)) &&
+                      global) {
+                    const size_t size = static_cast<size_t>(stat.cbSize.QuadPart);
+                    if (const void* out_ptr = GlobalLock(global)) {
+                      const auto* out_bytes = static_cast<const uint8_t*>(out_ptr);
+                      jpeg->assign(out_bytes, out_bytes + size);
+                      GlobalUnlock(global);
+                      ok = size > 0;
+                    }
+                  }
+                }
+                stream->Release();
+              }
+            }
+          }
+          if (bmp) DeleteObject(bmp);
+          if (mem_dc) DeleteDC(mem_dc);
+          ReleaseDC(nullptr, screen);
+        }
+      }
+      GlobalUnlock(handle);
+    }
+  }
+  CloseClipboard();
+  return ok;
 }

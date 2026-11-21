@@ -40,6 +40,22 @@ flutter:
     - assets/images/
     - assets/images/characters/
     - assets/models/
-    - assets/web/
-    - assets/web/js/
+    - assets/models/vad/silero_vad.onnx
+    - assets/web/vrm_viewer.html
+    - assets/web/js/three.module.js
+    - assets/web/js/three-vrm.module.js
+    - assets/web/js/three-vrm-animation.module.js
+    - assets/web/js/GLTFLoader.js
+    - assets/web/js/OrbitControls.js
+    - assets/web/js/BufferGeometryUtils.js
+    - assets/web/js/lip-sync.js
+    - assets/web/js/emotion-driver.js
+    - assets/web/js/high-five.js
+    - assets/web/js/gesture-library.js
+    - assets/web/js/eye-life.js
+    - assets/web/js/presence.js
+    - assets/web/js/scene-light.js
+    - assets/web/js/companion-background.js
+    - assets/web/js/ambient-noise.js
+    - assets/web/js/study-music-bridge.js
     - assets/animations/

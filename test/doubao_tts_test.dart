@@ -71,6 +71,35 @@ void main() {
       expect(spoken, ['嗯，那我们晚上去吃火锅，', '你下班几点，到时候我去接你。']);
     });
 
+    test('流式并发预取：第一句未合成完时提前发起第二句请求，且音频仍按严格顺序流出', () async {
+      final started = <String>[];
+      final gates = <String, Completer<void>>{};
+      final session = DoubaoSpeechSession((text, onAudio, stop) async {
+        started.add(text);
+        final gate = Completer<void>();
+        gates[text] = gate;
+        await gate.future;
+        onAudio(utf8.encode('<$text>'));
+      });
+      final audio = session.audio.map(utf8.decode).toList();
+      session.addText('第一句已经很长足够了，');
+      await pumpEventQueue();
+      expect(started, ['第一句已经很长足够了，']);
+
+      // 第一句尚未完成时送入第二句：应在后台直接启动预取
+      session
+        ..addText('第二句紧跟着来。')
+        ..finish();
+      await pumpEventQueue();
+      expect(started, ['第一句已经很长足够了，', '第二句紧跟着来。']);
+
+      // 先让第二句完成，再让第一句完成：输出必须先出第一句，再出第二句
+      gates['第二句紧跟着来。']!.complete();
+      await pumpEventQueue();
+      gates['第一句已经很长足够了，']!.complete();
+      expect(await audio, ['<第一句已经很长足够了，>', '<第二句紧跟着来。>']);
+    });
+
     test('整句话没有可以念的字时，以“没有可朗读的内容”结束', () async {
       final session = DoubaoSpeechSession((text, onAudio, stop) async {
         fail('不应该发请求');

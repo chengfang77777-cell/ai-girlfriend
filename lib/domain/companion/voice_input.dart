@@ -25,6 +25,8 @@ class EnergyVad {
     this.maxSpeechMs = 20000,
     this.preRollMs = 300,
     this.floorRms = 500,
+    this.vadStartProb = 0.5,
+    this.vadHoldProb = 0.35,
   });
 
   final int chunkMs;
@@ -44,8 +46,12 @@ class EnergyVad {
   /// 开始说话前保留多少音频，免得吞掉第一个字
   final int preRollMs;
 
-  /// 判定为人声的最低音量
+  /// 判定为人声的最低音量（Energy 回退模式使用）
   final double floorRms;
+
+  /// Silero VAD 起音与维持阈值（双滞回防抖，过滤机械键盘等瞬态突刺）
+  final double vadStartProb;
+  final double vadHoldProb;
 
   double _noise = 200;
   bool _speaking = false;
@@ -77,13 +83,21 @@ class EnergyVad {
 
   /// 喂入一块音频。说完一句时返回这一句的 PCM，否则返回 null。
   /// [onStart] 在判定“开始说话”的那一刻回调（用于打断她）。
-  Uint8List? add(Uint8List chunk, {void Function()? onStart}) {
+  /// 传入原生 Silero VAD 语音概率 [speechProb] 时使用神经网络人声概率判定（双滞回）；
+  /// 为 null 时自动回退到底噪自适应 RMS 能量检测。
+  Uint8List? add(Uint8List chunk,
+      {void Function()? onStart, double? speechProb}) {
     final rms = pcm16Rms(chunk);
-    final loud = rms > math.max(floorRms, _noise * 2.5);
+    final bool loud;
+    if (speechProb != null) {
+      loud = _speaking ? speechProb >= vadHoldProb : speechProb >= vadStartProb;
+    } else {
+      loud = rms > math.max(floorRms, _noise * 2.5);
+    }
 
     if (!_speaking) {
       // 只在没人说话时更新噪声底
-      if (!loud) _noise = _noise * 0.95 + rms * 0.05;
+      if (speechProb == null && !loud) _noise = _noise * 0.95 + rms * 0.05;
       _preRoll.add(chunk);
       final keep = (preRollMs / chunkMs).ceil() + (startMs / chunkMs).ceil();
       if (_preRoll.length > keep) _preRoll.removeAt(0);
@@ -263,6 +277,8 @@ class VoiceInput {
 
   final EnergyVad _vad;
   StreamSubscription<Uint8List>? _subscription;
+  StreamSubscription<double>? _vadSubscription;
+  double? _latestVadProb;
   bool _micOn = false;
   bool _openMic = false;
 
@@ -335,6 +351,8 @@ class VoiceInput {
 
   Future<bool> _ensureMic() async {
     if (_micOn) return true;
+    _vadSubscription ??=
+        bridge.micVadProb.listen((prob) => _latestVadProb = prob);
     _subscription ??= bridge.micChunks.listen(_onChunk);
     _micOn = await bridge.micStart();
     if (!_micOn) onError?.call('打不开麦克风，请检查系统的麦克风权限和默认录音设备');
@@ -344,6 +362,7 @@ class VoiceInput {
   Future<void> _releaseMicIfIdle() async {
     if (_openMic || _push != null || !_micOn) return;
     _micOn = false;
+    _latestVadProb = null;
     await bridge.micStop();
   }
 
@@ -351,6 +370,7 @@ class VoiceInput {
   Future<void> setOpenMic(bool enabled) async {
     if (enabled == _openMic) return;
     _openMic = enabled;
+    _latestVadProb = null;
     _vad.reset();
     _cancelCurrent('开放麦关闭');
     if (enabled) {
@@ -473,7 +493,13 @@ class VoiceInput {
 
     final wasSpeaking = _vad.speaking;
     var started = false;
-    final utterance = _vad.add(chunk, onStart: () => started = true);
+    final speechProb = _latestVadProb;
+    _latestVadProb = null;
+    final utterance = _vad.add(
+      chunk,
+      speechProb: speechProb,
+      onStart: () => started = true,
+    );
     if (started) {
       final current = _startUtterance(push: false);
       _current = current;
@@ -636,6 +662,9 @@ class VoiceInput {
     _deferred.clear();
     await _subscription?.cancel();
     _subscription = null;
+    await _vadSubscription?.cancel();
+    _vadSubscription = null;
+    _latestVadProb = null;
     if (_micOn) {
       _micOn = false;
       await bridge.micStop();

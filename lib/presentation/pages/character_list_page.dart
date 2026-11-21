@@ -6,6 +6,7 @@ import '../../models/character_names.dart';
 import '../../domain/character_provider.dart';
 import '../../domain/chat_provider.dart';
 import '../widgets/character_card.dart';
+import '../widgets/smooth_route.dart';
 import 'character_create_page.dart';
 
 class CharacterListPage extends ConsumerWidget {
@@ -45,10 +46,9 @@ class CharacterListPage extends ConsumerWidget {
                 children: [
                   _sectionTitle(context, '自定义角色', custom.length),
                   FilledButton.icon(
-                    onPressed: () =>
-                        Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => const CharacterCreatePage(),
-                    )),
+                    onPressed: () => Navigator.of(context).push(
+                      smoothPageRoute<void>(const CharacterCreatePage()),
+                    ),
                     icon: const Icon(Icons.add, size: 18),
                     label: const Text('创建新角色'),
                   ),
@@ -108,47 +108,48 @@ class CharacterListPage extends ConsumerWidget {
         children: characters
             .map((character) => SizedBox(
                   width: width,
-                  child: CharacterCard(
-                    name: CharacterNames.nameOf(character),
-                    role: CharacterNames.roleOf(character),
-                    age: character.age,
-                    personalityTags: character.personalityTags
-                        .map((tag) => PersonalityTag(label: tag))
-                        .toList(),
-                    isSelected: character.id == currentId,
-                    onTap: () {
-                      ref.read(currentCharacterIdProvider.notifier).state =
-                          character.id;
-                      ref.read(messageRefreshProvider.notifier).state++;
-                      Navigator.of(context).pop();
-                    },
-                    onEdit: character.isPreset
-                        ? null
-                        : () => Navigator.of(context).push(
-                              MaterialPageRoute(
-                                  builder: (_) => CharacterCreatePage(
-                                      editingCharacter: character)),
-                            ),
-                    onDelete: character.isPreset
-                        ? null
-                        : () => _showDeleteConfirmation(
-                              context,
-                              ref,
-                              character.id,
-                              character.name,
-                            ),
-                    onClearChat: () async {
-                      await ref
-                          .read(chatNotifierProvider.notifier)
-                          .clearChat(character.id);
-                      ref.read(messageRefreshProvider.notifier).state++;
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                              content: Text('已清除与「${character.name}」的聊天记录')),
-                        );
-                      }
-                    },
+                  child: RepaintBoundary(
+                    child: CharacterCard(
+                      name: CharacterNames.nameOf(character),
+                      role: CharacterNames.roleOf(character),
+                      age: character.age,
+                      personalityTags: character.personalityTags
+                          .map((tag) => PersonalityTag(label: tag))
+                          .toList(),
+                      isSelected: character.id == currentId,
+                      onTap: () {
+                        ref.read(currentCharacterIdProvider.notifier).state =
+                            character.id;
+                        ref.read(messageRefreshProvider.notifier).state++;
+                        Navigator.of(context).pop();
+                      },
+                      onEdit: character.isPreset
+                          ? null
+                          : () => Navigator.of(context).push(
+                                smoothPageRoute<void>(CharacterCreatePage(
+                                    editingCharacter: character)),
+                              ),
+                      onDelete: character.isPreset
+                          ? null
+                          : () => _showDeleteConfirmation(
+                                context,
+                                ref,
+                                character.id,
+                                character.name,
+                              ),
+                      onClearChat: () async {
+                        await ref
+                            .read(chatNotifierProvider.notifier)
+                            .clearChat(character.id);
+                        ref.read(messageRefreshProvider.notifier).state++;
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                                content: Text('已清除与「${character.name}」的聊天记录')),
+                          );
+                        }
+                      },
+                    ),
                   ),
                 ))
             .toList(),

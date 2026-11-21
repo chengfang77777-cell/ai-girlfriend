@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/theme.dart';
@@ -18,6 +20,9 @@ class ChatBubble extends StatefulWidget {
   final DateTime timestamp;
   final VoidCallback? onCopy;
   final VoidCallback? onDelete;
+  final VoidCallback? onReplayVoice;
+  final VoidCallback? onRegenerate;
+  final String? imagePath;
   final bool isSelected;
 
   /// 是否显示时间。一条回复拆成几条气泡时，只有最后一条带时间。
@@ -37,6 +42,9 @@ class ChatBubble extends StatefulWidget {
     required this.timestamp,
     this.onCopy,
     this.onDelete,
+    this.onReplayVoice,
+    this.onRegenerate,
+    this.imagePath,
     this.isSelected = false,
     this.showTime = true,
     this.animateIn = true,
@@ -95,6 +103,29 @@ class _ChatBubbleState extends State<ChatBubble>
         Offset.zero & overlay.size,
       ),
       items: [
+        if (widget.onReplayVoice != null)
+          PopupMenuItem<String>(
+            value: 'replay',
+            child: Row(
+              children: [
+                Icon(Icons.volume_up_outlined,
+                    size: 18, color: Colors.grey[700]),
+                const SizedBox(width: 8),
+                const Text('朗读语音'),
+              ],
+            ),
+          ),
+        if (widget.onRegenerate != null)
+          PopupMenuItem<String>(
+            value: 'regenerate',
+            child: Row(
+              children: [
+                Icon(Icons.refresh_rounded, size: 18, color: Colors.grey[700]),
+                const SizedBox(width: 8),
+                const Text('重新生成'),
+              ],
+            ),
+          ),
         PopupMenuItem<String>(
           value: 'copy',
           child: Row(
@@ -118,7 +149,11 @@ class _ChatBubbleState extends State<ChatBubble>
       ],
     ).then((value) {
       if (!mounted) return;
-      if (value == 'copy') {
+      if (value == 'replay') {
+        widget.onReplayVoice?.call();
+      } else if (value == 'regenerate') {
+        widget.onRegenerate?.call();
+      } else if (value == 'copy') {
         Clipboard.setData(
             ClipboardData(text: widget.copyText ?? widget.message));
         ScaffoldMessenger.of(context).showSnackBar(
@@ -185,6 +220,35 @@ class _ChatBubbleState extends State<ChatBubble>
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (widget.imagePath != null &&
+                          widget.imagePath!.isNotEmpty &&
+                          File(widget.imagePath!).existsSync())
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: GestureDetector(
+                            onTap: () => showDialog<void>(
+                              context: context,
+                              builder: (ctx) => Dialog(
+                                child: InteractiveViewer(
+                                  child: Image.file(File(widget.imagePath!)),
+                                ),
+                              ),
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 220,
+                                  maxHeight: 220,
+                                ),
+                                child: Image.file(
+                                  File(widget.imagePath!),
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       Text(
                         widget.message,
                         style: TextStyle(
@@ -197,13 +261,34 @@ class _ChatBubbleState extends State<ChatBubble>
                       ),
                       if (widget.showTime) ...[
                         const SizedBox(height: 4),
-                        Text(
-                          _formatTime(widget.timestamp),
-                          style: TextStyle(
-                              fontSize: 10,
-                              color: isUser
-                                  ? Colors.white.withOpacity(.6)
-                                  : AppTheme.textSecondary),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _formatTime(widget.timestamp),
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  color: isUser
+                                      ? Colors.white.withOpacity(.6)
+                                      : AppTheme.textSecondary),
+                            ),
+                            if (!isUser && widget.onReplayVoice != null) ...[
+                              const SizedBox(width: 8),
+                              InkWell(
+                                onTap: widget.onReplayVoice,
+                                child: Icon(Icons.volume_up_outlined,
+                                    size: 13, color: AppTheme.textSecondary),
+                              ),
+                            ],
+                            if (!isUser && widget.onRegenerate != null) ...[
+                              const SizedBox(width: 6),
+                              InkWell(
+                                onTap: widget.onRegenerate,
+                                child: Icon(Icons.refresh_rounded,
+                                    size: 13, color: AppTheme.textSecondary),
+                              ),
+                            ],
+                          ],
                         ),
                       ],
                     ],
