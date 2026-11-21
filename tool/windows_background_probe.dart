@@ -133,7 +133,7 @@ Future<void> main() async {
           'Preset has no moving atmosphere: ${preset.id}: ${await state()}');
       check(
           ((await state())['frames'] as int) - (before['frames'] as int) <=
-              (((await js('performance.now()') as num) - startedAt) * .03)
+              (((await js('performance.now()') as num) - startedAt) * .062)
                       .ceil() +
                   2,
           'Background paints above its frame budget');

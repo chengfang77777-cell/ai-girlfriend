@@ -5,17 +5,30 @@ class AppConstants {
 
   // DeepSeek API configuration
   static const String deepseekBaseUrl = 'https://api.deepseek.com';
-  static const String deepseekModel = 'deepseek-chat';
+  // 官方现在的模型名是 deepseek-flash（DeepSeek-V4.1-Flash，支持图像理解）；
+  // 旧名 deepseek-chat 也会被路由到它（2026-11-12 实测）。
+  static const String deepseekModel = 'deepseek-flash';
   static const int apiTimeout = 30;
 
   // MiMo Chat(文本) API configuration
-  // 官方文档：https://mimo.mi.com/docs/zh-CN/quick-start/summary/model（2026-07-15 更新）
-  // V2 系列（mimo-v2-pro / flash）已于 2026-06-30 下线，当前文本模型为 v2.5 系列
+  // 官方文档：https://mimo.mi.com/docs/zh-CN/quick-start/summary/model（2026-10-19 更新）
+  // V2 系列（mimo-v2-pro / flash）已于 2026-06-30 下线；
+  // V2.5 系列（mimo-v2.5 / mimo-v2.5-pro）已于 2026-10-21 下线，当前为 v2.6 系列。
+  // mimo-v2.6-flash 支持全模态理解（可看图），需要更强推理时可改为 mimo-v2.6-pro。
   static const String mimoBaseUrl = 'https://api.xiaomimimo.com';
-  static const String mimoChatModel = 'mimo-v2.5';
+  static const String mimoChatModel = 'mimo-v2.6-flash';
 
   // 对话模型供应商选择（值为 LlmProvider.deepseek / LlmProvider.mimo 的 id）
   static const String llmProviderKey = 'llm_provider';
+
+  /// 识图模型选择（值为 LlmProvider.visionModels 里的 id）
+  static const String visionModelKey = 'vision_model';
+
+  /// 语音模型选择（qwen / doubao / mimo）
+  static const String ttsEngineKey = 'tts_engine';
+
+  /// 语音输入（语音识别）选择（doubao / mimo）
+  static const String asrEngineKey = 'asr_engine';
 
   // Message limits
   static const int maxMessagesPerCharacter = 5000;
@@ -39,6 +52,9 @@ class AppConstants {
   static const String currentCharKey = 'current_character_id';
   static const String apiKeyKey = 'deepseek_api_key';
   static const String mimoApiKeyKey = 'mimo_api_key';
+
+  /// 阿里云百炼 API Key（千问语音合成用）
+  static const String dashscopeApiKeyKey = 'dashscope_api_key';
   static const String autoPlayKey = 'auto_play_voice';
   static const String backgroundKey = 'background_id';
   static const String backgroundMotionKey = 'background_motion';

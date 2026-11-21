@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/storage_service.dart';
 import '../../data/study_companion.dart';
+import '../../data/user_profile.dart';
 import '../../domain/character_provider.dart';
 import '../../domain/chat_provider.dart';
 import '../../domain/study_session.dart';
@@ -264,7 +265,8 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
             ) +
             (_nextStep.text.trim().isEmpty
                 ? ''
-                : '\n用户主动留下的下次继续提示：${_nextStep.text.trim()}'),
+                : '\n用户主动留下的下次继续提示：${_nextStep.text.trim()}') +
+            _aboutUser(),
       );
       if (!mounted || _closing || token != _generation) return;
       final reply = response['reply']?.trim() ?? '';
@@ -287,6 +289,16 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
         _error = '暂时没能收到回复。可以重试，也可以先安静待一会儿。';
       });
       _scrollToLatest();
+    }
+  }
+
+  /// 设置的「关于你」里填的名字、生日等，陪学时她也知道；没填时为空串。
+  String _aboutUser() {
+    try {
+      final about = UserProfile.load(_storage).describe(DateTime.now());
+      return about.isEmpty ? '' : '\n$about';
+    } catch (_) {
+      return '';
     }
   }
 

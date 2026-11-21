@@ -65,6 +65,27 @@ class AvatarDisplay extends StatefulWidget {
   final ValueChanged<String>? onInteractionState;
   final bool studyQuiet;
 
+  /// 画面右侧被面板盖住的宽度（逻辑像素）；形象会往左让出这块。
+  final double stageInset;
+
+  /// 窗口被藏起来了（打游戏时只留声音）：这时不渲染画面，不跟游戏抢显卡。
+  final bool windowHidden;
+
+  /// 你正在对她说话（按着说话键、开放麦正在收音）：她侧耳听、时不时点头。
+  final bool listening;
+
+  /// 你正在输入框里打字：她微微凑近、看着你。
+  final bool attentive;
+
+  /// 她这阵子的心情：-1（很低落）~ 1（很开心），脸上留一点底色、待机挑哪个小动作跟着变。
+  final double moodValence;
+
+  /// 心情带的是哪种：'happy' | 'sad' | 'angry'，平常时为空
+  final String moodTone;
+
+  /// 你摸了摸她的头（`pat`）或戳了戳她的脸（`poke`）；第二个参数是这一小会儿里连着碰了几下。
+  final void Function(String kind, int count)? onTouch;
+
   const AvatarDisplay({
     super.key,
     required this.characterName,
@@ -78,14 +99,46 @@ class AvatarDisplay extends StatefulWidget {
     this.onAudioStarted,
     this.onInteractionState,
     this.studyQuiet = false,
+    this.stageInset = 0,
+    this.windowHidden = false,
+    this.listening = false,
+    this.attentive = false,
+    this.moodValence = 0,
+    this.moodTone = '',
+    this.onTouch,
   });
 
   @override
   State<AvatarDisplay> createState() => _AvatarDisplayState();
 }
 
-class _AvatarDisplayState extends State<AvatarDisplay> {
+class _AvatarDisplayState extends State<AvatarDisplay>
+    with WidgetsBindingObserver {
   static const _focusChannel = MethodChannel('ai_girlfriend/window_focus');
+
+  /// 应用窗口此刻看不看得见（最小化、被藏起来时为 false）。
+  bool _appVisible = true;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible = state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    if (visible == _appVisible) return;
+    _appVisible = visible;
+    unawaited(_applyRenderActive());
+  }
+
+  /// 看不见她的时候（最小化、打游戏时藏起来）页面不渲染画面，只让声音、口型和动作的
+  /// 进度照常走；回来时接着渲染。
+  Future<void> _applyRenderActive() async {
+    if (!_vrmReady) return;
+    try {
+      await _runScript(
+          'window.setRenderActive?.(${_appVisible && !widget.windowHidden});');
+    } catch (error) {
+      debugPrint('VRM: Render switch unavailable: $error');
+    }
+  }
 
   Future<void> _restoreInputFocus() async {
     if (!Platform.isWindows || !mounted) return;
@@ -125,6 +178,14 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
     }
   }
 
+  Future<void> _applyStageInset() async {
+    try {
+      await _runScript('window.setStageInset?.(${widget.stageInset});');
+    } catch (error) {
+      debugPrint('VRM: Stage inset unavailable: $error');
+    }
+  }
+
   Future<void> _applyBackgroundMotion() async {
     try {
       await _runScript(
@@ -134,7 +195,32 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
     }
   }
 
+  /// 把“你在说话 / 你在打字”、她的心情告诉页面，她据此摆出在听的样子、脸上带点心情。
+  Future<void> _applyAttention() async {
+    if (!_vrmReady) return;
+    try {
+      await _runScript('window.setListening?.(${widget.listening});'
+          'window.setAttentive?.(${widget.attentive});'
+          'window.setMood?.(${widget.moodValence.toStringAsFixed(2)},'
+          '${jsonEncode(widget.moodTone)});');
+    } catch (error) {
+      debugPrint('VRM: Attention state unavailable: $error');
+    }
+  }
+
+  /// 页面发来的“摸头 / 戳脸”：`touch:pat:2`。
+  void _handleTouchMessage(String message) {
+    if (!mounted || !message.startsWith('touch:')) return;
+    final parts = message.split(':');
+    if (parts.length < 2) return;
+    final kind = parts[1];
+    if (kind != 'pat' && kind != 'poke') return;
+    final count = parts.length > 2 ? int.tryParse(parts[2]) ?? 1 : 1;
+    widget.onTouch?.call(kind, count);
+  }
+
   void _handleInteractionMessage(String message) {
+    if (message.startsWith('touch:')) return _handleTouchMessage(message);
     if (!mounted || !message.startsWith('interaction:')) return;
     final state = message.substring('interaction:'.length);
     if (const {'idle', 'raising', 'waiting', 'hit', 'returning'}
@@ -223,11 +309,73 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
     }
   }
 
+  /// 正在边合成边播放的音频流，按文件名登记，由本地服务器以分块方式转发给播放器。
+  static final Map<String, ({Stream<List<int>> audio, String mime})> _liveAudio =
+      {};
+
+  /// 播放一条边合成边到达的音频流。第一段音频已经到了再调用，
+  /// 播放结束（或被打断）时完成。
+  ///
+  /// [format] 为 'pcm'（16 位小端单声道，采样率 [sampleRate]）时，播放器用
+  /// Web Audio 把收到的每一块直接排队播放，第一块到了就出声；'mp3' 交给
+  /// `<audio>` 元素，要先缓冲一段才开始播。
+  Future<void> playAudioStream(Stream<List<int>> audio,
+      {String? reactionId, String format = 'mp3', int sampleRate = 24000}) async {
+    final generation = ++_audioGeneration;
+    _playback?.cancel();
+    final deadline = DateTime.now().add(const Duration(seconds: 15));
+    while (!_vrmReady &&
+        mounted &&
+        !_loadFailed &&
+        generation == _audioGeneration &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (!mounted || generation != _audioGeneration) return;
+    if (!_vrmReady) throw StateError('角色播放器加载未完成，请加载后重试语音');
+    final id = '${DateTime.now().microsecondsSinceEpoch}_$generation';
+    final pcm = format == 'pcm';
+    final name = pcm ? 'live_$id.pcm' : 'live_$id.mp3';
+    _liveAudio[name] =
+        (audio: audio, mime: pcm ? 'application/octet-stream' : 'audio/mpeg');
+    AudioPlayback? playback;
+    try {
+      // 流的总时长事先不知道：传空数据，让播放超时按最长时长计算
+      playback = AudioPlayback(id, Uint8List(0), onStarted: () {
+        if (mounted && generation == _audioGeneration) {
+          widget.onAudioStarted?.call();
+        }
+      });
+      _playback = playback;
+      await Future.wait<void>([
+        playback.done,
+        _runScript(pcm
+            ? 'window.playSpeechPcm(${jsonEncode('http://127.0.0.1:$_port/$name')},${jsonEncode(id)},${jsonEncode(reactionId)},$sampleRate);'
+            : 'window.playSpeech(${jsonEncode('http://127.0.0.1:$_port/$name')},${jsonEncode(id)},${jsonEncode(reactionId)});'),
+      ], eagerError: true);
+    } finally {
+      playback?.cancel();
+      if (identical(_playback, playback)) _playback = null;
+      _liveAudio.remove(name);
+      try {
+        if (mounted) {
+          await _runScript('window.stopAudioRequest?.(${jsonEncode(id)});');
+        }
+      } catch (_) {/* The original playback error is reported to the caller. */}
+    }
+  }
+
   bool _vrmReady = false;
   bool _loadFailed = false;
   String _lastError = '';
   static HttpServer? _server;
   static int _port = 0;
+
+  /// Chromium 拒绝访问的端口里，可能落在系统动态端口范围内的那些。
+  static const _browserBlockedPorts = {
+    1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566, 6665, 6666,
+    6667, 6668, 6669, 6697, 10080,
+  };
   StreamSubscription<dynamic>? _webMessageSub;
 
   /// Public accessors so parent can send JS commands to the WebView
@@ -262,12 +410,113 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
     'Standing Greeting.vrma',
     'Thankful.vrma',
     'Yawn.vrma',
+    // Mixamo 真人动作（tool/mixamo_to_vrma.py 转换），用法见 gesture-library.js 的 M
+    'mx_agreeing.vrma',
+    'mx_blow_a_kiss.vrma',
+    'mx_cheering.vrma',
+    'mx_hard_head_nod.vrma',
+    'mx_laughing.vrma',
+    'mx_pointing.vrma',
+    'mx_quick_formal_bow.vrma',
+    'mx_reacting.vrma',
+    'mx_salute.vrma',
+    'mx_shrugging.vrma',
+    'mx_talking.vrma',
+    'mx_thinking.vrma',
+    'mx_waving.vrma',
   ];
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initVRM();
+  }
+
+  /// 传给页面的字符串一律按 JSON 转义：自定义角色的名字里带引号、反斜杠时，
+  /// 原来直接拼出来的脚本是坏的，形象永远加载不出来。
+  static String _js(String? value) => jsonEncode(value);
+
+  /// 页面本身（viewer.html）已经加载好、可以接受 loadModel。
+  bool _pageReady = false;
+  int _loadAttempt = 0;
+
+  /// 开始加载一个模型时计时：太久没好就显示失败（可以点“重新加载”）。
+  void _armLoadTimeout() {
+    final attempt = ++_loadAttempt;
+    Future.delayed(const Duration(seconds: 20), () {
+      if (attempt == _loadAttempt && !_vrmReady && !_loadFailed && mounted) {
+        debugPrint('VRM: Loading timeout');
+        setState(() {
+          _loadFailed = true;
+          _lastError = '加载超时';
+        });
+      }
+    });
+  }
+
+  /// 页面报了错。模型还没加载好时算加载失败；已经加载好之后的脚本报错只记日志——
+  /// 一次偶发的报错不该把正常显示的她盖成“加载失败”。
+  void _onViewerError(String message) {
+    debugPrint('VRM: Error: $message');
+    if (_vrmReady || !mounted) return;
+    setState(() {
+      _loadFailed = true;
+      _lastError = message;
+    });
+  }
+
+  /// 失败页上的“重新加载”。页面还在就只重新加载模型，页面都没起来就整个重来。
+  Future<void> _retryLoad() async {
+    if (_pageReady && (_windowsCtrl != null || _mobileCtrl != null)) {
+      await _reloadModel();
+      return;
+    }
+    setState(() {
+      _loadFailed = false;
+      _lastError = '';
+    });
+    await _webMessageSub?.cancel();
+    _webMessageSub = null;
+    try {
+      await _windowsCtrl?.dispose();
+    } catch (_) {/* 还没初始化好的控制器 */}
+    _windowsCtrl = null;
+    _mobileCtrl = null;
+    _pageReady = false;
+    await _initVRM();
+  }
+
+  /// Windows 上打包进应用的资源就是 exe 旁边 data/flutter_assets 里的普通文件，
+  /// 可以直接比大小；其他平台（资源在安装包里）没法便宜地比，返回 null。
+  static File? _bundledAsset(String assetKey) {
+    if (!Platform.isWindows) return null;
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final encoded = assetKey.split('/').map(Uri.encodeComponent).join('/');
+    return File('$exeDir/data/flutter_assets/$encoded');
+  }
+
+  /// 把打包的资源复制到 [target]。已经有、而且和打包的那份一样时跳过（几十 MB 的
+  /// 模型不用每次启动都重写）；打包的那份换过了（大小不同，或者 [checkTime] 时比
+  /// 复制出来的那份新）就覆盖。
+  ///
+  /// 原来是“已存在就不复制”：重新转换的动作、换过的模型、升级的 three 库只要文件名
+  /// 没变，装过一次的机器上就永远是旧的。
+  static Future<void> _syncAsset(String assetKey, File target,
+      {bool checkTime = false}) async {
+    if (await target.exists()) {
+      final bundled = _bundledAsset(assetKey);
+      if (bundled == null || !await bundled.exists()) return;
+      final same = await bundled.length() == await target.length();
+      final newer = checkTime &&
+          (await bundled.lastModified()).isAfter(await target.lastModified());
+      if (same && !newer) return;
+      debugPrint('VRM: Refreshing changed asset: $assetKey');
+    }
+    final data = await rootBundle.load(assetKey);
+    await target.writeAsBytes(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        flush: true);
   }
 
   Future<void> _initVRM() async {
@@ -285,25 +534,17 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
         debugPrint('VRM: Closed old server');
       }
 
-      // 只复制不存在的模型文件（避免每次启动都覆盖几十MB的文件）
+      // 模型文件：没有、或者打包的那份换过了才复制（避免每次启动都覆盖几十MB的文件）
       for (final e in _charModels.entries) {
-        final target = File('${vrmDir.path}/${e.value}');
-        if (!await target.exists()) {
-          debugPrint('VRM: Copying model: ${e.value}');
-          final data = await rootBundle.load('assets/models/${e.value}');
-          await target.writeAsBytes(data.buffer.asUint8List());
-        }
+        await _syncAsset(
+            'assets/models/${e.value}', File('${vrmDir.path}/${e.value}'));
       }
-      // 只复制不存在的 JS 文件
+      // three 等库文件：同上
       final jsDir = Directory('${vrmDir.path}/js');
       if (!await jsDir.exists()) await jsDir.create(recursive: true);
       for (final f in _jsFiles) {
-        final target = File('${jsDir.path}/$f');
-        if (!await target.exists()) {
-          debugPrint('VRM: Copying JS file: $f');
-          final data = await rootBundle.load('assets/web/js/$f');
-          await target.writeAsBytes(data.buffer.asUint8List());
-        }
+        await _syncAsset('assets/web/js/$f', File('${jsDir.path}/$f'),
+            checkTime: true);
       }
 
       // Application-owned code must be refreshed so installed builds use new tuning.
@@ -311,6 +552,10 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
         'lip-sync.js',
         'emotion-driver.js',
         'high-five.js',
+        'gesture-library.js',
+        'eye-life.js',
+        'presence.js',
+        'scene-light.js',
         'companion-background.js'
       ]) {
         final data = await rootBundle.load('assets/web/js/$name');
@@ -318,16 +563,12 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
             .writeAsBytes(data.buffer.asUint8List());
       }
 
-      // 只复制不存在的 VRMA 动画文件
+      // 动作文件：没有、或者打包的那份换过了（比如重新转换过）才复制
       final animDir = Directory('${vrmDir.path}/animations');
       if (!await animDir.exists()) await animDir.create(recursive: true);
       for (final f in _vrmaFiles) {
-        final target = File('${animDir.path}/$f');
-        if (!await target.exists()) {
-          debugPrint('VRM: Copying VRMA file: $f');
-          final data = await rootBundle.load('assets/animations/$f');
-          await target.writeAsBytes(data.buffer.asUint8List());
-        }
+        await _syncAsset('assets/animations/$f', File('${animDir.path}/$f'),
+            checkTime: true);
       }
       // 复制 wlipsync-processor.js (lip-sync AudioWorklet)
       final lipsyncFile = File('assets/web/js/wlipsync-processor.js');
@@ -360,8 +601,18 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
 
       // Start server
       if (_server == null) {
-        _server = await io.serve(
-          (request) async {
+        Future<shelf.Response> handler(shelf.Request request) async {
+            final live = _liveAudio.remove(request.url.path);
+            if (live != null) {
+              // 流式语音：收到一块转发一块，不等凑满缓冲区
+              return shelf.Response.ok(live.audio, headers: {
+                'Content-Type': live.mime,
+                'Access-Control-Allow-Origin': '*',
+                'Cache-Control': 'no-store',
+              }, context: {
+                'shelf.io.buffer_output': false
+              });
+            }
             final p = '${vrmDir.path}/${request.url.pathSegments.join('/')}';
             final f = File(p);
             debugPrint('VRM Server: Request for: ${request.url.path}');
@@ -388,11 +639,26 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
             }
             debugPrint('VRM Server: File not found: $p');
             return shelf.Response.notFound('');
-          },
-          InternetAddress('127.0.0.1'),
-          0,
-          shared: true,
-        );
+        }
+
+        // 端口由系统随机分配，偶尔会分到浏览器内核禁用的端口（例如 6000），
+        // 页面会被直接拦掉、形象永远加载不出来：遇到就换一个。
+        final rejected = <HttpServer>[];
+        for (;;) {
+          final server = await io.serve(
+              handler, InternetAddress('127.0.0.1'), 0,
+              shared: true);
+          if (!_browserBlockedPorts.contains(server.port) ||
+              rejected.length >= 8) {
+            _server = server;
+            break;
+          }
+          // 先占着不放，免得系统马上又分回同一个端口
+          rejected.add(server);
+        }
+        for (final server in rejected) {
+          await server.close(force: true);
+        }
         _port = _server!.port;
         debugPrint('VRM: Server started on port: $_port');
       }
@@ -440,34 +706,27 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
             _runScript(
                 "setExpression('_emotion','${widget.currentEmotion.name}')");
             unawaited(_applyStudyQuiet());
+            unawaited(_applyStageInset());
+            unawaited(_applyRenderActive());
+            unawaited(_applyAttention());
             // 设置背景
             if (widget.backgroundId != null) {
               _windowsCtrl
-                  ?.executeScript('setBackground("${widget.backgroundId}")');
+                  ?.executeScript('setBackground(${_js(widget.backgroundId)})');
             }
           } else if (message == 'vrm_ready') {
+            _pageReady = true;
             unawaited(_applyBackgroundMotion());
             debugPrint('VRM: WebView ready, loading model: $base/$modelFile');
             // Set base URL in viewer
-            _windowsCtrl!.executeScript('window._vrmBaseUrl = "$base";');
+            _windowsCtrl!.executeScript('window._vrmBaseUrl = ${_js(base)};');
             _windowsCtrl!.executeScript(
-                'window._characterName="${widget.characterName}";loadModel("$base/$modelFile")');
+                'window._characterName=${_js(widget.characterName)};'
+                'loadModel(${_js('$base/$modelFile')})');
             // Add timeout to prevent infinite loading
-            Future.delayed(const Duration(seconds: 15), () {
-              if (!_vrmReady && !_loadFailed && mounted) {
-                debugPrint('VRM: Loading timeout');
-                setState(() {
-                  _loadFailed = true;
-                  _lastError = '加载超时';
-                });
-              }
-            });
-          } else if (message.startsWith('vrm_error:')) {
-            debugPrint('VRM: Error: $message');
-            setState(() {
-              _loadFailed = true;
-              _lastError = message;
-            });
+            _armLoadTimeout();
+          } else if (message is String && message.startsWith('vrm_error:')) {
+            _onViewerError(message);
           }
         });
 
@@ -502,32 +761,25 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
               _runScript(
                   "setExpression('_emotion','${widget.currentEmotion.name}')");
               unawaited(_applyStudyQuiet());
+              unawaited(_applyStageInset());
+              unawaited(_applyRenderActive());
+              unawaited(_applyAttention());
               // 设置背景
               if (widget.backgroundId != null) {
-                _mobileCtrl
-                    ?.runJavaScript('setBackground("${widget.backgroundId}")');
+                _mobileCtrl?.runJavaScript(
+                    'setBackground(${_js(widget.backgroundId)})');
               }
             } else if (msg.message == 'vrm_ready') {
+              _pageReady = true;
               unawaited(_applyBackgroundMotion());
               debugPrint('VRM: WebView ready, loading model: $base/$modelFile');
               _mobileCtrl?.runJavaScript(
-                  'window._characterName="${widget.characterName}";loadModel("$base/$modelFile")');
+                  'window._characterName=${_js(widget.characterName)};'
+                  'loadModel(${_js('$base/$modelFile')})');
               // Add timeout to prevent infinite loading
-              Future.delayed(const Duration(seconds: 15), () {
-                if (!_vrmReady && !_loadFailed && mounted) {
-                  debugPrint('VRM: Loading timeout');
-                  setState(() {
-                    _loadFailed = true;
-                    _lastError = '加载超时';
-                  });
-                }
-              });
+              _armLoadTimeout();
             } else if (msg.message.startsWith('vrm_error:')) {
-              debugPrint('VRM: Error: ${msg.message}');
-              setState(() {
-                _loadFailed = true;
-                _lastError = msg.message;
-              });
+              _onViewerError(msg.message);
             }
           })
           ..loadRequest(Uri.parse('$base/viewer.html'
@@ -553,7 +805,9 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     ++_audioGeneration;
+    ++_loadAttempt;
     _playback?.cancel();
     _webMessageSub?.cancel();
     _windowsCtrl?.dispose();
@@ -572,21 +826,26 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
     if (old.backgroundMotion != widget.backgroundMotion && _vrmReady) {
       unawaited(_applyBackgroundMotion());
     }
+    if (old.stageInset != widget.stageInset && _vrmReady) {
+      unawaited(_applyStageInset());
+    }
+    if (old.windowHidden != widget.windowHidden) {
+      unawaited(_applyRenderActive());
+    }
+    if (old.listening != widget.listening ||
+        old.attentive != widget.attentive ||
+        old.moodValence != widget.moodValence ||
+        old.moodTone != widget.moodTone) {
+      unawaited(_applyAttention());
+    }
     if (old.studyQuiet != widget.studyQuiet && _vrmReady) {
       unawaited(_applyStudyQuiet());
+      unawaited(_applyStageInset());
     }
     if (old.characterName != widget.characterName) {
       _reloadModel();
       return;
     }
-    // 移除随机换动作功能 - 使用VRMA待机动画
-    // if (old.poseVersion != widget.poseVersion && _vrmReady) {
-    //   if (Platform.isWindows) {
-    //     _windowsCtrl?.executeScript('randomPose()');
-    //   } else {
-    //     _mobileCtrl?.runJavaScript('randomPose()');
-    //   }
-    // }
     if (old.currentEmotion != widget.currentEmotion && _vrmReady) {
       final e = emotionToBodyLang[widget.currentEmotion] ?? 'neutral';
       if (Platform.isWindows) {
@@ -600,9 +859,10 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
         _vrmReady &&
         widget.backgroundId != null) {
       if (Platform.isWindows) {
-        _windowsCtrl?.executeScript('setBackground("${widget.backgroundId}")');
+        _windowsCtrl
+            ?.executeScript('setBackground(${_js(widget.backgroundId)})');
       } else {
-        _mobileCtrl?.runJavaScript('setBackground("${widget.backgroundId}")');
+        _mobileCtrl?.runJavaScript('setBackground(${_js(widget.backgroundId)})');
       }
     }
   }
@@ -613,7 +873,9 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
     setState(() {
       _vrmReady = false;
       _loadFailed = false;
+      _lastError = '';
     });
+    _armLoadTimeout();
     String m;
     if (widget.modelPath != null && widget.modelPath!.isNotEmpty) {
       final extracted = widget.modelPath!.split('/').last;
@@ -625,12 +887,12 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
     }
     final url = 'http://127.0.0.1:$_port/$m';
 
+    final script = 'window._characterName=${_js(widget.characterName)};'
+        'loadModel(${_js(url)})';
     if (Platform.isWindows) {
-      _windowsCtrl?.executeScript(
-          'window._characterName="${widget.characterName}";loadModel("$url")');
+      _windowsCtrl?.executeScript(script);
     } else {
-      _mobileCtrl?.runJavaScript(
-          'window._characterName="${widget.characterName}";loadModel("$url")');
+      _mobileCtrl?.runJavaScript(script);
     }
   }
 
@@ -650,7 +912,7 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Color(0xFFF6F5F0), Color(0xFFEAF0E8), Color(0xFFF0E3D3)],
+            colors: [Color(0xFFF2F2F7), Color(0xFFF2F2F7), Color(0xFFECECF1)],
           ),
         ),
         child: Stack(fit: StackFit.expand, children: [
@@ -660,10 +922,49 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
           // WebView for mobile
           if (!Platform.isWindows && _mobileCtrl != null)
             WebViewWidget(controller: _mobileCtrl!),
-          // Loading indicator
-          if (!_vrmReady && !_loadFailed)
-            const Center(
-                child: CircularProgressIndicator(color: Color(0xFF527564))),
+          // Loading indicator：加载时是一行柔和的小提示，加载好以后淡出
+          // （页面那边她也是淡入的，不再是转圈一下子换成人）
+          IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: !_vrmReady && !_loadFailed ? 1 : 0,
+              duration: const Duration(milliseconds: 450),
+              curve: Curves.easeOut,
+              // 加载好以后转圈看不见了，但它的动画还会一直跑、让整个界面不停重画
+              // （200 Hz 的屏上多占三成 CPU）：加载好就把它停掉
+              child: TickerMode(
+                enabled: !_vrmReady && !_loadFailed,
+                child: Center(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xD9FFFFFF),
+                    borderRadius: BorderRadius.circular(22),
+                    boxShadow: const [
+                      BoxShadow(
+                          color: Color(0x14000000),
+                          blurRadius: 18,
+                          offset: Offset(0, 6)),
+                    ],
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 18, vertical: 11),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Color(0xFF8E8E93))),
+                      const SizedBox(width: 10),
+                      const Text('她正在过来…',
+                          style: TextStyle(
+                              fontSize: 13, color: Color(0xFF3A3A3C))),
+                    ]),
+                  ),
+                ),
+              ),
+              ),
+            ),
+          ),
           // Error indicator
           if (_loadFailed)
             Center(
@@ -671,18 +972,23 @@ class _AvatarDisplayState extends State<AvatarDisplay> {
               padding: const EdgeInsets.all(16),
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 const Icon(Icons.error_outline,
-                    size: 48, color: Color(0xFF69786F)),
+                    size: 48, color: Color(0xFF6E6E73)),
                 const SizedBox(height: 8),
                 Text(widget.characterName,
                     style: const TextStyle(
-                        color: Color(0xFF293D35), fontSize: 18)),
+                        color: Color(0xFF1C1C1E), fontSize: 18)),
                 if (_lastError.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(_lastError.replaceFirst('vrm_error:', ''),
                       style: const TextStyle(
-                          color: Color(0xFF69786F), fontSize: 10),
+                          color: Color(0xFF6E6E73), fontSize: 10),
                       textAlign: TextAlign.center),
                 ],
+                const SizedBox(height: 12),
+                FilledButton.tonalIcon(
+                    onPressed: () => unawaited(_retryLoad()),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('重新加载')),
               ]),
             )),
         ]),

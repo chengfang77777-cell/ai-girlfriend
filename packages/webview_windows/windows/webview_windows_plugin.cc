@@ -47,10 +47,12 @@ std::optional<T> GetOptionalValue(const flutter::EncodableMap& map,
 
 class WebviewWindowsPlugin : public flutter::Plugin {
  public:
-  static void RegisterWithRegistrar(flutter::PluginRegistrarWindows* registrar);
+  static void RegisterWithRegistrar(flutter::PluginRegistrarWindows* registrar,
+                                    FlutterDesktopMessengerRef engine_messenger);
 
   WebviewWindowsPlugin(flutter::TextureRegistrar* textures,
-                       flutter::BinaryMessenger* messenger);
+                       flutter::BinaryMessenger* messenger,
+                       FlutterDesktopMessengerRef engine_messenger);
 
   virtual ~WebviewWindowsPlugin();
 
@@ -62,6 +64,10 @@ class WebviewWindowsPlugin : public flutter::Plugin {
   WNDCLASS window_class_ = {};
   flutter::TextureRegistrar* textures_;
   flutter::BinaryMessenger* messenger_;
+
+  // The engine's own messenger handle (ref-counted, so it outlives the engine).
+  // Tells whether the engine is still running when the plugin is destroyed.
+  FlutterDesktopMessengerRef engine_messenger_ = nullptr;
 
   bool InitPlatform();
 
@@ -75,14 +81,15 @@ class WebviewWindowsPlugin : public flutter::Plugin {
 
 // static
 void WebviewWindowsPlugin::RegisterWithRegistrar(
-    flutter::PluginRegistrarWindows* registrar) {
+    flutter::PluginRegistrarWindows* registrar,
+    FlutterDesktopMessengerRef engine_messenger) {
   auto channel =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           registrar->messenger(), "io.jns.webview.win",
           &flutter::StandardMethodCodec::GetInstance());
 
   auto plugin = std::make_unique<WebviewWindowsPlugin>(
-      registrar->texture_registrar(), registrar->messenger());
+      registrar->texture_registrar(), registrar->messenger(), engine_messenger);
 
   channel->SetMethodCallHandler(
       [plugin_pointer = plugin.get()](const auto& call, auto result) {
@@ -92,16 +99,37 @@ void WebviewWindowsPlugin::RegisterWithRegistrar(
   registrar->AddPlugin(std::move(plugin));
 }
 
-WebviewWindowsPlugin::WebviewWindowsPlugin(flutter::TextureRegistrar* textures,
-                                           flutter::BinaryMessenger* messenger)
-    : textures_(textures), messenger_(messenger) {
+WebviewWindowsPlugin::WebviewWindowsPlugin(
+    flutter::TextureRegistrar* textures, flutter::BinaryMessenger* messenger,
+    FlutterDesktopMessengerRef engine_messenger)
+    : textures_(textures),
+      messenger_(messenger),
+      engine_messenger_(engine_messenger
+                            ? FlutterDesktopMessengerAddRef(engine_messenger)
+                            : nullptr) {
   window_class_.lpszClassName = L"FlutterWebviewMessage";
   window_class_.lpfnWndProc = &DefWindowProc;
   RegisterClass(&window_class_);
 }
 
 WebviewWindowsPlugin::~WebviewWindowsPlugin() {
+  // When the app quits, the engine is torn down before its plugins: by now its
+  // messenger no longer references a running engine. Unregistering channel
+  // handlers or textures would then dereference the destroyed engine (an access
+  // violation in flutter_windows.dll inside a window callback, exit code
+  // 0xC000041D, and several seconds of Windows Error Reporting before the
+  // process actually ends). The engine is gone anyway, so skip that part.
+  if (engine_messenger_ &&
+      !FlutterDesktopMessengerIsAvailable(engine_messenger_)) {
+    for (auto& entry : instances_) {
+      entry.second->DetachFromEngine();
+    }
+  }
   instances_.clear();
+  if (engine_messenger_) {
+    FlutterDesktopMessengerRelease(engine_messenger_);
+    engine_messenger_ = nullptr;
+  }
   UnregisterClass(window_class_.lpszClassName, nullptr);
 }
 
@@ -242,5 +270,6 @@ void WebviewWindowsPluginRegisterWithRegistrar(
     FlutterDesktopPluginRegistrarRef registrar) {
   WebviewWindowsPlugin::RegisterWithRegistrar(
       flutter::PluginRegistrarManager::GetInstance()
-          ->GetRegistrar<flutter::PluginRegistrarWindows>(registrar));
+          ->GetRegistrar<flutter::PluginRegistrarWindows>(registrar),
+      FlutterDesktopPluginRegistrarGetMessenger(registrar));
 }

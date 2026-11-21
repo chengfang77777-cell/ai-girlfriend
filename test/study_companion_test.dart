@@ -102,8 +102,9 @@ void main() {
       final studyMessages = requests.first['messages'] as List;
       expect(studyMessages[0],
           {'role': 'system', 'content': character.buildSystemPrompt()});
-      expect(studyMessages[1], {'role': 'system', 'content': context});
-      expect(studyMessages[2]['content'], '这一段看不懂');
+      // 陪学的情况说明放在历史之后、这句话之前
+      expect(studyMessages[1]['content'], '这一段看不懂');
+      expect(studyMessages[2], {'role': 'system', 'content': context});
       expect(studyMessages.last, {'role': 'user', 'content': '有点累了'});
       for (final request in requests.skip(1)) {
         final messages = request['messages'] as List;

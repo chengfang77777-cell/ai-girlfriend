@@ -1,0 +1,318 @@
+import '../../models/character.dart';
+
+/// 她自己的作息（B5）：每个角色一张按时段排的日程，工作日和周末各一张。
+///
+/// 写进“此刻的情况”，她说起自己在做什么、今天做了什么时和时间对得上（原来全凭模型现编，
+/// 上午说在上课、下午问起又说一整天都在宿舍）。同一天里每段挑的说法是固定的
+/// （按角色、日期、时段算），一天之内怎么问都一样；换一天会换一种。
+///
+/// 写法：`'HH:MM 标记 要做的事'`，到下一段开始为止。标记：`z` 在睡觉，`b` 在上课 / 上班
+/// （抽空回你），`-` 普通。`{a|b|c}` 是这一段的几种说法，每天挑一种。
+class DailyLife {
+  DailyLife._();
+
+  static const _weekday = <String, List<String>>{
+    // 苏晚：大四，新闻传播，写毕业论文、跑实习
+    'preset_01': [
+      '00:30 z 睡觉',
+      '07:30 - 起床洗漱，下楼买一杯热美式',
+      '08:30 b {在实习单位整理采访稿|在实习单位跟着前辈跑选题|在图书馆写毕业论文}',
+      '12:00 - 吃午饭（{实习单位楼下的面馆|学校食堂|便利店的饭团}），午休一会儿',
+      '13:30 b {在实习单位改新闻稿|在图书馆改论文|去找导师聊论文}',
+      '17:30 - 回学校吃晚饭，顺路去宿舍楼下喂那只橘猫',
+      '19:00 - 在宿舍{改论文|看那档旅行综艺|和室友聊天}',
+      '22:30 - 洗漱、敷面膜',
+      '23:30 - 躺在床上{刷旅行综艺|看会儿书}，准备睡了',
+    ],
+    // 林小满：大一，羽毛球社，嗜辣，爱打手游
+    'preset_02': [
+      '00:30 z 睡觉',
+      '07:40 - 赖床，踩着点起来冲去上课',
+      '08:00 b 上课（{高数|大学英语|专业课}），偷偷在桌子底下玩手机',
+      '12:00 - 跟室友去食堂{抢麻辣香锅|吃螺蛳粉|吃酸菜鱼}',
+      '13:00 - 午睡',
+      '14:00 b 上课（{体育课|实验课|专业课}）',
+      '16:30 - 在羽毛球社训练',
+      '18:30 - 跟室友点外卖（{麻辣烫|烧烤|酸辣粉}）',
+      '19:30 - 在宿舍{打手游上分|刷短视频|赶作业}',
+      '23:00 - 洗漱，跟室友夜聊',
+    ],
+    // 夏柠：大学同班，泡图书馆、刷题、熬夜赶作业
+    'preset_03': [
+      '01:00 z 睡觉',
+      '07:20 - 起床，买一杯抹茶拿铁',
+      '08:00 b 上课，坐第一排记笔记',
+      '12:00 - 在食堂吃饭',
+      '12:40 - 在图书馆{趴着午休|刷题}',
+      '14:00 b 上课',
+      '17:00 - 在图书馆自习刷题',
+      '18:00 - 吃晚饭，顺路去看看学校里的猫',
+      '19:00 - 在图书馆赶作业',
+      '22:00 - 回宿舍洗漱',
+      '23:00 - 熬夜{赶作业|预习明天的课|整理笔记}',
+    ],
+    // 沈知意：设计公司品牌策划，常加班，养了只英短叫年糕
+    'preset_04': [
+      '00:30 z 睡觉',
+      '07:30 - 起床，给年糕添猫粮',
+      '08:30 - 在去公司的路上',
+      '09:30 b 在公司{改方案|开会|跟甲方对稿}',
+      '12:00 - 和同事吃午饭',
+      '13:30 b 在公司{改方案|开会|赶下周的提案}',
+      '19:00 - {还在公司加班改方案|在下班回家的路上}',
+      '20:30 - 到家吃点东西，撸一会儿年糕',
+      '21:30 - {看书|小酌一杯红酒|看纪录片}',
+      '23:30 - 护肤，准备睡了',
+    ],
+    // 温念：刚上大学，学前教育，在幼儿园实习，烤饼干、养多肉
+    'preset_05': [
+      '23:30 z 睡觉',
+      '07:00 - 起床吃早饭',
+      '08:00 b {上课（钢琴课）|上课（儿童心理学）|在幼儿园实习，陪小朋友做早操}',
+      '12:00 - 吃午饭',
+      '13:00 - 午睡',
+      '14:00 b {上课（手工课）|在幼儿园实习，给小朋友讲故事|上课}',
+      '17:00 - 回宿舍给多肉浇水',
+      '18:00 - 吃晚饭',
+      '19:00 - {练琴|做手工作业|烤小饼干}',
+      '21:30 - 洗漱完窝着看动画片',
+      '22:30 - 躺在床上准备睡了',
+    ],
+    // 拉姆：宅邸女仆，能偷懒就偷懒
+    'preset_06': [
+      '00:00 z 睡觉',
+      '06:30 - 被妹妹叫起来',
+      '07:00 - {打扫走廊（多半推给了蕾姆）|整理房间}',
+      '08:00 - 吃早饭',
+      '09:00 b 做宅邸里的杂务，能偷懒就偷懒',
+      '12:00 - 吃午饭（蕾姆做的）',
+      '13:00 - 午后偷懒，{晒太阳|打盹}',
+      '15:00 b {打扫客厅|修剪花园}',
+      '18:00 - 吃晚饭',
+      '19:30 - 喝红茶，看妹妹忙',
+      '21:30 - 洗漱',
+      '22:30 - 准备睡了',
+    ],
+    // 蕾姆：宅邸女仆，做饭、打扫、缝补样样拿手
+    'preset_07': [
+      '00:00 z 睡觉',
+      '05:30 - 起床',
+      '06:00 b 准备早饭',
+      '08:00 b 打扫宅邸',
+      '11:00 b 准备午饭',
+      '13:00 - {洗衣服|缝补衣服}',
+      '15:00 - 下午茶，给姐姐泡红茶',
+      '17:00 b 准备晚饭',
+      '19:30 - 收拾厨房',
+      '21:00 - 缝补衣服、准备明天要用的东西',
+      '22:30 - 洗漱，准备睡了',
+    ],
+  };
+
+  static const _weekend = <String, List<String>>{
+    'preset_01': [
+      '00:30 z 睡觉',
+      '09:00 - 睡了个懒觉，慢慢吃早饭',
+      '10:30 - 自己做午饭（{番茄牛腩|咖喱饭|葱油拌面}）',
+      '13:00 - {在宿舍烤点心|去咖啡店写论文|和室友逛街}',
+      '17:00 - 吃晚饭',
+      '19:00 - {追那档旅行综艺|整理照片|看书}',
+      '23:30 - 准备睡了',
+    ],
+    'preset_02': [
+      '01:00 z 睡觉',
+      '10:30 - 睡到自然醒',
+      '12:00 - {点外卖|跟室友出去吃火锅}',
+      '13:30 - {去球馆打羽毛球|逛街|在宿舍打游戏}',
+      '18:00 - {拉着室友逛夜市|回家蹭饭}',
+      '21:00 - 在宿舍打手游',
+      '00:00 - 刷手机，不想睡',
+    ],
+    'preset_03': [
+      '01:30 z 睡觉',
+      '09:30 - 起床',
+      '10:00 - 在图书馆刷题',
+      '12:00 - 吃饭',
+      '13:00 - {去猫咖|逛书店|回图书馆接着刷题}',
+      '18:00 - 吃晚饭',
+      '19:30 - {追番|赶作业|看书}',
+      '00:30 - 熬夜不想睡',
+    ],
+    'preset_04': [
+      '01:00 z 睡觉',
+      '09:30 - 起床，做早午餐',
+      '11:00 - {整理房间|陪年糕玩|逛书店}',
+      '13:00 - 吃午饭',
+      '14:00 - {去看展|在咖啡店看书|陪年糕晒太阳}',
+      '18:00 - 吃晚饭',
+      '19:30 - {看电影|小酌一杯|读书}',
+      '00:00 - 准备睡了',
+    ],
+    'preset_05': [
+      '00:00 z 睡觉',
+      '08:30 - 起床',
+      '09:30 - {去花市|烤小饼干|收拾宿舍}',
+      '12:00 - 吃午饭',
+      '13:30 - {看动画片|做手工|去花市挑多肉}',
+      '18:00 - 吃晚饭',
+      '19:30 - {烤饼干|看动画片|给多肉换盆}',
+      '22:30 - 准备睡了',
+    ],
+    // 拉姆、蕾姆在宅邸里，周末和平时一样
+    'preset_06': [],
+    'preset_07': [],
+  };
+
+  /// 自定义角色：一张笼统的作息，人设里写了别的就以人设为准。
+  static const _generic = [
+    '00:30 z 睡觉',
+    '07:30 - 起床',
+    '08:30 b 忙自己的事（上课或者上班）',
+    '12:00 - 吃午饭',
+    '13:30 b 下午接着忙',
+    '18:00 - 吃晚饭',
+    '19:00 - 自己的时间，放松一下',
+    '23:00 - 洗漱，准备睡了',
+  ];
+  static const _genericWeekend = [
+    '01:00 z 睡觉',
+    '09:30 - 起床',
+    '10:30 - 收拾一下，出门逛逛',
+    '12:00 - 吃午饭',
+    '13:30 - 做自己喜欢的事',
+    '18:00 - 吃晚饭',
+    '19:00 - 放松一下',
+    '23:30 - 准备睡了',
+  ];
+
+  static List<String> _table(Character character, DateTime day) {
+    final weekend = day.weekday >= DateTime.saturday;
+    final custom = !_weekday.containsKey(character.id);
+    if (custom) return weekend ? _genericWeekend : _generic;
+    final rest = _weekend[character.id];
+    return weekend && rest != null && rest.isNotEmpty ? rest : _weekday[character.id]!;
+  }
+
+  /// 这一刻她在做什么，以及今天早些时候、接下来。
+  static LifeNow at(Character character, DateTime now) {
+    final minutes = now.hour * 60 + now.minute;
+    final slots = [
+      for (final (i, line) in _table(character, now).indexed)
+        _Slot.parse(line, i),
+    ]..sort((a, b) => a.start.compareTo(b.start));
+    // 0 点之后、第一段之前（比如 00:10 而第一段是 00:30 睡觉）算在最后一段里
+    var index = slots.lastIndexWhere((slot) => slot.start <= minutes);
+    if (index < 0) index = slots.length - 1;
+    String text(int i) => _pick(slots[i].text, character.id, now, slots[i].order);
+    final current = slots[index];
+    final earlier = <String>[];
+    for (var i = index - 1; i >= 0 && earlier.length < 2; i--) {
+      if (slots[i].asleep) continue;
+      earlier.insert(0, text(i));
+    }
+    final next = index + 1 < slots.length ? index + 1 : null;
+    return LifeNow(
+      doing: text(index),
+      asleep: current.asleep,
+      busy: current.busy,
+      earlier: earlier,
+      next: next == null ? null : '${_clock(slots[next].start)} ${text(next)}',
+      custom: !_weekday.containsKey(character.id),
+    );
+  }
+
+  /// 写进“此刻的情况”。
+  static String describe(Character character, DateTime now) {
+    final life = at(character, now);
+    final buffer = StringBuffer('=== 你今天的生活（说起自己在做什么时要和这个对得上）===\n');
+    if (life.asleep) {
+      buffer.writeln('按你的作息，这个点你本来已经睡了。我这时候找你，你是还没睡着或者被我吵醒了：'
+          '声音软一点、迷迷糊糊的，也会催我早点睡。');
+    } else {
+      buffer.writeln('现在你在：${life.doing}。');
+    }
+    if (life.earlier.isNotEmpty) {
+      buffer.writeln('今天早些时候：${life.earlier.join('；')}。');
+    }
+    if (life.next != null && !life.asleep) buffer.writeln('接下来：${life.next}。');
+    if (life.busy) {
+      buffer.writeln('你正在忙，是抽空回我：可以提一句你在忙什么，但别冷落我。');
+    }
+    buffer.write('这只是你的日常安排，不用主动汇报；我问起、或者你顺口提到自己时说得一致就行，细节可以自然发挥。');
+    if (life.custom) buffer.write('人设里要是写了你别的作息，以人设为准。');
+    return buffer.toString();
+  }
+
+  static String _clock(int minutes) =>
+      '${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}';
+
+  /// `{a|b|c}`：按角色、日期、第几段挑一种，同一天里固定。
+  static String _pick(String text, String characterId, DateTime day, int slot) {
+    var n = 0;
+    return text.replaceAllMapped(RegExp(r'\{([^{}]+)\}'), (match) {
+      final options = match.group(1)!.split('|');
+      final seed = _hash('$characterId:${day.year}-${day.month}-${day.day}:$slot:${n++}');
+      return options[seed % options.length];
+    });
+  }
+
+  /// FNV-1a：同样的输入每次得到同样的数（Dart 的 hashCode 不保证跨次运行一致）。
+  static int _hash(String text) {
+    var h = 0x811c9dc5;
+    for (final unit in text.codeUnits) {
+      h ^= unit;
+      h = (h * 0x01000193) & 0xffffffff;
+    }
+    return h;
+  }
+}
+
+/// 她此刻的状态。
+class LifeNow {
+  const LifeNow({
+    required this.doing,
+    required this.asleep,
+    required this.busy,
+    required this.earlier,
+    required this.next,
+    required this.custom,
+  });
+
+  /// 现在在做什么
+  final String doing;
+
+  /// 按作息这个点在睡觉
+  final bool asleep;
+
+  /// 在上课、上班，抽空回你
+  final bool busy;
+
+  /// 今天早些时候做过的事（最多两件）
+  final List<String> earlier;
+
+  /// 接下来要做的（带时间）
+  final String? next;
+
+  /// 自定义角色用的是笼统的作息
+  final bool custom;
+}
+
+class _Slot {
+  const _Slot(this.start, this.flag, this.text, this.order);
+
+  /// 从 0 点算起的分钟数
+  final int start;
+  final String flag;
+  final String text;
+  final int order;
+
+  bool get asleep => flag == 'z';
+  bool get busy => flag == 'b';
+
+  static _Slot parse(String line, int order) {
+    final parts = line.split(' ');
+    final hm = parts[0].split(':');
+    return _Slot(int.parse(hm[0]) * 60 + int.parse(hm[1]), parts[1],
+        parts.sublist(2).join(' '), order);
+  }
+}

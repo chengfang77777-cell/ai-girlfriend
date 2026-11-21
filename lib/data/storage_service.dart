@@ -6,6 +6,7 @@ import '../models/character.dart';
 import '../core/constants.dart';
 import 'preset_characters.dart';
 import '../core/secrets.dart';
+import 'api_keys.dart';
 
 /// 本地存储服务 - 负责Hive数据库的管理和操作
 ///
@@ -238,8 +239,15 @@ class StorageService {
   }
 
   // 便捷访问器
-  String? get apiKey => getSetting<String?>(AppConstants.apiKeyKey);
-  String? get mimoApiKey => getSetting<String?>(AppConstants.mimoApiKeyKey);
+  // 密钥现在按用途分开存（见 ApiKeys）；这两个访问器返回“给这家平台填过的任意一把”，
+  // 分开存放之前的旧设置也算。
+  String? get apiKey => _keyOf('deepseek');
+  String? get mimoApiKey => _keyOf('mimo');
+
+  String? _keyOf(String vendor) {
+    final key = ApiKeys(this).any(vendor);
+    return key.isEmpty ? null : key;
+  }
   bool get autoPlayVoice =>
       getSetting<bool>(AppConstants.autoPlayKey, defaultValue: true) ?? true;
   String? get currentCharacterId =>

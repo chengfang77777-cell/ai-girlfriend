@@ -13,14 +13,21 @@ body>canvas:not(#bg-canvas){position:relative;z-index:1}
 {"imports":{"three":"/js/three.module.js","three/addons/loaders/GLTFLoader.js":"/js/GLTFLoader.js","three/addons/controls/OrbitControls.js":"/js/OrbitControls.js"}}
 </script>
 <script src="js/emotion-driver.js"></script>
+<script src="js/eye-life.js"></script>
+<script src="js/presence.js"></script>
+<script src="js/scene-light.js"></script>
 <script src="js/high-five.js"></script>
+<script src="js/gesture-library.js"></script>
 <script src="js/companion-background.js"></script>
 <script type="module">
 import * as THREE from 'three';
 import {OrbitControls} from '/js/OrbitControls.js';
 import {GLTFLoader} from '/js/GLTFLoader.js';
-import {VRMLoaderPlugin} from '/js/three-vrm.module.js';
+import {VRMLoaderPlugin, VRMUtils, VRMSpringBoneCollider, VRMSpringBoneColliderShapeSphere, VRMSpringBoneColliderShapeCapsule} from '/js/three-vrm.module.js';
 import {VRMAnimationLoaderPlugin, createVRMAnimationClip} from '/js/three-vrm-animation.module.js';
+
+// 身体动作库（js/gesture-library.js）：动作名加 'g:' 前缀，真人动作按当前模型的身材修正成动画片段
+const gestureLib = window.GestureLibrary ? window.GestureLibrary.create(THREE) : null;
 
 // ===== VRMA Animation System =====
 let _animationMixer = null;
@@ -39,6 +46,7 @@ let _studyQuiet = false;
 const _clipCache = {};
 // 平滑交叉淡入（smoothstep 缓动）相关
 const CROSSFADE = 0.6;        // 切换过渡时长（秒），复用最丝滑的 crossFadeFrom（略长更柔）
+const GESTURE_FADE = 0.2;     // 程序化动作进出的过渡时长（秒），和 gesture-library.js 的 LEAD_IN 一样长
 let _idleCycleTimer = null;   // 待机变体插入计时器
 let _lastVariant = null;      // 上一次插入的待机变体，避免连续重复
 
@@ -46,7 +54,8 @@ let _lastVariant = null;      // 上一次插入的待机变体，避免连续�
 const ANIMATIONS = {
   greeting: 'Standing Greeting.vrma',
   idle: 'idle.vrma',  // 主待机动作
-  idleVariants: ['Yawn.vrma', 'happy idle.vrma', 'Head Shake idle.vrma'],  // 变体待机动作
+  // 变体待机动作；打哈欠用 gesture-library.js 处理过的版本（截掉前面的东张西望、手不插进腿里）
+  idleVariants: ['g:yawn', 'happy idle.vrma', 'Head Shake idle.vrma'],
   happy: ['happy idle.vrma'],  // 开心只用happy idle
   clapping: 'clapping.vrma',  // 鼓掌专用
   angry: ['angry.vrma'],
@@ -87,14 +96,50 @@ async function loadAnimation(url) {
 // 归零回落成张开的绑定(T-pose)姿势，从根上解决“双手突然张开一秒”的跳变。
 const ARM_HUMAN_BONES = ['leftShoulder','rightShoulder','leftUpperArm','rightUpperArm','leftLowerArm','rightLowerArm','leftHand','rightHand'];
 
-async function loadClip(animName) {
+// 同一个动作正在生成时（比如后台预生成到一半她就要做这个动作），等那一份，不重复生成
+const _clipLoading = new Map();
+function loadClip(animName) {
+  if (_clipCache[animName]) return Promise.resolve(_clipCache[animName]);
+  const pending = _clipLoading.get(animName);
+  if (pending && pending.vrm === currentVrm) return pending.job;
+  const job = _loadClipNow(animName).finally(() => {
+    if (_clipLoading.get(animName)?.job === job) _clipLoading.delete(animName);
+  });
+  _clipLoading.set(animName, {vrm: currentVrm, job});
+  return job;
+}
+
+async function _loadClipNow(animName) {
   if (_clipCache[animName]) return _clipCache[animName];
   const targetVrm = currentVrm;
-  const baseUrl = window._vrmBaseUrl || '';
-  const url = baseUrl + '/animations/' + animName;
-  const vrmAnim = await loadAnimation(url);
-  if (!vrmAnim || currentVrm !== targetVrm) return null;
-  const clip = createVRMAnimationClip(vrmAnim, targetVrm);
+  let clip;
+  if (animName.startsWith('g:')) {
+    // 动作库里的动作：以待机动作 0 秒的姿势为基准，自带所有骨骼的轨道，下面的补轨道不会再补什么
+    const idleClip = await loadClip(ANIMATIONS.idle);
+    if (!idleClip || !gestureLib || currentVrm !== targetVrm) return null;
+    const gestureName = animName.slice(2);
+    // 动作库里只剩真人动作（代码现算的动作已经删掉）：不认识的名字不播
+    if (!window.GestureLibrary.isMocap(gestureName)) return null;
+    try {
+      // 真人动作：先加载源动作文件（按标准人形骨骼重定向到当前模型），再按她的身材生成
+      const baseUrl = window._vrmBaseUrl || '';
+      const vrmAnim = await loadAnimation(baseUrl + '/animations/' + window.GestureLibrary.fileOf(gestureName));
+      if (!vrmAnim || currentVrm !== targetVrm) return null;
+      clip = await gestureLib.buildMocapClip(targetVrm, gestureName, createVRMAnimationClip(vrmAnim, targetVrm), idleClip,
+        {yieldEvery: 12});
+      if (currentVrm !== targetVrm) return null;
+    } catch (e) {
+      console.error('[Gesture] build failed:', animName, e);
+      return null;
+    }
+    if (!clip) return null;
+  } else {
+    const baseUrl = window._vrmBaseUrl || '';
+    const url = baseUrl + '/animations/' + animName;
+    const vrmAnim = await loadAnimation(url);
+    if (!vrmAnim || currentVrm !== targetVrm) return null;
+    clip = createVRMAnimationClip(vrmAnim, targetVrm);
+  }
 
   if (animName !== ANIMATIONS.idle) {
     const idleClip = await loadClip(ANIMATIONS.idle);
@@ -148,6 +193,31 @@ function _updateFades(dt) {
   }
 }
 
+// 模型加载好以后，趁她站着待机，把真人动作片段一个个先按她的身材生成好（真人动作要修正手的位置，
+// 一个要零点几秒），她第一次做某个动作时就不用现算、不会顿一下。一次只生成一个；她在说话、做动作时先不生成；
+// 换了模型就作废重来。
+let _prebuildToken = 0;
+function schedulePrebuild() {
+  const token = ++_prebuildToken;
+  const vrm = currentVrm;
+  const queue = [...new Set(Object.values(ACTION_MAP).map(e => e.anim).filter(a => a.startsWith('g:')))];
+  // 还剩几个没生成（实机探针等它归零再量帧率，免得把预生成占的时间算进去）
+  window._prebuildLeft = queue.length;
+  const step = () => {
+    if (token === _prebuildToken) window._prebuildLeft = queue.length;
+    if (token !== _prebuildToken || currentVrm !== vrm || !queue.length) return;
+    const busy = window._isLipSyncPlaying || !_isGreetingDone ||
+      (_currentAnimName && _currentAnimName !== ANIMATIONS.idle);
+    if (busy) { setTimeout(step, 1000); return; }
+    const anim = queue.shift();
+    if (_clipCache[anim]) { setTimeout(step, 0); return; }
+    loadClip(anim)
+      .catch(e => console.warn('[Gesture] prebuild failed:', anim, e))
+      .finally(() => setTimeout(step, 300));
+  };
+  setTimeout(step, 1500);
+}
+
 async function playAnimation(animName, loop = false, onComplete = null, clamp = true) {
   if (!currentVrm) return false;
   const request = ++_bodyRequest;
@@ -182,12 +252,16 @@ async function playAnimation(animName, loop = false, onComplete = null, clamp = 
   action.clampWhenFinished = clamp;  // 关键：动作播完“保持”最后一帧，避免双手回落张开（修复衔接跳变）
   // 保持式交叉淡入：新动作先渐入(0→1)，原动作保持满权重，等新动作起来一半再渐出(1→0)。
   // 全程权重和 ≥ 1，避免 THREE PropertyMixer 用绑定旧姿势（问候侧身）补齐差额导致“歪腰”。
+  // 动作库里的动作（'g:'）自己从待机 0 秒的姿势开始、回到这个姿势结束，进出的过渡都在片段里，
+  // 进出只用很短的淡入淡出；长淡入会把待机和伸到一半的手臂逐骨骼混在一起，中途手臂乱绕。
+  const isGesture = c => !!c && c.name.startsWith('g:');
+  const fade = isGesture(clip) || isGesture(prevAction?.getClip()) ? GESTURE_FADE : CROSSFADE;
   action.reset();
   action.setEffectiveWeight(0);
   action.play();
-  _startFade(action, 0, 1, CROSSFADE, 0);
+  _startFade(action, 0, 1, fade, 0);
   if (prevAction && prevAction !== action) {
-    _startFade(prevAction, 1, 0, CROSSFADE, CROSSFADE * 0.5);
+    _startFade(prevAction, 1, 0, fade, fade * 0.5);
   }
 
   _currentAction = action;
@@ -273,33 +347,28 @@ function clearIdleCycleTimer() {
   if (_idleCycleTimer) { clearTimeout(_idleCycleTimer); _idleCycleTimer = null; }
 }
 
-// 主待机播约两次后，安排插入一个随机变体待机
+// 隔一阵插入一个待机小动作。原来是主待机每播两遍（十秒左右）准时来一个，像上了发条；
+// 现在隔 9~23 秒不等。
 function scheduleIdleVariant() {
   clearIdleCycleTimer();
   if (_studyQuiet) return;
-  getIdleDuration().then((dur) => {
-    if (_studyQuiet) return;
-    // 主待机播两次 ≈ 2 倍时长；加随机抖动更自然
-    const ms = dur * 2 * 1000 + 800 + Math.random() * 1500;
-    _idleCycleTimer = setTimeout(insertIdleVariant, ms);
-  });
+  _idleCycleTimer = setTimeout(insertIdleVariant, window.Presence.idleGapSeconds() * 1000);
 }
 
-// 插入一个随机变体待机（Yawn / happy idle / Head Shake idle），结束后回到主待机
+// 插入一个待机小动作，结束后回到主待机。挑哪个看现在几点（js/presence.js）：
+// 早上、深夜多打哈欠，白天托着下巴想事情、轻轻晃一晃；不连着做同一个，心情不好时不挑开心的。
 async function insertIdleVariant() {
   if (_studyQuiet) return;
-  // 仅在“纯主待机、无对话/无其他动作”时插入，避免打断情绪动作
-  if (highFive?.active || _isInConversation || _currentAnimName !== ANIMATIONS.idle) {
+  // 仅在“纯主待机、无对话/无其他动作”时插入，避免打断情绪动作；
+  // 你正在对她说话、正在打字，或者她在想怎么回你时也不插（那时候她该看着你）
+  if (highFive?.active || _isInConversation || _currentAnimName !== ANIMATIONS.idle ||
+      _listening || _attentive || _thinkingUntil > 0 || window._isLipSyncPlaying) {
     scheduleIdleVariant();
     return;
   }
-  const variants = ANIMATIONS.idleVariants || [];
-  if (variants.length === 0) return;
-  // 随机选一个，尽量不与上一次重复
-  let pick = variants[Math.floor(Math.random() * variants.length)];
-  if (variants.length > 1 && pick === _lastVariant) {
-    pick = variants[(variants.indexOf(pick) + 1) % variants.length];
-  }
+  const pick = window.Presence.pickIdleVariant(new Date().getHours(), _lastVariant, Math.random,
+    name => !name.startsWith('g:') || !!ACTION_MAP[name.slice(2)], _mood);
+  if (!pick) return;
   _lastVariant = pick;
   console.log('[VRMA] Inserting idle variant:', pick);
   // 播一次变体待机，结束后自动回到主待机（并重新计时）
@@ -312,16 +381,14 @@ async function insertIdleVariant() {
 const ACTION_MAP = {
   happy:      { anim: 'happy idle.vrma',        emotion: 'happy' },
   sad:        { anim: 'sad idle.vrma',          emotion: 'sad' },
-  angry:      { anim: 'angry.vrma',             emotion: 'angry' },
-  refuse:     { anim: 'Shaking Head No.vrma',   emotion: 'neutral' },
-  shake_head: { anim: 'Shaking Head No.vrma',   emotion: 'neutral' },
-  thankful:   { anim: 'Thankful.vrma',          emotion: 'happy' },
-  clap:       { anim: 'clapping.vrma',          emotion: 'happy' },
-  clapping:   { anim: 'clapping.vrma',          emotion: 'happy' },
-  greeting:   { anim: 'Standing Greeting.vrma', emotion: 'happy' },
-  yawn:       { anim: 'Yawn.vrma',              emotion: 'neutral' },
+  // 生气、摇头、感谢、鼓掌、打招呼、打哈欠这些动作文件和 Mixamo 真人动作一起交给 gesture-library.js：
+  // 截取有用的一段、前后在关节角度里过渡到待机、按身材修正手的位置（见下面按 GestureLibrary.names 补上的 'g:' 项）
   // talk / 未知：不触发额外身体动作，仅保持待机 + 口型
 };
+// 真人动作（点头、托下巴、飞吻、鞠躬……）：动作名就是 gesture-library.js 里的名字
+for (const name of (window.GestureLibrary?.names || [])) {
+  if (!ACTION_MAP[name]) ACTION_MAP[name] = {anim: 'g:' + name, emotion: window.GestureLibrary.emotionOf(name)};
+}
 
 // 按“动作名”触发身体动画（合理、不过度）：
 // - action 命中 ACTION_MAP 且有动画文件 -> 播放该动作，播完回到待机
@@ -329,6 +396,7 @@ const ACTION_MAP = {
 // 面部表情由 Emotion（setExpression）驱动，这里只负责身体动作
 async function triggerAction(actionName, emotion, replyId) {
   highFive?.cancel(true);
+  if (typeof _stopThinking === 'function') _stopThinking();
   console.log('[VRMA] triggerAction called with:', actionName, 'emotion:', emotion);
   const key = (actionName || 'talk').toLowerCase();
   const map = ACTION_MAP[key];
@@ -371,10 +439,28 @@ async function triggerEmotionAnimation(emotion) {
   return triggerAction(emotion, emotion);
 }
 
+// 你发了消息、她还没开始回：这段时间她在“想”，视线会移开一下（见 eye-life.js）。
+// 她开始做动作、开始出声，或者过了几秒，就算想完了。
+let _thinkingUntil = 0;
+function _stopThinking() { _thinkingUntil = 0; }
+
+// 你正在对她说话（按着说话键、开放麦正在收音）：她侧耳听、时不时点头，不东张西望。
+// 你正在打字：她微微凑近、看着你。由 Flutter 那边告诉页面。
+let _listening = false, _attentive = false;
+window.setListening = value => { _listening = !!value; };
+window.setAttentive = value => { _attentive = !!value; };
+// 她这阵子的心情（Flutter 按聊天算好传过来，-1 很低落 ~ 1 很开心）：脸上留一点底色，待机时挑的小动作也跟着变
+let _mood = 0;
+window.setMood = (valence, tone) => {
+  _mood = Math.max(-1, Math.min(1, Number(valence) || 0));
+  emotionDriver.setMood(_mood, tone || '');
+};
+
 // 用户发送消息时调用，标记对话状态
 function onUserSendMessage() {
   highFive?.cancel(true);
   setEmotion('neutral');
+  _thinkingUntil = performance.now() + 8000;
   console.log('[VRMA] User sent message, entering conversation');
   _isInConversation = true;
   stopIdleTimer();
@@ -457,45 +543,87 @@ function sendToFlutter(message) {
 let scene,camera,renderer,controls,currentVrm,clock=new THREE.Clock();
 window._isLipSyncPlaying = false;  // 全局变量，用于标记 lip-sync 是否在播放
 
-// All bones that need to be tracked for smooth transitions
-// Excluding spine/chest/upperChest to keep character-specific defaults
-const _allBones=['leftUpperArm','rightUpperArm','leftLowerArm','rightLowerArm','leftHand','rightHand','head','neck','leftShoulder','rightShoulder','leftUpperLeg','rightUpperLeg','leftLowerLeg','rightLowerLeg','leftFoot','rightFoot'];
-
-// Pre-built pose library: all 5 user-defined poses for random switching
-function _buildPoseLibrary(){
-  if(!currentVrm?.humanoid)return;
-  const b=currentVrm.humanoid;
-  // Reset to T-pose first so we build poses from neutral state
-  _allBones.forEach(n=>{const node=b.getNormalizedBoneNode(n);if(node)node.rotation.set(0,0,0)});
-  const makePose=(deltas)=>{
-    // Start with all bones at zero (T-pose default)
-    const p={};
-    _allBones.forEach(n=>{p[n]={x:0,y:0,z:0}});
-    // Apply deltas on top
-    deltas.forEach(([n,dx,dy,dz])=>{
-      p[n]={x:dx,y:dy,z:dz};
-    });
-    return p;
-  };
-  _allPoses.push(makePose([['spine',-0.17,0,0],['leftShoulder',0,0.61,0.11],['leftUpperArm',0.55,0,0.68],['rightUpperArm',-0.32,0.75,-1.17],['leftLowerArm',-0.60,-0.03,1.47],['rightLowerArm',0.12,0.40,0.19],['leftHand',0.11,-0.31,-0.46],['rightHand',0.11,0.11,-0.24],['leftUpperLeg',-0.03,0.47,-0.10],['rightUpperLeg',0,0,0.11],['leftLowerLeg',0,0,-0.03],['rightLowerLeg',-0.32,0.40,0]]));
-  _allPoses.push(makePose([['neck',-0.10,0.11,-0.24],['leftShoulder',0.25,0.18,0.11],['leftUpperArm',0.55,1.11,0.40],['rightUpperArm',0.55,-1.31,-0.88],['leftLowerArm',0.12,0.68,0.26],['rightLowerArm',0.12,-0.67,0.11],['leftUpperLeg',0,0,0.04],['rightUpperLeg',0,0,-0.10],['rightLowerLeg',-0.82,0.11,-0.03],['rightFoot',-0.10,-0.10,0]]));
-  _allPoses.push(makePose([['head',-0.10,-0.03,0],['leftShoulder',0.75,-0.03,-0.03],['leftUpperArm',-0.25,-0.03,1.33],['rightUpperArm',0.82,-0.96,-1.17],['leftLowerArm',-0.17,-1.67,0.83],['rightLowerArm',-0.53,0.11,-1.74],['leftHand',0.82,0.04,1.04],['rightHand',-0.32,-0.10,-0.88],['leftUpperLeg',0,0.25,-0.03],['leftLowerLeg',-0.39,0,0.19],['leftFoot',0,0.18,0.04],['rightFoot',0,0.18,0]]));
-  _allPoses.push(makePose([['leftShoulder',0.54,0.25,-0.17],['leftUpperArm',-0.32,0.97,1.25],['rightUpperArm',-0.25,-0.67,-1.31],['leftLowerArm',-0.03,0.47,0],['rightLowerArm',0.82,-1.53,-0.17],['leftHand',-0.60,-0.10,0.04],['rightHand',0,0,-0.03],['leftUpperLeg',0,0.11,-0.10],['rightUpperLeg',0,-0.46,0.04],['leftLowerLeg',0,0.25,0.04],['rightLowerLeg',0,0.47,-0.10],['rightFoot',0,0,-0.24]]));
-  _allPoses.push(makePose([['neck',0,0,-0.17],['leftUpperArm',-0.39,-0.81,1.04],['rightShoulder',0,0,-0.10],['rightUpperArm',0.25,-0.60,-1.17],['leftLowerArm',0.96,-2.31,0.19],['rightLowerArm',0.12,0,0],['leftHand',0.54,-0.31,0.97],['rightUpperLeg',0,-0.03,-0.03],['rightLowerLeg',-0.53,0.04,0],['rightFoot',-0.32,0,-0.03]]));
-  _currentPoseIdx=0;
-}
-
 renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
 renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
 renderer.setSize(window.innerWidth,window.innerHeight);
 renderer.outputColorSpace=THREE.SRGBColorSpace;
-renderer.toneMapping=THREE.ACESFilmicToneMapping;
+// 卡通材质（MToon）的明暗是材质自己定的，不需要电影式的色调映射：ACES 会把亮部压灰，
+// 肤色、瞳色、衣服的颜色都被洗白。灯光总量也收到“亮面接近贴图本色”的程度
+// （原来环境光 2.5 + 主光 2.0 + 背光 1.5，亮面是本色的两倍多，全靠色调映射压回来）。
+renderer.toneMapping=THREE.NoToneMapping;
 document.body.appendChild(renderer.domElement);
 
 scene=new THREE.Scene();
-scene.add(new THREE.AmbientLight(0xffffff,2.5));
-const dl=new THREE.DirectionalLight(0xffffff,2.0);dl.position.set(1,2,3);scene.add(dl);
-const rl=new THREE.DirectionalLight(0xffd1dc,1.5);rl.position.set(-1,1,-1);scene.add(rl);
+const LIGHTING={ambient:0.9,key:2.2,rim:0.6};
+const al=new THREE.AmbientLight(0xffffff,LIGHTING.ambient);scene.add(al);
+const dl=new THREE.DirectionalLight(0xffffff,LIGHTING.key);dl.position.set(1,2,3);scene.add(dl);
+const rl=new THREE.DirectionalLight(0xffd1dc,LIGHTING.rim);rl.position.set(-1,1,-1);scene.add(rl);
+
+// ===== 她身上的光跟着背景走（js/scene-light.js） =====
+// 上面那套白光是“渐变光晕”背景下的样子；别的背景各有一套：夜空偏冷、黄昏身后有暖色的光、
+// 房间里是灯的暖黄。另外沿着她的轮廓加一圈薄薄的亮边（卡通材质自带的边缘光），颜色取背景里的亮色，
+// 她才像站在这个场景里，而不是贴在背景上。换背景时 1.2 秒过渡过去。
+const sceneLight = window.SceneLight.create({theme: new URLSearchParams(location.search).get('background')});
+let _edgeMaterials = [], _lightDirty = true;
+const _edgeColor = new THREE.Color();
+// 记下这个模型每个卡通材质原来的边缘光，在它上面加，换模型时重新记
+function collectEdgeMaterials(vrm) {
+  _edgeMaterials = [];
+  vrm.scene.traverse(object => {
+    const list = Array.isArray(object.material) ? object.material : object.material ? [object.material] : [];
+    for (const material of list) {
+      if (!material.isMToonMaterial || material.isOutline || !material.parametricRimColorFactor) continue;
+      if (_edgeMaterials.some(entry => entry.material === material)) continue;
+      const own = material.parametricRimColorFactor.clone();
+      _edgeMaterials.push({material, own, hasOwn: own.r + own.g + own.b > 0.001});
+    }
+  });
+  _lightDirty = true;
+}
+function updateSceneLight(dt) {
+  if (!sceneLight.settling && !_lightDirty) return;
+  _lightDirty = false;
+  const v = sceneLight.update(dt);
+  al.color.setRGB(v.ambient.r, v.ambient.g, v.ambient.b, THREE.SRGBColorSpace);
+  al.intensity = v.ambient.intensity;
+  dl.color.setRGB(v.key.r, v.key.g, v.key.b, THREE.SRGBColorSpace);
+  dl.intensity = v.key.intensity;
+  dl.position.set(v.key.x, v.key.y, v.key.z);
+  rl.color.setRGB(v.rim.r, v.rim.g, v.rim.b, THREE.SRGBColorSpace);
+  rl.intensity = v.rim.intensity;
+  rl.position.set(v.rim.x, v.rim.y, v.rim.z);
+  _edgeColor.setRGB(v.edge.r, v.edge.g, v.edge.b, THREE.SRGBColorSpace).multiplyScalar(v.edge.strength);
+  for (const entry of _edgeMaterials) {
+    entry.material.parametricRimColorFactor.copy(entry.own).add(_edgeColor);
+    // 模型自己没有边缘光的：用窄一点的亮边，只在轮廓上
+    if (!entry.hasOwn) {
+      entry.material.parametricRimFresnelPowerFactor = 4.5;
+      entry.material.parametricRimLiftFactor = 0;
+    }
+  }
+}
+
+// 脚下的一小块软阴影。镜头平时只取到她大腿以上，把镜头拉远、从上往下看时才看得到。
+const groundShadow = (() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gradient.addColorStop(0, 'rgba(0,0,0,.5)');
+  gradient.addColorStop(.55, 'rgba(0,0,0,.2)');
+  gradient.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 128, 128);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false, toneMapped: false}));
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.004;
+  mesh.scale.set(0.95, 0.6, 1);
+  mesh.visible = false;
+  scene.add(mesh);
+  return mesh;
+})();
+const _hipsWorld = new THREE.Vector3();
 
 camera=new THREE.PerspectiveCamera(30,window.innerWidth/window.innerHeight,0.1,20);
 camera.position.set(0,1.45,2.5);camera.lookAt(0,1.4,0);
@@ -571,117 +699,123 @@ loader.register(p=>new VRMLoaderPlugin(p));
 loader.register(p=>new VRMAnimationLoaderPlugin(p));
 
 async function loadModel(path) {
-  ++_bodyRequest;
-  _fades.length=0;
-  for (const key of Object.keys(_clipCache)) delete _clipCache[key];
-  highFive?.cancel(true);
-  setEmotion('neutral');
-  if(currentVrm){scene.remove(currentVrm.scene);currentVrm=null;}
+  const seq = _beginModelLoad();
   try{
     const res=await fetch(path);
     if(!res.ok)throw new Error('HTTP '+res.status);
     const buf=await res.arrayBuffer();
     const gltf=await loader.parseAsync(buf,path);
-    currentVrm=gltf.userData.vrm;
-    currentVrm.scene.rotation.y=Math.PI;
-
-    window.currentVrm = currentVrm;
+    if (seq !== _modelLoads) { _disposeVrm(gltf.userData.vrm); return; }
     if(path && path.includes('/')) window._vrmBaseUrl = path.substring(0, path.lastIndexOf('/'));
-
-    // 预加载问候动作（此刻模型尚未进入场景，不会渲染出 T-pose）
-    const greetingClip = await loadClip(ANIMATIONS.greeting);
-
-    // 初始化动画系统，并立即把问候首帧应用到骨骼，覆盖默认 T-pose
-    if (_animationMixer) _animationMixer.stopAllAction();
-    _animationMixer = new THREE.AnimationMixer(currentVrm.scene);
-    _currentAction = null;
-    _isGreetingDone = false;
-    _idleCount = 0;
-
-    const gAction = _animationMixer.clipAction(greetingClip);
-    gAction.reset();
-    gAction.setLoop(THREE.LoopOnce, 1);
-    gAction.clampWhenFinished = true;
-    gAction.enabled = true;
-    gAction.setEffectiveTimeScale(1);
-    gAction.setEffectiveWeight(1);
-    gAction.play();
-    _currentAction = gAction;
-    _animationMixer.update(0); // 应用问候首帧，避免闪 T-pose
-
-    // 现在才让模型进入场景，已经处于问候姿态
-    scene.add(currentVrm.scene);
-
-    // 等待物理模拟稳定（1000帧，让头发和裙子充分稳定，基于问候姿态）
-    for(let i=0; i<1000; i++){
-      currentVrm.update(1/60);
-    }
-
-    // 问候结束后直接进入待机（无 10 秒延迟）
-    const onGreet = () => {
-      _animationMixer.removeEventListener('finished', onGreet);
-      _isGreetingDone = true;
-      playIdleAnimation();
-    };
-    _animationMixer.addEventListener('finished', onGreet);
-
-    sendToFlutter('vrm_loaded');
+    await _installModel(gltf.userData.vrm, seq);
   }catch(e){
-    sendToFlutter('vrm_error:'+e.message);
+    // 已经被后一次加载顶掉的那次，失败了也不用报
+    if (seq === _modelLoads) sendToFlutter('vrm_error:'+e.message);
   }
 }
 
-// Alternative: load from ArrayBuffer
-async function loadModelFromBuffer(buffer) {
+// 每次加载一个编号。连着快速换两个角色时，先开始、后加载完的那个不能再进场景——
+// 原来两个都会加进去，两个模型叠在一起。
+let _modelLoads = 0;
+
+// 把一个模型从场景里拿掉，并把它的网格、贴图、材质从显存里放掉。
+// 原来换角色只是从场景里拿掉，旧模型一直占着显存，换一次多占几十 MB。
+function _disposeVrm(vrm) {
+  if (!vrm) return;
+  try {
+    scene.remove(vrm.scene);
+    VRMUtils.deepDispose(vrm.scene);
+  } catch (e) {
+    console.warn('[VRM] dispose failed:', e);
+  }
+}
+
+// 开始加载一个新模型：作废还在路上的动作和上一次加载，撤掉现在的模型。返回这次加载的编号。
+function _beginModelLoad() {
+  const seq = ++_modelLoads;
   ++_bodyRequest;
   _fades.length=0;
   for (const key of Object.keys(_clipCache)) delete _clipCache[key];
   highFive?.cancel(true);
   setEmotion('neutral');
-  if(currentVrm){scene.remove(currentVrm.scene);currentVrm=null;}
+  // 先摘掉挂在旧模型上的脸红（共用的贴图不能跟着旧模型一起被释放）
+  if (typeof _onModelRemoved === 'function') _onModelRemoved();
+  if(currentVrm){
+    const old=currentVrm;
+    currentVrm=null;
+    window.currentVrm=null;
+    _disposeVrm(old);
+  }
+  return seq;
+}
+
+// 让加载好的模型进场：先摆成问候的第一帧再加进场景（不会闪一下 T 字站姿），头发裙子先稳住。
+async function _installModel(vrm, seq) {
+  currentVrm=vrm;
+  currentVrm.scene.rotation.y=Math.PI;
+  // 手上加摆动骨骼碰撞体：手伸到头发、裙子边上时把它们推开，不从手里穿过去
+  gestureLib?.addHandColliders(currentVrm, {VRMSpringBoneCollider, VRMSpringBoneColliderShapeSphere, VRMSpringBoneColliderShapeCapsule});
+  window.currentVrm = currentVrm;
+
+  // 预加载问候动作（此刻模型尚未进入场景，不会渲染出 T-pose）
+  const greetingClip = await loadClip(ANIMATIONS.greeting);
+  // 等动作文件的这一会儿又换了角色：这个模型已经被后一次加载撤掉了
+  if (seq !== _modelLoads || currentVrm !== vrm) return;
+  if (!greetingClip) throw new Error('问候动作加载失败');
+
+  // 初始化动画系统，并立即把问候首帧应用到骨骼，覆盖默认 T-pose
+  if (_animationMixer) _animationMixer.stopAllAction();
+  _animationMixer = new THREE.AnimationMixer(currentVrm.scene);
+  _currentAction = null;
+  _isGreetingDone = false;
+  _idleCount = 0;
+
+  const gAction = _animationMixer.clipAction(greetingClip);
+  gAction.reset();
+  gAction.setLoop(THREE.LoopOnce, 1);
+  gAction.clampWhenFinished = true;
+  gAction.enabled = true;
+  gAction.setEffectiveTimeScale(1);
+  gAction.setEffectiveWeight(1);
+  gAction.play();
+  _currentAction = gAction;
+  _animationMixer.update(0); // 应用问候首帧，避免闪 T-pose
+
+  // 现在才让模型进入场景，已经处于问候姿态
+  scene.add(currentVrm.scene);
+
+  // 让头发和裙子在问候姿态下先稳住。3 秒的模拟足够摆动骨骼静下来；
+  // 原来算 1000 步（近 17 秒的模拟），加载时页面要卡住一下。
+  for(let i=0; i<SETTLE_STEPS; i++){
+    currentVrm.update(1/60);
+  }
+
+  // 问候结束后直接进入待机（无 10 秒延迟）
+  const mixer = _animationMixer;
+  const onGreet = () => {
+    mixer.removeEventListener('finished', onGreet);
+    if (_animationMixer !== mixer) return;
+    _isGreetingDone = true;
+    playIdleAnimation();
+  };
+  mixer.addEventListener('finished', onGreet);
+
+  // 轮廓光、脸红、柔和地淡入（见下面的 _onModelInstalled）
+  if (typeof _onModelInstalled === 'function') _onModelInstalled(vrm);
+  sendToFlutter('vrm_loaded');
+  schedulePrebuild();
+}
+const SETTLE_STEPS = 180;
+
+// Alternative: load from ArrayBuffer
+async function loadModelFromBuffer(buffer) {
+  const seq = _beginModelLoad();
   try{
     const gltf=await loader.parseAsync(buffer,'model.vrm');
-    currentVrm=gltf.userData.vrm;
-    currentVrm.scene.rotation.y=Math.PI;
-
-    // 预加载问候动作（此刻模型尚未进入场景，不会渲染出 T-pose）
-    const greetingClip = await loadClip(ANIMATIONS.greeting);
-
-    // 初始化动画系统，并立即把问候首帧应用到骨骼，覆盖默认 T-pose
-    _animationMixer = new THREE.AnimationMixer(currentVrm.scene);
-    _currentAction = null;
-    _isGreetingDone = false;
-
-    const gAction = _animationMixer.clipAction(greetingClip);
-    gAction.reset();
-    gAction.setLoop(THREE.LoopOnce, 1);
-    gAction.clampWhenFinished = true;
-    gAction.enabled = true;
-    gAction.setEffectiveTimeScale(1);
-    gAction.setEffectiveWeight(1);
-    gAction.play();
-    _currentAction = gAction;
-    _animationMixer.update(0); // 应用问候首帧，避免闪 T-pose
-
-    // 现在才让模型进入场景，已经处于问候姿态
-    scene.add(currentVrm.scene);
-
-    // 等待物理模拟稳定（1000帧，让头发和裙子充分稳定，基于问候姿态）
-    for(let i=0; i<1000; i++){
-      currentVrm.update(1/60);
-    }
-
-    // 问候结束后直接进入待机（无 10 秒延迟）
-    const onGreet = () => {
-      _animationMixer.removeEventListener('finished', onGreet);
-      _isGreetingDone = true;
-      playIdleAnimation();
-    };
-    _animationMixer.addEventListener('finished', onGreet);
-
-    sendToFlutter('vrm_loaded');
+    if (seq !== _modelLoads) { _disposeVrm(gltf.userData.vrm); return; }
+    await _installModel(gltf.userData.vrm, seq);
   }catch(e){
-    sendToFlutter('vrm_error:'+e.message);
+    if (seq === _modelLoads) sendToFlutter('vrm_error:'+e.message);
   }
 }
 
@@ -781,60 +915,292 @@ function _applyPose(){
 
 }
 
-// Smooth random pose transition — slerp from current to target, then snap
-function randomPose(){
-  if(_allPoses.length<2||!currentVrm?.humanoid)return;
-  let idx=_currentPoseIdx;
-  while(idx===_currentPoseIdx)idx=Math.floor(Math.random()*_allPoses.length);
-  _currentPoseIdx=idx;
-  const target=_allPoses[idx];
-  const b=currentVrm.humanoid;
-  // Save current quaternions for ALL bones (not just target bones)
-  _allBones.forEach(name=>{
-    const n=b.getNormalizedBoneNode(name);
-    if(n)_poseFromQ[name]=n.quaternion.clone();
-  });
-  _poseTo=target;
-  _poseT=0;
-}
-
 function _relaxPose(){_applyPose()}
 
-// Directly apply a random pose from library (no transition)
-function _applyRandomPoseImmediate(){
-  if(!currentVrm||!currentVrm.humanoid||_allPoses.length===0)return;
-  const idx=Math.floor(Math.random()*_allPoses.length);
-  _currentPoseIdx=idx;
-  const pose=_allPoses[idx];
-  const b=currentVrm.humanoid;
-  _allBones.forEach(name=>{
-    const n=b.getNormalizedBoneNode(name);
-    if(n&&pose[name]){
-      n.rotation.set(pose[name].x,pose[name].y,pose[name].z);
-    }
-  });
+// ===== 头和脖子上叠加的小动作：说话时的轻微摆动，和视线带着头转过去的那一点 =====
+// 只在待机时叠加（做身体动作时由动作接管：那些动作里手的位置是按头的姿势算好的），
+// 只动头和脖子，几度以内，不会碰到手。
+// 每帧先撤掉上一帧叠加的量，再让混合器写姿势，最后叠新的，不会越叠越歪。
+const _talk = {applied: [], amp: 0, phase: Math.random() * 10, gaze: 0};
+function _undoTalkMotion() {
+  for (const [node, q] of _talk.applied) node.quaternion.multiply(q.invert());
+  _talk.applied.length = 0;
+}
+// pose：姿态（js/presence.js）——听你说话时侧耳点头、想事情时歪头、被摸头戳脸时的小反应
+function _applyTalkMotion(dt, eyes, pose) {
+  const idle = _currentAnimName === ANIMATIONS.idle && !highFive?.active;
+  const speaking = window._isLipSyncPlaying && idle;
+  _talk.amp += ((speaking ? 1 : 0) - _talk.amp) * Math.min(1, dt * 3);
+  _talk.gaze += ((idle ? 1 : 0) - _talk.gaze) * Math.min(1, dt * 4);
+  if ((_talk.amp < 0.01 && _talk.gaze < 0.01) || !currentVrm?.humanoid || !gestureLib) return;
+  const axes = gestureLib.analyze(currentVrm).axes;
+  _talk.phase += dt;
+  const p = _talk.phase, a = _talk.amp, g = _talk.gaze;
+  // 几个频率叠在一起，避免机械地来回点
+  // 绕“左”轴转正角是低头，所以视线往上（headPitch 为正）要取负
+  const pitch = (0.035 * Math.sin(p * 2.1) + 0.02 * Math.sin(p * 3.7 + 1.3)) * a
+    - ((eyes ? eyes.headPitch : 0) + (pose ? pose.pitch : 0)) * g;
+  const yaw = (0.03 * Math.sin(p * 0.9 + 0.4) + 0.012 * Math.sin(p * 2.3)) * a
+    + ((eyes ? eyes.headYaw : 0) + (pose ? pose.yaw : 0)) * g;
+  const roll = 0.025 * Math.sin(p * 0.7 + 2.0) * a + (pose ? pose.roll : 0) * g;
+  const parts = [['head', 0.7], ['neck', 0.3]];
+  for (const [bone, k] of parts) {
+    const node = currentVrm.humanoid.getNormalizedBoneNode(bone);
+    if (!node) continue;
+    const q = new THREE.Quaternion().setFromAxisAngle(axes.U, yaw * k)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(axes.L, pitch * k))
+      .multiply(new THREE.Quaternion().setFromAxisAngle(axes.F.clone().negate(), roll * k));
+    node.quaternion.multiply(q);
+    _talk.applied.push([node, q]);
+  }
+  // 上身往前凑一点（听你说话、你在打字时）
+  const lean = (pose ? pose.lean : 0) * g;
+  const chest = Math.abs(lean) > 1e-4
+    ? currentVrm.humanoid.getNormalizedBoneNode('upperChest') || currentVrm.humanoid.getNormalizedBoneNode('chest')
+    : null;
+  if (chest) {
+    const q = new THREE.Quaternion().setFromAxisAngle(axes.L, lean);
+    chest.quaternion.multiply(q);
+    _talk.applied.push([chest, q]);
+  }
 }
 
-function animate(){
+// ===== 姿态、摸头戳脸（js/presence.js） =====
+const posture = window.Presence.createPosture();
+const rubDetector = window.Presence.createRubDetector();
+const _touchPoint = new THREE.Vector3(), _faceForward = new THREE.Vector3(), _toCamera = new THREE.Vector3();
+// 她的头顶、两眼中间、下巴尖此刻在屏幕上的位置（像素）；背对镜头或者还没加载好时返回 null
+function faceOnScreen() {
+  const head = currentVrm?.humanoid?.getNormalizedBoneNode('head');
+  if (!head || !gestureLib || !window.innerWidth || !window.innerHeight) return null;
+  const info = gestureLib.analyze(currentVrm);
+  head.getWorldPosition(_touchPoint);
+  _toCamera.copy(camera.position).sub(_touchPoint);
+  _faceForward.copy(info.axes.F).transformDirection(head.matrixWorld);
+  if (_faceForward.dot(_toCamera) <= 0) return null;
+  const at = local => {
+    _touchPoint.copy(local);
+    head.localToWorld(_touchPoint).project(camera);
+    return {x: (_touchPoint.x + 1) / 2 * window.innerWidth, y: (1 - _touchPoint.y) / 2 * window.innerHeight};
+  };
+  return {top: at(info.face.headTop), eye: at(info.face.eyeMid), chin: at(info.face.chin)};
+}
+// 最近十几秒里碰了她几下（连着戳会告诉她“戳了好几下”）
+let _touchTimes = [];
+function touchHer(kind, side) {
+  if (_studyQuiet || !_isGreetingDone || highFive?.active || !currentVrm) return false;
+  const now = performance.now();
+  _touchTimes = _touchTimes.filter(t => now - t < 12000);
+  _touchTimes.push(now);
+  posture.touch(kind, side);
+  // 脸上先有反应：摸头是害羞地笑，戳脸是愣一下。说什么由 Flutter 那边去问模型
+  setEmotion(kind === 'pat' ? 'shy' : 'surprised');
+  sendToFlutter('touch:' + kind + ':' + _touchTimes.length);
+  return true;
+}
+window.touchHer = touchHer;
+{
+  let press = null;
+  window.addEventListener('pointerdown', event => {
+    press = event.isPrimary === false || event.button !== 0 ? null
+      : {id: event.pointerId, x: event.clientX, y: event.clientY, at: event.timeStamp, moved: 0};
+  }, {passive: true});
+  window.addEventListener('pointermove', event => {
+    if (press && event.pointerId === press.id) {
+      press.moved = Math.max(press.moved, Math.hypot(event.clientX - press.x, event.clientY - press.y));
+      return;
+    }
+    // 不按键，在她头顶来回蹭几下：也算摸头
+    if (event.buttons !== 0) return;
+    const face = faceOnScreen();
+    const where = window.Presence.classifyTouch({x: event.clientX, y: event.clientY}, face);
+    const headH = face ? Math.hypot(face.top.x - face.chin.x, face.top.y - face.chin.y) : 0;
+    if (rubDetector.move(event.clientX, where.kind === 'pat', headH, event.timeStamp / 1000)) touchHer('pat', where.side);
+  }, {passive: true});
+  window.addEventListener('pointerup', event => {
+    const start = press;
+    press = null;
+    if (!start || event.pointerId !== start.id) return;
+    // 点一下才算：按住拖动是在转镜头
+    if (event.timeStamp - start.at > 500 || start.moved > 6) return;
+    const where = window.Presence.classifyTouch({x: event.clientX, y: event.clientY}, faceOnScreen());
+    if (where.kind) touchHer(where.kind, where.side);
+  }, {passive: true});
+  window.addEventListener('pointercancel', () => { press = null; }, {passive: true});
+}
+
+// ===== 脸红 =====
+// 模型自己没有脸红的表情：在两边脸颊上各贴一小片半透明的粉色，害羞、被摸头时显出来。
+// 位置和斜度是按这个模型的脸量出来的（gesture-library.js 的 analyze），跟着头走。
+const blushTexture = (() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128; canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  ctx.translate(64, 32); ctx.scale(1, 0.5);
+  const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 62);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(.45, 'rgba(255,255,255,.62)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.beginPath(); ctx.arc(0, 0, 62, 0, Math.PI * 2); ctx.fill();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+})();
+const BLUSH_MAX_OPACITY = 0.55;
+let _blushMeshes = [], _blushLevel = 0;
+function createBlush(vrm) {
+  _blushMeshes = [];
+  const head = vrm.humanoid?.getNormalizedBoneNode('head');
+  if (!head || !gestureLib) return;
+  const info = gestureLib.analyze(vrm);
+  const {L, U, F} = info.axes;
+  for (const side of ['L', 'R']) {
+    const spot = info.face.side[side].blush;
+    if (!spot) continue;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.046, 0.024), new THREE.MeshBasicMaterial({
+      map: blushTexture, color: 0xff5f7e, transparent: true, opacity: 0, depthWrite: false, toneMapped: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    }));
+    // 贴在脸颊表面前面两三毫米，顺着脸颊往外侧斜
+    // 这片的正面：朝前，再往这一侧的外面转 tilt
+    const normal = F.clone().multiplyScalar(Math.cos(spot.tilt))
+      .addScaledVector(L, (side === 'L' ? 1 : -1) * Math.sin(spot.tilt)).normalize();
+    mesh.position.copy(spot.p).addScaledVector(normal, 0.003);
+    mesh.quaternion.setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(U, normal).normalize(), U, normal));
+    mesh.visible = false;
+    mesh.renderOrder = 10;
+    head.add(mesh);
+    _blushMeshes.push(mesh);
+  }
+}
+function updateBlush(level) {
+  _blushLevel = level;
+  for (const mesh of _blushMeshes) {
+    mesh.visible = level > 0.01;
+    mesh.material.opacity = level * BLUSH_MAX_OPACITY;
+  }
+}
+window.blushLevel = () => _blushLevel;
+
+// 模型进场：记下它的材质好加轮廓光、贴上脸红，并让她柔和地淡入（原来是一下子出现）
+function _onModelInstalled(vrm) {
+  try { collectEdgeMaterials(vrm); } catch (e) { console.warn('[Light] edge setup failed:', e); }
+  try { createBlush(vrm); } catch (e) { console.warn('[Blush] setup failed:', e); }
+  const style = renderer.domElement.style;
+  style.transition = 'none';
+  style.opacity = '0';
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    style.transition = 'opacity .7s ease';
+    style.opacity = '1';
+  }));
+}
+function _onModelRemoved() {
+  _edgeMaterials = [];
+  for (const mesh of _blushMeshes) {
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+  }
+  _blushMeshes = [];
+  _blushLevel = 0;
+  groundShadow.visible = false;
+}
+
+// ===== 眼神：不规则眨眼、视线游移、想事情时移开、跟一跟鼠标（js/eye-life.js） =====
+const eyeLife = window.EyeLife.create({
+  followPointer: new URLSearchParams(location.search).get('gaze') !== 'free',
+});
+window.setGazeFollowsPointer = value => eyeLife.setFollowPointer(value);
+const _headScreen = new THREE.Vector3(), _camRight = new THREE.Vector3(), _camUp = new THREE.Vector3();
+// 鼠标在她旁边动：按鼠标相对她的脸的位置，让她看过去
+window.addEventListener('pointermove', event => {
+  const head = currentVrm?.humanoid?.getNormalizedBoneNode('head');
+  if (!head || !window.innerWidth || !window.innerHeight) return;
+  head.getWorldPosition(_headScreen).project(camera);
+  const px = event.clientX / window.innerWidth * 2 - 1;
+  const py = 1 - event.clientY / window.innerHeight * 2;
+  eyeLife.pointerAt((px - _headScreen.x) / 0.9, (py - _headScreen.y) / 0.9);
+}, {passive: true});
+
+// ===== 画多少帧 =====
+// 页面按屏幕刷新率被叫起来：200 / 240 Hz 的屏幕上每 4~5 毫秒一次，她用不着画那么多帧。
+// 两帧之间至少隔 MIN_FRAME_MS：60 / 120 / 240 Hz 的屏幕上是 60 帧，200 Hz 上是 50 帧
+// （每 4 次刷新画一次）。这个数要比背景自己的上限（companion-background.js 里两次
+// 重画至少隔 16.17 毫秒）大一点，否则背景会隔一帧才画一次、飘落物一顿一顿。
+// 窗口最小化、打游戏时藏起来时不画画面，只每秒走 10 次动作、口型、表情的进度，不跟游戏抢显卡。
+const MIN_FRAME_MS = 16.2;
+const HIDDEN_STEP_MS = 100;
+let _renderGapMs = MIN_FRAME_MS, _renderActive = true, _lastFrameAt = -1e9;
+const _renderStats = {raf: 0, rendered: 0, hiddenSteps: 0};
+window.setRenderActive = active => { _renderActive = !!active; };
+// 诊断用：改帧率上限，0 = 不封顶（实测前后显卡占用时用）
+window.setRenderCap = fps => { _renderGapMs = fps > 0 ? Math.max(0, 1000 / fps - 0.47) : 0; };
+window.renderStats = () => ({..._renderStats, active: _renderActive, gapMs: _renderGapMs});
+
+function animate(now){
   requestAnimationFrame(animate);
-  controls.update();
+  if (typeof now !== 'number') now = performance.now();
+  _renderStats.raf++;
+  if (now - _lastFrameAt < (_renderActive ? _renderGapMs : HIDDEN_STEP_MS)) return;
+  _lastFrameAt = now;
   const dt=Math.min(clock.getDelta(),0.1);
-  const t=Date.now()*0.001;
+
+  if (!_renderActive) {
+    // 看不见她：只让动作、口型、表情的进度照常走（动作播完要回待机，声音播完要松开嘴）
+    _renderStats.hiddenSteps++;
+    if (currentVrm) {
+      highFive?.restore();
+      _undoTalkMotion();
+      _updateFades(dt);
+      if (_animationMixer) _animationMixer.update(dt);
+      highFive?.update();
+      emotionDriver.update(currentVrm.expressionManager, dt, window._isLipSyncPlaying);
+      if (window.updateLipSync) window.updateLipSync(dt);
+    }
+    return;
+  }
+
+  _renderStats.rendered++;
+  controls.update();
+  updateSceneLight(dt);
 
   // Update background animation
   window.companionBackground?.frame(performance.now());
 
   if(currentVrm){
     highFive?.restore();
-    // Look at camera: target follows camera position
-    lookTarget.position.copy(camera.position);
+    // 眼神：眨眼、视线落点、头跟过去多少
+    if (window._isLipSyncPlaying || now > _thinkingUntil) _thinkingUntil = 0;
+    const eyes = eyeLife.update(dt, {
+      speaking: window._isLipSyncPlaying,
+      thinking: _thinkingUntil > 0,
+      // 你在对她说话时她看着你，不东张西望
+      quiet: _studyQuiet || _listening,
+    });
+    // 姿态：听你说话、想事情、被摸头戳脸
+    const pose = posture.update(dt, {
+      listening: _listening,
+      attentive: _attentive,
+      thinking: _thinkingUntil > 0,
+      quiet: _studyQuiet,
+    });
+    // 视线落点：以镜头为准，按偏角往旁边、往上挪（平时就是看着镜头）
+    const head = currentVrm.humanoid?.getNormalizedBoneNode('head');
+    const distance = head ? head.getWorldPosition(_headScreen).distanceTo(camera.position) : 2.5;
+    _camRight.setFromMatrixColumn(camera.matrixWorld, 0);
+    _camUp.setFromMatrixColumn(camera.matrixWorld, 1);
+    lookTarget.position.copy(camera.position)
+      .addScaledVector(_camRight, Math.tan(eyes.x) * distance)
+      .addScaledVector(_camUp, Math.tan(eyes.y) * distance);
     if(currentVrm.lookAt)currentVrm.lookAt.target=lookTarget;
 
-    // Natural blinking (double-blink every 3-5 seconds)
-    const blinkCycle=t%4;
-    const blink=blinkCycle<0.15?Math.sin(blinkCycle/0.15*Math.PI):(blinkCycle>3.8&&blinkCycle<3.95?Math.sin((blinkCycle-3.8)/0.15*Math.PI)*0.7:0);
+    // 被摸头时舒服地眯起眼
+    const blink=Math.max(eyes.blink, pose.squint * 0.72);
     currentVrm.expressionManager?.setValue('blink',blink);
 
+    _undoTalkMotion();
     _updateFades(dt);
 
     // Update animation mixer
@@ -842,10 +1208,20 @@ function animate(){
       _animationMixer.update(dt);
     }
     highFive?.update();
+    _applyTalkMotion(dt, eyes, pose);
 
     // Facial mood follows animation tracks; blink and mouth keep separate ownership.
     emotionDriver.update(currentVrm.expressionManager, dt, window._isLipSyncPlaying);
     currentVrm.expressionManager?.setValue('blink',blink);
+    updateBlush(Math.max(emotionDriver.blush, pose.flush));
+    // 脚下的阴影跟着她
+    const hips = currentVrm.humanoid?.getNormalizedBoneNode('hips');
+    if (hips) {
+      hips.getWorldPosition(_hipsWorld);
+      groundShadow.position.x = _hipsWorld.x;
+      groundShadow.position.z = _hipsWorld.z;
+      groundShadow.visible = true;
+    }
     // Apply mouth weights after animation tracks, once per rendered frame.
     if (window.updateLipSync) window.updateLipSync(dt);
     currentVrm.update(dt);
@@ -854,9 +1230,18 @@ function animate(){
 }
 animate();
 
+// 右侧被聊天面板盖住时，把画面中心往左挪半个面板宽，让她站在露出来的那块中间
+let _stageInset=0;
+function applyStageInset(){
+  const w=window.innerWidth,h=window.innerHeight;
+  if(_stageInset>0&&w>_stageInset+240)camera.setViewOffset(w,h,_stageInset/2,0,w,h);
+  else camera.clearViewOffset();
+  camera.updateProjectionMatrix();
+}
+window.setStageInset=px=>{_stageInset=Math.max(0,Number(px)||0);applyStageInset();};
 window.addEventListener('resize',()=>{
   camera.aspect=window.innerWidth/window.innerHeight;
-  camera.updateProjectionMatrix();
+  applyStageInset();
   renderer.setSize(window.innerWidth,window.innerHeight);
 });
 // Save default bone rotations so we can return to them
@@ -877,15 +1262,17 @@ window.setExpression=(name,value)=>{
   }
 };
 window.loadModel=loadModel;
-window.randomPose=randomPose;
 
 // Background atmosphere runs on the existing avatar loop, capped independently
-// to 30 fps. Public entry points remain compatible with Flutter settings.
+// to 60 fps. Public entry points remain compatible with Flutter settings.
 const backgroundQuery = new URLSearchParams(location.search);
 window.companionBackground = window.CompanionBackground.create(document.getElementById('bg-canvas'), {
   theme: backgroundQuery.get('background'), motionMode: backgroundQuery.get('motion')
 });
-window.setBackground = id => window.companionBackground.setTheme(id);
+window.setBackground = id => {
+  sceneLight.setTheme(id);
+  return window.companionBackground.setTheme(id);
+};
 
 // Error logging
 window.onerror=(msg,src,line,col,err)=>{
@@ -922,6 +1309,8 @@ if (document.readyState === 'complete') {
   var ownsMouth = false;
   var session = 0;
   var requestId = null;
+  // Streamed PCM speech scheduled through Web Audio (starts on the first chunk).
+  var pcm = null;
   function notifyAudio(kind, detail) {
     if (!requestId) return;
     var message = 'audio_' + kind + ':' + requestId + (detail ? ':' + detail : '');
@@ -955,12 +1344,26 @@ if (document.readyState === 'complete') {
     }
   }
 
+  function stopPcm() {
+    var state = pcm;
+    pcm = null;
+    if (!state) return;
+    state.sources.forEach(function(source) {
+      source.onended = null;
+      try { source.stop(); } catch (e) {}
+      try { source.disconnect(); } catch (e) {}
+    });
+    state.sources = [];
+    if (state.reader) state.reader.cancel().catch(function() {});
+  }
+
   function stopCurrentAudio() {
     notifyAudio('stopped');
     requestId = null;
     session++;
     window.__pendingAudioUrl = null;
     detachAudio();
+    stopPcm();
     driver.reset();
     applyWeights();
     ownsMouth = false;
@@ -970,8 +1373,10 @@ if (document.readyState === 'complete') {
 
   window.updateLipSync = function(dt) {
     if (!ownsMouth) return;
-    var playing = audioEl && !audioEl.paused && !audioEl.ended && audioEl.readyState >= 2
-      && analyser && audioCtx.state === 'running';
+    var pcmPlaying = pcm && pcm.started && analyser && audioCtx.state === 'running'
+      && audioCtx.currentTime < pcm.nextTime;
+    var playing = pcmPlaying || (audioEl && !audioEl.paused && !audioEl.ended && audioEl.readyState >= 2
+      && analyser && audioCtx.state === 'running');
     if (playing) {
       analyser.getFloatTimeDomainData(waveform);
       analyser.getFloatFrequencyData(spectrumDb);
@@ -981,11 +1386,118 @@ if (document.readyState === 'complete') {
       driver.update(emptyWaveform, emptySpectrum, audioCtx ? audioCtx.sampleRate : 48000, dt);
     }
     applyWeights();
-    if (!audioEl && mouthNames.every(function(name) { return driver.weights[name] === 0; })) {
+    if (!audioEl && !pcm && mouthNames.every(function(name) { return driver.weights[name] === 0; })) {
       ownsMouth = false;
       setSpeaking(false);
     }
   };
+
+  function ensureAnalyser() {
+    if (analyser) return;
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 1024;
+    // Smoothing belongs to the driver; avoid a second, hidden layer of FFT lag.
+    analyser.smoothingTimeConstant = 0;
+    analyser.connect(audioCtx.destination);
+    waveform = new Float32Array(analyser.fftSize);
+    spectrumDb = new Float32Array(analyser.frequencyBinCount);
+  }
+
+  // Raw 16-bit little-endian mono PCM streamed over HTTP: every chunk is queued
+  // back to back on the audio clock as it arrives, so the first words play as
+  // soon as the first chunk lands (an <audio> element buffers MP3 first).
+  async function playPcm(url, id, replyId, rate) {
+    stopCurrentAudio();
+    requestId = id || null;
+    var ticket = session;
+    ownsMouth = true;
+    setSpeaking(true);
+    var state = { sources: [], nextTime: 0, started: false, done: false, reader: null };
+    pcm = state;
+    function finished() {
+      if (pcm !== state || ticket !== session) return;
+      notifyAudio('ended');
+      requestId = null;
+      pcm = null;
+      // Keep mouth ownership while it releases; updateLipSync hands it back.
+    }
+    function schedule(samples) {
+      var buffer = audioCtx.createBuffer(1, samples.length, rate);
+      buffer.copyToChannel(samples, 0);
+      var source = audioCtx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(analyser);
+      var now = audioCtx.currentTime;
+      // A small lead absorbs scheduling jitter; after a network gap restart just ahead of now.
+      if (state.nextTime < now + 0.02) state.nextTime = now + 0.05;
+      source.start(state.nextTime);
+      state.nextTime += buffer.duration;
+      state.sources.push(source);
+      source.onended = function() {
+        var index = state.sources.indexOf(source);
+        if (index >= 0) state.sources.splice(index, 1);
+        try { source.disconnect(); } catch (e) {}
+        if (state.done && state.sources.length === 0) finished();
+      };
+      if (!state.started) {
+        state.started = true;
+        if (window.startSpeechReaction) window.startSpeechReaction(replyId);
+        notifyAudio('started');
+      }
+    }
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      if (ticket !== session) return;
+      if (audioCtx.state !== 'running') throw new Error('Audio context is not running');
+      ensureAnalyser();
+      var response = await fetch(url, { cache: 'no-store' });
+      if (ticket !== session) return;
+      if (!response.ok || !response.body) throw new Error('HTTP ' + response.status);
+      var reader = response.body.getReader();
+      state.reader = reader;
+      var minSamples = Math.round(rate * 0.06);
+      var pending = [], pendingSamples = 0, carry = -1;
+      function flush() {
+        if (!pendingSamples) return;
+        var samples = new Float32Array(pendingSamples), offset = 0;
+        pending.forEach(function(part) { samples.set(part, offset); offset += part.length; });
+        pending = [];
+        pendingSamples = 0;
+        schedule(samples);
+      }
+      for (;;) {
+        var chunk = await reader.read();
+        if (ticket !== session) return;
+        if (chunk.done) break;
+        var bytes = chunk.value;
+        if (carry >= 0) {
+          var joined = new Uint8Array(bytes.length + 1);
+          joined[0] = carry;
+          joined.set(bytes, 1);
+          bytes = joined;
+          carry = -1;
+        }
+        var count = bytes.length >> 1;
+        if (bytes.length & 1) carry = bytes[bytes.length - 1];
+        if (!count) continue;
+        var view = new DataView(bytes.buffer, bytes.byteOffset, count * 2);
+        var part = new Float32Array(count);
+        for (var i = 0; i < count; i++) part[i] = view.getInt16(i * 2, true) / 32768;
+        pending.push(part);
+        pendingSamples += count;
+        if (pendingSamples >= minSamples) flush();
+      }
+      flush();
+      state.done = true;
+      if (state.sources.length === 0) finished();
+    } catch (error) {
+      if (ticket !== session || pcm !== state) return;
+      console.warn('[LipSync] PCM playback failed:', error);
+      notifyAudio('error', 'playback');
+      stopCurrentAudio();
+    }
+  }
 
   async function playAudio(url, id, replyId) {
     stopCurrentAudio();
@@ -1014,15 +1526,7 @@ if (document.readyState === 'complete') {
       if (audioCtx.state === 'suspended') await audioCtx.resume();
       if (ticket !== session) return;
       if (audioCtx.state !== 'running') throw new Error('Audio context is not running');
-      if (!analyser) {
-        analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 1024;
-        // Smoothing belongs to the driver; avoid a second, hidden layer of FFT lag.
-        analyser.smoothingTimeConstant = 0;
-        analyser.connect(audioCtx.destination);
-        waveform = new Float32Array(analyser.fftSize);
-        spectrumDb = new Float32Array(analyser.frequencyBinCount);
-      }
+      ensureAnalyser();
       mediaSrc = audioCtx.createMediaElementSource(element);
       mediaSrc.connect(analyser);
       await element.play();
@@ -1037,6 +1541,7 @@ if (document.readyState === 'complete') {
 
   // Direct request dispatch with correlated lifecycle events.
   window.playSpeech = function(url, id, replyId) { void playAudio(url, id, replyId); };
+  window.playSpeechPcm = function(url, id, replyId, rate) { void playPcm(url, id, replyId, rate || 24000); };
   window.stopAudioRequest = function(id) { if (id === requestId) stopCurrentAudio(); };
 
   // Compatibility for older callers; this timer never drives mouth animation.

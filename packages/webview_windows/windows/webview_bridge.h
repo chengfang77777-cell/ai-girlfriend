@@ -19,6 +19,10 @@ class WebviewBridge {
                 std::unique_ptr<Webview> webview);
   ~WebviewBridge();
 
+  // The engine is shutting down: do not touch its messenger or texture
+  // registrar when this bridge is destroyed.
+  void DetachFromEngine() { engine_detached_ = true; }
+
   TextureBridge* texture_bridge() const { return texture_bridge_.get(); }
 
   int64_t texture_id() const { return texture_id_; }
@@ -35,6 +39,7 @@ class WebviewBridge {
 
   flutter::TextureRegistrar* texture_registrar_;
   int64_t texture_id_;
+  bool engine_detached_ = false;
 
   void HandleMethodCall(
       const flutter::MethodCall<flutter::EncodableValue>& method_call,

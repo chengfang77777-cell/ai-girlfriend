@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme.dart';
 import '../../models/character.dart';
+import '../../models/character_names.dart';
 import '../../domain/character_provider.dart';
 import '../../domain/chat_provider.dart';
 import '../widgets/character_card.dart';
@@ -108,7 +109,8 @@ class CharacterListPage extends ConsumerWidget {
             .map((character) => SizedBox(
                   width: width,
                   child: CharacterCard(
-                    name: character.name,
+                    name: CharacterNames.nameOf(character),
+                    role: CharacterNames.roleOf(character),
                     age: character.age,
                     personalityTags: character.personalityTags
                         .map((tag) => PersonalityTag(label: tag))

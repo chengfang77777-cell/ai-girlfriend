@@ -11,6 +11,9 @@ class BackgroundConfig {
   final String? particleType; // 星星、花瓣、光晕等
   final Map<String, dynamic>? extra;
 
+  /// 画面偏暗（夜空、黄昏）：浮在上面的玻璃要更实一些，深色文字才看得清
+  final bool dark;
+
   const BackgroundConfig({
     required this.id,
     required this.name,
@@ -18,6 +21,7 @@ class BackgroundConfig {
     required this.gradientColors,
     this.particleType,
     this.extra,
+    this.dark = false,
   });
 }
 
@@ -29,17 +33,18 @@ class PresetBackgrounds {
   static const dreamyStarry = BackgroundConfig(
     id: 'dreamy_starry',
     name: '梦幻星空',
-    description: '静谧星河、轻柔微光与偶尔划过的流星',
-    gradientColors: [Color(0xFF101E2B), Color(0xFF2A3E4A), Color(0xFF536763)],
+    description: '靛蓝夜空、银河与一弯新月，偶尔有流星划过',
+    gradientColors: [Color(0xFF0B1030), Color(0xFF3B2F73), Color(0xFFD08AA2)],
     particleType: 'stars',
+    dark: true,
   );
 
   // 樱花飘落
   static const sakuraFalling = BackgroundConfig(
     id: 'sakura_falling',
     name: '樱花飘落',
-    description: '暖白春光，花瓣随风轻轻翻转',
-    gradientColors: [Color(0xFFFAF4F0), Color(0xFFEEDFDF), Color(0xFFD5CFC9)],
+    description: '春日晴空下的樱花枝与花树，花瓣随风飘落',
+    gradientColors: [Color(0xFFA9D3F5), Color(0xFFF9E2EC), Color(0xFFB9DFA6)],
     particleType: 'sakura',
   );
 
@@ -47,8 +52,8 @@ class PresetBackgrounds {
   static const cozyRoom = BackgroundConfig(
     id: 'cozy_room',
     name: '温馨房间',
-    description: '窗边的午后暖光，空气里漂浮着细小微尘',
-    gradientColors: [Color(0xFFF7F0E3), Color(0xFFEAD9BF), Color(0xFFC6BAA7)],
+    description: '傍晚的房间：窗外晚霞、落地灯和一串小灯',
+    gradientColors: [Color(0xFFF9E9D4), Color(0xFFF1D3B3), Color(0xFFC99A70)],
     particleType: 'warm_glow',
   );
 
@@ -56,8 +61,8 @@ class PresetBackgrounds {
   static const gradientGlow = BackgroundConfig(
     id: 'gradient_glow',
     name: '渐变光晕',
-    description: '鼠尾草绿与淡玫瑰色，像呼吸一样缓缓流动',
-    gradientColors: [Color(0xFFEDF1E8), Color(0xFFD1DDD4), Color(0xFFDBC9C9)],
+    description: '柔和的彩色光晕缓缓流动，最简洁的一张',
+    gradientColors: [Color(0xFFFFD9CF), Color(0xFFE6DCFF), Color(0xFFCDEBFA)],
     particleType: 'glow',
   );
 
@@ -65,8 +70,8 @@ class PresetBackgrounds {
   static const freshMeadow = BackgroundConfig(
     id: 'fresh_meadow',
     name: '清新草地',
-    description: '远处草坡、轻摆的草叶与点点萤光',
-    gradientColors: [Color(0xFFEFF3E8), Color(0xFFD8E4D5), Color(0xFF96AE97)],
+    description: '蓝天白云下的夏日山坡，草叶随风轻摆',
+    gradientColors: [Color(0xFF5FB0F0), Color(0xFFD3ECF8), Color(0xFF62BD5F)],
     particleType: 'fireflies',
   );
 
@@ -74,17 +79,18 @@ class PresetBackgrounds {
   static const sunsetDusk = BackgroundConfig(
     id: 'sunset_dusk',
     name: '夕阳黄昏',
-    description: '柔和落日、层叠远山与缓慢舒展的云层',
-    gradientColors: [Color(0xFFE3C9BC), Color(0xFFD6A190), Color(0xFF889798)],
+    description: '海上落日，天空从靛紫过渡到金色，水面波光闪动',
+    gradientColors: [Color(0xFF3A2F73), Color(0xFFF58B6C), Color(0xFF4A3A7E)],
     particleType: 'sunrays',
+    dark: true,
   );
 
   // 冰雪世界
   static const iceWorld = BackgroundConfig(
     id: 'ice_world',
     name: '冰雪世界',
-    description: '珍珠蓝的远山，细雪在不同深度轻轻飘落',
-    gradientColors: [Color(0xFFF2F6F4), Color(0xFFDBE9E9), Color(0xFFADBEC6)],
+    description: '晴朗的雪山与雪原，细雪在不同深度飘落',
+    gradientColors: [Color(0xFF8FB6E6), Color(0xFFE3EEFA), Color(0xFFFFFFFF)],
     particleType: 'snowflakes',
   );
 
@@ -92,9 +98,10 @@ class PresetBackgrounds {
   static const mysticNight = BackgroundConfig(
     id: 'mystic_night',
     name: '神秘夜空',
-    description: '深蓝夜色里，薄薄的极光与星尘缓缓流动',
-    gradientColors: [Color(0xFF0D222D), Color(0xFF163E43), Color(0xFF2E5154)],
+    description: '湖面上空的极光缓缓舞动，岸边有点点萤火',
+    gradientColors: [Color(0xFF040A1E), Color(0xFF1FA98A), Color(0xFF071C2B)],
     particleType: 'nebula',
+    dark: true,
   );
 
   /// 所有预设背景

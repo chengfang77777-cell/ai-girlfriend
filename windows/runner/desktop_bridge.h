@@ -1,0 +1,113 @@
+#ifndef RUNNER_DESKTOP_BRIDGE_H_
+#define RUNNER_DESKTOP_BRIDGE_H_
+
+#include <windows.h>
+
+#include <mmsystem.h>
+#include <shellapi.h>
+
+#include <flutter/binary_messenger.h>
+#include <flutter/encodable_value.h>
+#include <flutter/method_channel.h>
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+// Desktop companion bridge ("ai_girlfriend/desktop").
+//
+// Everything here uses plain Win32 APIs from the UI thread: no hooks and no
+// code injection, so it stays out of the way of games and anti-cheat software.
+//   * foreground window / idle time / full-screen detection
+//   * screen capture of one monitor, returned as JPEG
+//   * small always-on-top "pet" window mode, show / hide without activation
+//   * tray icon with a menu supplied by Dart
+//   * push-to-talk key polling (GetAsyncKeyState, not a keyboard hook)
+//   * microphone capture (waveIn, 16 kHz mono 16-bit PCM)
+class DesktopBridge {
+ public:
+  DesktopBridge(flutter::BinaryMessenger* messenger, HWND window);
+  ~DesktopBridge();
+
+  DesktopBridge(const DesktopBridge&) = delete;
+  DesktopBridge& operator=(const DesktopBridge&) = delete;
+
+  // Gives the bridge a chance to consume a top-level window message.
+  std::optional<LRESULT> HandleMessage(HWND hwnd,
+                                       UINT message,
+                                       WPARAM wparam,
+                                       LPARAM lparam);
+
+ private:
+  struct TrayItem {
+    std::string id;
+    std::wstring label;
+    bool checked = false;
+  };
+
+  void HandleMethodCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+  flutter::EncodableMap ForegroundInfo();
+  flutter::EncodableMap WindowRect();
+  bool CaptureScreen(int max_width,
+                     int max_pixels,
+                     int quality,
+                     std::vector<uint8_t>* jpeg,
+                     std::vector<uint8_t>* thumb,
+                     int* out_width,
+                     int* out_height);
+
+  void SetPetMode(bool enabled, int width, int height, int x, int y,
+                  bool has_position);
+  void SetWindowVisible(bool visible);
+
+  void SetTray(bool enabled, const std::wstring& tooltip);
+  void ShowTrayMenu();
+  // Balloon from the tray icon: used when the window is minimized or hidden,
+  // where an in-app message would never be seen.
+  void Notify(const std::wstring& title, const std::wstring& text);
+
+  void SetPushToTalkKey(int virtual_key);
+  void PollPushToTalkKey();
+
+  bool MicStart();
+  void MicStop();
+  void OnMicData(WAVEHDR* header);
+
+  void Invoke(const char* method, flutter::EncodableValue argument);
+
+  HWND window_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  ULONG_PTR gdiplus_token_ = 0;
+
+  // Pet mode.
+  bool pet_mode_ = false;
+  WINDOWPLACEMENT saved_placement_{};
+  LONG_PTR saved_style_ = 0;
+  LONG_PTR saved_ex_style_ = 0;
+
+  // Tray.
+  bool tray_added_ = false;
+  NOTIFYICONDATAW tray_data_{};
+  std::vector<TrayItem> tray_items_;
+  UINT taskbar_created_message_ = 0;
+
+  // Push-to-talk.
+  int ptt_key_ = 0;
+  bool ptt_down_ = false;
+
+  // Microphone.
+  static constexpr size_t kMicBufferCount = 4;
+  static constexpr size_t kMicBufferBytes = 3200;  // 100 ms at 16 kHz mono
+  HWAVEIN wave_in_ = nullptr;
+  bool mic_running_ = false;
+  std::array<WAVEHDR, kMicBufferCount> mic_headers_{};
+  std::array<std::vector<char>, kMicBufferCount> mic_buffers_;
+};
+
+#endif  // RUNNER_DESKTOP_BRIDGE_H_

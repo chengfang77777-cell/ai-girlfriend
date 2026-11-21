@@ -1,0 +1,304 @@
+import '../../data/storage_service.dart';
+
+/// 桌面陪伴的全部开关。存放在 Hive 的 settings box 里，键名统一以
+/// `companion_` 开头，不影响既有设置。
+class CompanionSettings {
+  const CompanionSettings({
+    this.screenSense = false,
+    this.proactive = true,
+    this.greetOnOpen = true,
+    this.dailyMoments = true,
+    this.thinkingSound = true,
+    this.touchReplies = true,
+    this.gameNeedsName = true,
+    this.moods = true,
+    this.dailyLife = true,
+    this.talkativeness = 1,
+    this.hideInFullscreen = true,
+    this.petMode = false,
+    this.pushToTalkKey = defaultPushToTalkKey,
+    this.openMic = false,
+    this.headphones = false,
+    this.memory = true,
+    this.paused = false,
+    this.blockedApps = defaultBlockedApps,
+    this.gameApps = const [],
+    this.quietApps = defaultQuietApps,
+    this.workShotSeconds = defaultWorkShotSeconds,
+    this.gameShotSeconds = defaultGameShotSeconds,
+  });
+
+  /// 看屏幕：定时把截图发给视觉模型。涉及上传画面，默认关闭，由用户手动打开。
+  final bool screenSense;
+
+  /// 主动搭话
+  final bool proactive;
+
+  /// 打开应用时她先打招呼
+  final bool greetOnOpen;
+
+  /// 早安、午饭、晚饭、晚安各说一句（一天一次）
+  final bool dailyMoments;
+
+  /// 她想得久的时候先“嗯……”一声
+  final bool thinkingSound;
+
+  /// 摸头、戳脸时她会回一句话
+  final bool touchReplies;
+
+  /// 游戏陪伴时开放麦听到的话要喊她名字（或者接着她刚说的话）才发给她：
+  /// 打游戏时你多半也在跟队友语音
+  final bool gameNeedsName;
+
+  /// 她有自己的心情和亲密度：被凶了会不高兴一阵、慢慢消气，聊得多了越来越亲近
+  final bool moods;
+
+  /// 她有自己的作息：几点在上课、上班、吃饭、睡觉，提到自己的生活时前后对得上
+  final bool dailyLife;
+
+  /// 话多程度：0 少、1 适中、2 多
+  final int talkativeness;
+
+  /// 全屏应用（游戏、全屏视频）在前台时隐藏窗口，只保留声音
+  final bool hideInFullscreen;
+
+  /// 桌宠小窗：无边框、置顶的小窗口
+  final bool petMode;
+
+  /// 按键说话的 Windows 虚拟键码，0 为关闭
+  final int pushToTalkKey;
+
+  /// 开放麦：不用按键，听到说话自动开始识别
+  final bool openMic;
+
+  /// 戴着耳机：她说话时也继续听，可以直接打断她
+  final bool headphones;
+
+  /// 长期记忆
+  final bool memory;
+
+  /// 暂停陪伴：不看屏幕、不主动开口（手动聊天不受影响）
+  final bool paused;
+
+  /// 不看的应用（进程名，小写）：既不截图也不记录窗口标题
+  final List<String> blockedApps;
+
+  /// 手动标记为游戏的进程：窗口化运行时也按游戏处理
+  final List<String> gameApps;
+
+  /// 在前台时保持安静的应用（会议、通话）
+  final List<String> quietApps;
+
+  /// 工作陪伴时，隔多少秒截一张图发给识图模型
+  final int workShotSeconds;
+
+  /// 游戏陪伴时，隔多少秒截一张图发给识图模型
+  final int gameShotSeconds;
+
+  static const int defaultWorkShotSeconds = 60;
+  static const int defaultGameShotSeconds = 20;
+
+  /// 截图间隔的可调范围（秒）。识图模型看一张图要 2~5 秒，再短没有意义。
+  static const int minShotSeconds = 3;
+  static const int maxShotSeconds = 300;
+
+  static int clampShotSeconds(int value) =>
+      value.clamp(minShotSeconds, maxShotSeconds);
+
+  /// 右 Ctrl
+  static const int defaultPushToTalkKey = 0xA3;
+
+  /// 可选的按键说话键
+  static const Map<int, String> pushToTalkKeys = {
+    0: '关闭',
+    0xA3: '右 Ctrl',
+    0xA5: '右 Alt',
+    0x77: 'F8',
+    0x78: 'F9',
+    0x79: 'F10',
+    0x05: '鼠标侧键 1',
+    0x06: '鼠标侧键 2',
+    0xC0: '` 键（Esc 下方）',
+  };
+
+  static const List<String> defaultBlockedApps = [
+    'wechat.exe',
+    'weixin.exe',
+    'qq.exe',
+    'tim.exe',
+    'telegram.exe',
+    'dingtalk.exe',
+    'feishu.exe',
+    'lark.exe',
+    'keepass.exe',
+    'keepassxc.exe',
+    '1password.exe',
+    'bitwarden.exe',
+    'alipay.exe',
+  ];
+
+  static const List<String> defaultQuietApps = [
+    'wemeetapp.exe',
+    'zoom.exe',
+    'ms-teams.exe',
+    'teams.exe',
+    'voovmeeting.exe',
+    'tencentmeeting.exe',
+  ];
+
+  /// 全屏时按“看视频”处理的应用：隐藏窗口，并且不主动开口打扰。
+  static const List<String> videoApps = [
+    'chrome.exe',
+    'msedge.exe',
+    'firefox.exe',
+    'brave.exe',
+    'opera.exe',
+    '360chrome.exe',
+    'qqbrowser.exe',
+    'vlc.exe',
+    'potplayer.exe',
+    'potplayermini64.exe',
+    'mpv.exe',
+    'mpc-hc64.exe',
+    'wmplayer.exe',
+    'qqlive.exe',
+    'iqiyi.exe',
+    'youkuclient.exe',
+    'bilibili.exe',
+    '哔哩哔哩.exe',
+    'powerpnt.exe',
+  ];
+
+  static const _prefix = 'companion_';
+
+  static List<String> _list(Object? value, List<String> fallback) =>
+      value is List ? value.whereType<String>().toList() : fallback;
+
+  factory CompanionSettings.load(StorageService storage) {
+    T read<T>(String key, T fallback) {
+      final value = storage.getSetting<dynamic>('$_prefix$key');
+      return value is T ? value : fallback;
+    }
+
+    return CompanionSettings(
+      screenSense: read('screen_sense', false),
+      proactive: read('proactive', true),
+      greetOnOpen: read('greet_on_open', true),
+      dailyMoments: read('daily_moments', true),
+      thinkingSound: read('thinking_sound', true),
+      touchReplies: read('touch_replies', true),
+      gameNeedsName: read('game_needs_name', true),
+      moods: read('moods', true),
+      dailyLife: read('daily_life', true),
+      talkativeness: read('talkativeness', 1).clamp(0, 2),
+      hideInFullscreen: read('hide_in_fullscreen', true),
+      petMode: read('pet_mode', false),
+      pushToTalkKey: read('ptt_key', defaultPushToTalkKey),
+      openMic: read('open_mic', false),
+      headphones: read('headphones', false),
+      memory: read('memory', true),
+      // 暂停只在本次运行内有效，重启后恢复陪伴
+      paused: false,
+      blockedApps: _list(
+          storage.getSetting<dynamic>('${_prefix}blocked_apps'),
+          defaultBlockedApps),
+      gameApps:
+          _list(storage.getSetting<dynamic>('${_prefix}game_apps'), const []),
+      quietApps: _list(
+          storage.getSetting<dynamic>('${_prefix}quiet_apps'),
+          defaultQuietApps),
+      workShotSeconds:
+          clampShotSeconds(read('work_shot_seconds', defaultWorkShotSeconds)),
+      gameShotSeconds:
+          clampShotSeconds(read('game_shot_seconds', defaultGameShotSeconds)),
+    );
+  }
+
+  Future<void> save(StorageService storage) async {
+    await storage.setSetting('${_prefix}screen_sense', screenSense);
+    await storage.setSetting('${_prefix}proactive', proactive);
+    await storage.setSetting('${_prefix}greet_on_open', greetOnOpen);
+    await storage.setSetting('${_prefix}daily_moments', dailyMoments);
+    await storage.setSetting('${_prefix}thinking_sound', thinkingSound);
+    await storage.setSetting('${_prefix}touch_replies', touchReplies);
+    await storage.setSetting('${_prefix}game_needs_name', gameNeedsName);
+    await storage.setSetting('${_prefix}moods', moods);
+    await storage.setSetting('${_prefix}daily_life', dailyLife);
+    await storage.setSetting('${_prefix}talkativeness', talkativeness);
+    await storage.setSetting('${_prefix}hide_in_fullscreen', hideInFullscreen);
+    await storage.setSetting('${_prefix}pet_mode', petMode);
+    await storage.setSetting('${_prefix}ptt_key', pushToTalkKey);
+    await storage.setSetting('${_prefix}open_mic', openMic);
+    await storage.setSetting('${_prefix}headphones', headphones);
+    await storage.setSetting('${_prefix}memory', memory);
+    await storage.setSetting('${_prefix}blocked_apps', blockedApps);
+    await storage.setSetting('${_prefix}game_apps', gameApps);
+    await storage.setSetting('${_prefix}quiet_apps', quietApps);
+    await storage.setSetting('${_prefix}work_shot_seconds', workShotSeconds);
+    await storage.setSetting('${_prefix}game_shot_seconds', gameShotSeconds);
+  }
+
+  CompanionSettings copyWith({
+    bool? screenSense,
+    bool? proactive,
+    bool? greetOnOpen,
+    bool? dailyMoments,
+    bool? thinkingSound,
+    bool? touchReplies,
+    bool? gameNeedsName,
+    bool? moods,
+    bool? dailyLife,
+    int? talkativeness,
+    bool? hideInFullscreen,
+    bool? petMode,
+    int? pushToTalkKey,
+    bool? openMic,
+    bool? headphones,
+    bool? memory,
+    bool? paused,
+    List<String>? blockedApps,
+    List<String>? gameApps,
+    List<String>? quietApps,
+    int? workShotSeconds,
+    int? gameShotSeconds,
+  }) {
+    return CompanionSettings(
+      screenSense: screenSense ?? this.screenSense,
+      proactive: proactive ?? this.proactive,
+      greetOnOpen: greetOnOpen ?? this.greetOnOpen,
+      dailyMoments: dailyMoments ?? this.dailyMoments,
+      thinkingSound: thinkingSound ?? this.thinkingSound,
+      touchReplies: touchReplies ?? this.touchReplies,
+      gameNeedsName: gameNeedsName ?? this.gameNeedsName,
+      moods: moods ?? this.moods,
+      dailyLife: dailyLife ?? this.dailyLife,
+      talkativeness: talkativeness ?? this.talkativeness,
+      hideInFullscreen: hideInFullscreen ?? this.hideInFullscreen,
+      petMode: petMode ?? this.petMode,
+      pushToTalkKey: pushToTalkKey ?? this.pushToTalkKey,
+      openMic: openMic ?? this.openMic,
+      headphones: headphones ?? this.headphones,
+      memory: memory ?? this.memory,
+      paused: paused ?? this.paused,
+      blockedApps: blockedApps ?? this.blockedApps,
+      gameApps: gameApps ?? this.gameApps,
+      quietApps: quietApps ?? this.quietApps,
+      workShotSeconds:
+          clampShotSeconds(workShotSeconds ?? this.workShotSeconds),
+      gameShotSeconds:
+          clampShotSeconds(gameShotSeconds ?? this.gameShotSeconds),
+    );
+  }
+
+  /// 把用户输入的“a.exe, b.exe”整理成小写进程名列表。
+  static List<String> parseApps(String text) {
+    final result = <String>[];
+    for (final part in text.split(RegExp(r'[,，;；\s]+'))) {
+      var name = part.trim().toLowerCase();
+      if (name.isEmpty) continue;
+      if (!name.endsWith('.exe')) name = '$name.exe';
+      if (!result.contains(name)) result.add(name);
+    }
+    return result;
+  }
+}

@@ -1,0 +1,882 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+
+import '../../data/storage_service.dart';
+import '../../models/message.dart';
+
+/// 她记得的关于你的一件事。
+class MemoryFact {
+  const MemoryFact({
+    required this.id,
+    required this.text,
+    this.category = MemoryCategories.other,
+    this.createdMs = 0,
+    this.pinned = false,
+  });
+
+  final String id;
+  final String text;
+
+  /// [MemoryCategories.all] 里的一个
+  final String category;
+
+  /// 记下这件事的时间（毫秒）；旧数据没有，是 0
+  final int createdMs;
+
+  /// 你亲口让她记的、或者你在设置里改过的：整理记忆时不会被删掉或改写
+  final bool pinned;
+
+  MemoryFact copyWith({String? text, String? category, bool? pinned}) =>
+      MemoryFact(
+        id: id,
+        text: text ?? this.text,
+        category: category ?? this.category,
+        createdMs: createdMs,
+        pinned: pinned ?? this.pinned,
+      );
+
+  /// 旧数据里事实只是一句话；新数据是带分类和时间的一条记录。
+  static MemoryFact? fromRaw(Object? raw, int index) {
+    if (raw is String) {
+      final text = raw.trim();
+      return text.isEmpty ? null : MemoryFact(id: 'old$index', text: text);
+    }
+    if (raw is! Map) return null;
+    final text = raw['text'];
+    if (text is! String || text.trim().isEmpty) return null;
+    final id = raw['id'];
+    final created = raw['created'];
+    return MemoryFact(
+      id: id is String && id.isNotEmpty ? id : 'f$index',
+      text: text.trim(),
+      category: MemoryCategories.normalize(raw['category']),
+      createdMs: created is int ? created : 0,
+      pinned: raw['pinned'] == true,
+    );
+  }
+
+  Map<String, Object> toMap() => {
+        'id': id,
+        'text': text,
+        'category': category,
+        'created': createdMs,
+        'pinned': pinned,
+      };
+}
+
+/// 事实的分类。存的是中文名本身：模型整理记忆时直接写这些词。
+class MemoryCategories {
+  MemoryCategories._();
+
+  static const basic = '基本情况';
+  static const preference = '喜好';
+  static const habit = '习惯';
+  static const people = '重要的人';
+  static const ongoing = '正在做的事';
+  static const other = '其他';
+
+  static const all = [basic, preference, habit, people, ongoing, other];
+
+  static String normalize(Object? value) =>
+      value is String && all.contains(value.trim()) ? value.trim() : other;
+}
+
+/// 你说过将来要发生的一件事（面试、考试、出差……）。
+class MemoryEvent {
+  const MemoryEvent({
+    required this.id,
+    required this.text,
+    required this.date,
+    this.part = '',
+    this.createdMs = 0,
+    this.cheeredMs = 0,
+    this.askedMs = 0,
+  });
+
+  final String id;
+
+  /// 是什么事，例如“面试”
+  final String text;
+
+  /// 哪一天，`yyyy-MM-dd`
+  final String date;
+
+  /// 一天里的什么时候：`morning` / `afternoon` / `evening`，不知道就是空串
+  final String part;
+  final int createdMs;
+
+  /// 事前关心过的时间（毫秒），没有是 0
+  final int cheeredMs;
+
+  /// 事后问过结果的时间（毫秒），没有是 0
+  final int askedMs;
+
+  static const parts = ['morning', 'afternoon', 'evening'];
+
+  DateTime? get day {
+    final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(date);
+    if (match == null) return null;
+    final year = int.parse(match.group(1)!);
+    final month = int.parse(match.group(2)!);
+    final dayOfMonth = int.parse(match.group(3)!);
+    final value = DateTime(year, month, dayOfMonth);
+    // 2 月 30 日这种会被进位成别的日子，算无效
+    return value.month == month && value.day == dayOfMonth ? value : null;
+  }
+
+  /// 这件事大概几点开始、几点算结束（不知道时段就按一整个白天算）。
+  ({DateTime start, DateTime end})? get window {
+    final base = day;
+    if (base == null) return null;
+    DateTime at(int hour, [int minute = 0]) =>
+        DateTime(base.year, base.month, base.day, hour, minute);
+    return switch (part) {
+      'morning' => (start: at(9), end: at(12, 30)),
+      'afternoon' => (start: at(14), end: at(18, 30)),
+      'evening' => (start: at(19), end: at(22)),
+      _ => (start: at(12), end: at(19)),
+    };
+  }
+
+  MemoryEvent copyWith({int? cheeredMs, int? askedMs}) => MemoryEvent(
+        id: id,
+        text: text,
+        date: date,
+        part: part,
+        createdMs: createdMs,
+        cheeredMs: cheeredMs ?? this.cheeredMs,
+        askedMs: askedMs ?? this.askedMs,
+      );
+
+  static MemoryEvent? fromRaw(Object? raw, int index) {
+    if (raw is! Map) return null;
+    final text = raw['text'];
+    final date = raw['date'];
+    if (text is! String || text.trim().isEmpty || date is! String) return null;
+    final id = raw['id'];
+    final part = raw['part'];
+    int number(String key) => raw[key] is int ? raw[key] as int : 0;
+    final event = MemoryEvent(
+      id: id is String && id.isNotEmpty ? id : 'e$index',
+      text: text.trim(),
+      date: date.trim(),
+      part: part is String && parts.contains(part) ? part : '',
+      createdMs: number('created'),
+      cheeredMs: number('cheered'),
+      askedMs: number('asked'),
+    );
+    return event.day == null ? null : event;
+  }
+
+  Map<String, Object> toMap() => {
+        'id': id,
+        'text': text,
+        'date': date,
+        'part': part,
+        'created': createdMs,
+        'cheered': cheeredMs,
+        'asked': askedMs,
+      };
+}
+
+/// 现在该对一件事做什么：事前关心一句，还是事后问问结果。
+enum EventPhase { cheer, ask }
+
+/// 她对某个角色下这段关系的长期记忆。
+class CompanionMemory {
+  const CompanionMemory({
+    this.summary = '',
+    this.facts = const [],
+    this.events = const [],
+    this.diary = const {},
+    this.cursorMs = 0,
+  });
+
+  /// 关系与近况的摘要
+  final String summary;
+
+  /// 关于用户的稳定事实
+  final List<MemoryFact> facts;
+
+  /// 你说过将来要发生的事
+  final List<MemoryEvent> events;
+
+  /// 每天一句的日记，键为 `yyyy-MM-dd`
+  final Map<String, String> diary;
+
+  /// 已经整理进记忆的最后一条消息的时间戳（毫秒）
+  final int cursorMs;
+
+  bool get isEmpty =>
+      summary.isEmpty && facts.isEmpty && events.isEmpty && diary.isEmpty;
+
+  /// 只要事实的文字（不带分类、时间）
+  List<String> get factTexts => [for (final fact in facts) fact.text];
+
+  CompanionMemory copyWith({
+    String? summary,
+    List<MemoryFact>? facts,
+    List<MemoryEvent>? events,
+    Map<String, String>? diary,
+    int? cursorMs,
+  }) =>
+      CompanionMemory(
+        summary: summary ?? this.summary,
+        facts: facts ?? this.facts,
+        events: events ?? this.events,
+        diary: diary ?? this.diary,
+        cursorMs: cursorMs ?? this.cursorMs,
+      );
+
+  factory CompanionMemory.fromMap(Object? raw) {
+    if (raw is! Map) return const CompanionMemory();
+    final diary = <String, String>{};
+    final rawDiary = raw['diary'];
+    if (rawDiary is Map) {
+      rawDiary.forEach((key, value) {
+        if (key is String && value is String) diary[key] = value;
+      });
+    }
+    final rawFacts = raw['facts'];
+    final rawEvents = raw['events'];
+    return CompanionMemory(
+      summary: raw['summary'] is String ? raw['summary'] as String : '',
+      facts: rawFacts is List
+          ? [
+              for (var i = 0; i < rawFacts.length; i++)
+                if (MemoryFact.fromRaw(rawFacts[i], i) case final fact?) fact,
+            ]
+          : const [],
+      events: rawEvents is List
+          ? [
+              for (var i = 0; i < rawEvents.length; i++)
+                if (MemoryEvent.fromRaw(rawEvents[i], i) case final event?)
+                  event,
+            ]
+          : const [],
+      diary: diary,
+      cursorMs: raw['cursor'] is int ? raw['cursor'] as int : 0,
+    );
+  }
+
+  Map<String, Object> toMap() => {
+        'summary': summary,
+        'facts': [for (final fact in facts) fact.toMap()],
+        'events': [for (final event in events) event.toMap()],
+        'diary': diary,
+        'cursor': cursorMs,
+      };
+}
+
+/// 把一段提示词交给模型、拿回 JSON 文本。由调用方接到当前的对话模型上。
+typedef JsonCompleter = Future<String> Function(String system, String user);
+
+/// 长期记忆：对话攒够一批后，在后台让模型把旧对话压成“摘要 + 事实 + 日记”，
+/// 之后每次聊天都把它放进提示词，她就能记得窗口之外的事。
+///
+/// 另外两条不用等攒够一批的路：你说“记住……”时当场记下；你提到将来要发生的事
+/// （“周五面试”）时当场记进日程，到时候她会关心、会问结果。
+class MemoryService {
+  MemoryService(this._storage, {DateTime Function()? clock})
+      : _clock = clock ?? DateTime.now;
+
+  final StorageService _storage;
+  final DateTime Function() _clock;
+  final Set<String> _running = {};
+  int _serial = 0;
+
+  /// 攒够多少条未整理的消息才整理一次
+  static const batchThreshold = 24;
+
+  /// 最近这么多条留在对话窗口里，不急着整理
+  static const keepRecent = 8;
+
+  /// 模型整理出来的事实最多留这么多条（你让她记的不占这个数）
+  static const maxAutoFacts = 40;
+
+  /// 你让她记的事最多留这么多条，再多就把最早的挤掉
+  static const maxPinnedFacts = 40;
+  static const _maxEvents = 20;
+  static const _maxDiaryDays = 14;
+
+  static String _key(String characterId) => 'companion_memory_v1:$characterId';
+
+  CompanionMemory load(String characterId) =>
+      CompanionMemory.fromMap(_storage.getSetting<dynamic>(_key(characterId)));
+
+  Future<void> _save(String characterId, CompanionMemory memory) =>
+      _storage.setSetting(_key(characterId), memory.toMap());
+
+  Future<void> clear(String characterId) =>
+      _storage.setSetting(_key(characterId), const <String, Object>{});
+
+  String _newId(String prefix) =>
+      '$prefix${_clock().millisecondsSinceEpoch}_${_serial++}';
+
+  static String dateKey(DateTime day) =>
+      '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
+
+  static String _monthDay(int ms) {
+    final time = DateTime.fromMillisecondsSinceEpoch(ms);
+    return '${time.month}月${time.day}日';
+  }
+
+  /// 比较两句话是不是同一件事时用：去掉标点和空白。
+  static String _plain(String text) =>
+      text.replaceAll(RegExp(r'[\s，。！？、,.!?~～…“”"：:；;]'), '');
+
+  // ---------------------------------------------------------------- 看和改
+
+  /// 记下一件事（你说“记住……”或在设置里手动加）。已经记过同一句就不重复记。
+  Future<MemoryFact?> remember(String characterId, String text,
+      {String category = MemoryCategories.other}) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return null;
+    final memory = load(characterId);
+    final plain = _plain(clean);
+    for (final fact in memory.facts) {
+      if (_plain(fact.text) == plain) {
+        if (!fact.pinned) {
+          await _save(
+              characterId,
+              memory.copyWith(facts: [
+                for (final other in memory.facts)
+                  identical(other, fact) ? fact.copyWith(pinned: true) : other,
+              ]));
+        }
+        return fact;
+      }
+    }
+    final fact = MemoryFact(
+      id: _newId('f'),
+      text: clean,
+      category: MemoryCategories.normalize(category),
+      createdMs: _clock().millisecondsSinceEpoch,
+      pinned: true,
+    );
+    final facts = [...memory.facts, fact];
+    // 你让她记的太多时，挤掉最早的那条
+    final pinned = facts.where((f) => f.pinned).toList();
+    if (pinned.length > maxPinnedFacts) facts.remove(pinned.first);
+    await _save(characterId, memory.copyWith(facts: facts));
+    return fact;
+  }
+
+  /// 改一条事实的文字或分类。改过的算你认可的，整理时不会再被改写。
+  Future<void> updateFact(String characterId, String id,
+      {String? text, String? category}) async {
+    final memory = load(characterId);
+    final clean = text?.trim();
+    if (clean != null && clean.isEmpty) return deleteFact(characterId, id);
+    await _save(
+        characterId,
+        memory.copyWith(facts: [
+          for (final fact in memory.facts)
+            fact.id == id
+                ? fact.copyWith(
+                    text: clean,
+                    category:
+                        category == null ? null : MemoryCategories.normalize(category),
+                    pinned: true)
+                : fact,
+        ]));
+  }
+
+  Future<void> deleteFact(String characterId, String id) async {
+    final memory = load(characterId);
+    await _save(characterId,
+        memory.copyWith(facts: [
+          for (final fact in memory.facts)
+            if (fact.id != id) fact,
+        ]));
+  }
+
+  Future<void> updateSummary(String characterId, String summary) async {
+    await _save(
+        characterId, load(characterId).copyWith(summary: summary.trim()));
+  }
+
+  Future<void> deleteEvent(String characterId, String id) async {
+    final memory = load(characterId);
+    await _save(characterId,
+        memory.copyWith(events: [
+          for (final event in memory.events)
+            if (event.id != id) event,
+        ]));
+  }
+
+  // ---------------------------------------------------------------- “记住……”
+
+  /// “记住 / 记一下 / 别忘了”后面跟着要记的内容。后面是“了、吗、啦”这些就不是在让她记
+  /// （“我记住了”“你记住了吗”）。
+  static final _rememberAsk = RegExp(
+      r'(?<![没不])(?:记住|记好|记着|记一下|记下来|记下|要记得|别忘了|不要忘了|别忘记|不要忘记)'
+      // “记好了，……”是在交代事情；“记住了吗”“我记住了”不是
+      r'(?:了(?=[，,：:\s]))?(?![了吗啦哦呀嘛过得的])[：:，,\s]*(.+)$');
+
+  /// 这句话是不是在让她记住什么；是的话返回要记的内容，否则返回 null。
+  static String? rememberRequest(String userText) {
+    final text = userText.trim();
+    if (text.length > 120) return null;
+    final match = _rememberAsk.firstMatch(text);
+    if (match == null) return null;
+    // “记住”前面这半句的主语是“我”、又没提到“你”：是你自己要记（“我会记住你的”），不是让她记
+    final clause =
+        text.substring(0, match.start).split(RegExp(r'[，,。！!？?\s]')).last;
+    if (clause.contains('我') &&
+        !RegExp(r'你|帮我|给我|替我').hasMatch(clause)) {
+      return null;
+    }
+    var content = match.group(1)!.trim();
+    content = content.replaceAll(RegExp(r'[。！!～~\s]+$'), '');
+    // “记住哦”“记住啊”这种后面没有内容
+    if (_plain(content).length < 2) return null;
+    // 在问她记不记得，不是让她记
+    if (RegExp(r'[吗么][？?]?$|没有[？?]?$').hasMatch(content)) return null;
+    return content;
+  }
+
+  /// 你让她记住一件事之后，补给她的说明（放进这一轮的提示词）。
+  static String rememberedNote(String content) => '=== 我让你记住一件事 ===\n'
+      '我刚才让你记住：「$content」。你已经记下了，以后都会记得。'
+      '自然地答应一声就好，不要把内容原样复述一遍。';
+
+  // ---------------------------------------------------------------- 要发生的事
+
+  /// 提到将来某个时间的说法。只用来判断“要不要让模型看一眼这句话里有没有日程”。
+  static final _futureWords = RegExp(
+      r'明天|明早|明晚|后天|大后天|今晚|今天下午|今天晚上'
+      r'|周[一二三四五六日天末]|星期[一二三四五六日天]|礼拜[一二三四五六日天]|下周|下星期|下礼拜|这周|本周'
+      r'|下个月|月底|月初|过几天|过两天|\d{1,2}\s*月\s*\d{1,2}|\d{1,2}\s*[号日]');
+
+  /// 这句话里有没有提到将来的时间。
+  static bool mentionsFuture(String text) => _futureWords.hasMatch(text);
+
+  static const _weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+
+  /// 让模型看看你这句话里有没有“将来要发生在你身上的事”，有就记进日程。
+  /// 只在这句话提到了将来的时间时才问模型。返回新记下的事。
+  Future<List<MemoryEvent>> noteEvents({
+    required String characterId,
+    required String userText,
+    String previousLine = '',
+    required JsonCompleter complete,
+  }) async {
+    final text = userText.trim();
+    if (text.isEmpty || text.length > 300 || !mentionsFuture(text)) {
+      return const [];
+    }
+    final now = _clock();
+    final prompt = StringBuffer()
+      ..writeln('今天是 ${dateKey(now)}，星期${_weekdays[now.weekday - 1]}，'
+          '现在 ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}。');
+    if (previousLine.trim().isNotEmpty) {
+      prompt.writeln('上一句对方说的是：${previousLine.trim()}');
+    }
+    prompt
+      ..writeln('我说：$text')
+      ..writeln()
+      ..writeln('从“我说”的这句话里找出将来要发生在我身上、到时候值得关心一句或问问结果的事'
+          '（面试、考试、出差、旅行、约会、看病、体检、比赛、演出、搬家、交付、答辩、见重要的人这类）。')
+      ..writeln('不算：已经发生过的事；每天都做的日常（吃饭、睡觉、上班、下班）；没说哪天的；只是随口的设想。')
+      ..writeln('只输出 JSON：{"events": [{"what": "不超过12个字，说清是什么事", '
+          '"date": "YYYY-MM-DD", "part": "morning / afternoon / evening，没说就留空"}]}')
+      ..writeln('没有就输出 {"events": []}。日期要换算成具体的年月日。');
+    try {
+      final raw = await complete(
+          '你在帮一个陪伴角色记下用户接下来的日程。只根据原话，不要编造。只输出 JSON。',
+          prompt.toString());
+      final parsed = _parseJson(raw);
+      final list = parsed?['events'];
+      if (list is! List) return const [];
+      final today = DateTime(now.year, now.month, now.day);
+      final memory = load(characterId);
+      final events = [...memory.events];
+      final added = <MemoryEvent>[];
+      for (final item in list) {
+        if (item is! Map) continue;
+        final what = item['what'];
+        final date = item['date'];
+        if (what is! String || date is! String) continue;
+        final part = item['part'];
+        final event = MemoryEvent(
+          id: _newId('e'),
+          text: what.trim(),
+          date: date.trim(),
+          part: part is String && MemoryEvent.parts.contains(part.trim())
+              ? part.trim()
+              : '',
+          createdMs: now.millisecondsSinceEpoch,
+        );
+        final day = event.day;
+        // 只记今天到一年之内的事
+        if (event.text.isEmpty ||
+            day == null ||
+            day.isBefore(today) ||
+            day.difference(today).inDays > 366) {
+          continue;
+        }
+        // 同一天的同一件事不重复记
+        final plain = _plain(event.text);
+        if (events.any((e) =>
+            e.date == event.date &&
+            (_plain(e.text).contains(plain) || plain.contains(_plain(e.text))))) {
+          continue;
+        }
+        events.add(event);
+        added.add(event);
+      }
+      if (added.isEmpty) return const [];
+      events.sort((a, b) => a.date.compareTo(b.date));
+      while (events.length > _maxEvents) {
+        events.removeAt(0);
+      }
+      await _save(characterId, memory.copyWith(events: events));
+      return added;
+    } catch (error) {
+      debugPrint('[Memory] note events failed: $error');
+      return const [];
+    }
+  }
+
+  /// 这件事现在该做什么：事前关心（前一晚到开始之前）、事后问结果（结束后三天内），
+  /// 都做过或者不在这两段时间里返回 null。
+  static EventPhase? phaseOf(MemoryEvent event, DateTime now) {
+    final window = event.window;
+    if (window == null) return null;
+    final dayBefore = window.start.subtract(const Duration(days: 1));
+    final cheerFrom =
+        DateTime(dayBefore.year, dayBefore.month, dayBefore.day, 20);
+    if (event.askedMs == 0 &&
+        !now.isBefore(window.end) &&
+        now.difference(window.end) <= const Duration(days: 3)) {
+      return EventPhase.ask;
+    }
+    if (event.cheeredMs == 0 &&
+        event.askedMs == 0 &&
+        !now.isBefore(cheerFrom) &&
+        now.isBefore(window.start)) {
+      return EventPhase.cheer;
+    }
+    return null;
+  }
+
+  /// 现在最该提的那件事：先问已经过去的，再关心快到的。没有返回 null。
+  ({MemoryEvent event, EventPhase phase})? dueEvent(String characterId,
+      [DateTime? at]) {
+    final now = at ?? _clock();
+    ({MemoryEvent event, EventPhase phase})? cheer;
+    for (final event in load(characterId).events) {
+      final phase = phaseOf(event, now);
+      if (phase == EventPhase.ask) {
+        return (event: event, phase: EventPhase.ask);
+      }
+      if (phase == EventPhase.cheer) {
+        cheer ??= (event: event, phase: EventPhase.cheer);
+      }
+    }
+    return cheer;
+  }
+
+  /// 记下“这件事已经关心过 / 问过了”。
+  Future<void> markEvent(String characterId, String id, EventPhase phase) async {
+    final memory = load(characterId);
+    final stamp = _clock().millisecondsSinceEpoch;
+    await _save(
+        characterId,
+        memory.copyWith(events: [
+          for (final event in memory.events)
+            event.id == id
+                ? (phase == EventPhase.ask
+                    ? event.copyWith(askedMs: stamp)
+                    : event.copyWith(cheeredMs: stamp))
+                : event,
+        ]));
+  }
+
+  /// 她刚说的这句话里提到了哪件该提的事，就记成已经提过，免得之后再主动问一遍。
+  Future<void> markMentioned(String characterId, String reply) async {
+    final now = _clock();
+    final plainReply = _plain(reply);
+    if (plainReply.isEmpty) return;
+    for (final event in load(characterId).events) {
+      final phase = phaseOf(event, now);
+      if (phase == null) continue;
+      final words = _plain(event.text);
+      var hit = words.length <= 2 && plainReply.contains(words);
+      for (var i = 0; !hit && i + 2 <= words.length; i++) {
+        hit = plainReply.contains(words.substring(i, i + 2));
+      }
+      if (hit) await markEvent(characterId, event.id, phase);
+    }
+  }
+
+  /// 清掉过期的事：问过结果的过一天就清，没问过的过四天也清。
+  Future<void> pruneEvents(String characterId) async {
+    final memory = load(characterId);
+    final now = _clock();
+    final kept = [
+      for (final event in memory.events)
+        if (event.window case final window?
+            when now.difference(window.end) <=
+                Duration(days: event.askedMs > 0 ? 1 : 4))
+          event,
+    ];
+    if (kept.length != memory.events.length) {
+      await _save(characterId, memory.copyWith(events: kept));
+    }
+  }
+
+  /// “今天下午”“后天（11月17日 周二）”这样的说法。
+  static String whenText(MemoryEvent event, DateTime now) {
+    final day = event.day;
+    if (day == null) return event.date;
+    final today = DateTime(now.year, now.month, now.day);
+    final diff = day.difference(today).inDays;
+    final part = switch (event.part) {
+      'morning' => '上午',
+      'afternoon' => '下午',
+      'evening' => '晚上',
+      _ => '',
+    };
+    final relative = switch (diff) {
+      0 => '今天',
+      1 => '明天',
+      2 => '后天',
+      -1 => '昨天',
+      -2 => '前天',
+      _ => diff < 0 ? '${-diff}天前' : '',
+    };
+    final exact = '${day.month}月${day.day}日 周${_weekdays[day.weekday - 1]}';
+    if (relative.isEmpty) return '$exact$part';
+    return diff.abs() <= 1 ? '$relative$part' : '$relative$part（$exact）';
+  }
+
+  /// “我说过要发生的事”这一段提示词；没有要提的事时返回空串。
+  String renderEvents(String characterId, [DateTime? at]) {
+    final now = at ?? _clock();
+    final today = DateTime(now.year, now.month, now.day);
+    final lines = <String>[];
+    for (final event in load(characterId).events) {
+      final window = event.window;
+      final day = event.day;
+      if (window == null || day == null) continue;
+      final ahead = day.difference(today).inDays;
+      if (ahead > 7) continue;
+      final over = !now.isBefore(window.end);
+      if (over && now.difference(window.end) > const Duration(days: 3)) continue;
+      final note = over
+          ? (event.askedMs > 0 ? '（已经过去了，你问过了）' : '（已经过去了，你还没问过我结果）')
+          : '';
+      lines.add('- ${whenText(event, now)}：${event.text}$note');
+    }
+    if (lines.isEmpty) return '';
+    return '=== 我说过要发生的事 ===\n${lines.join('\n')}\n'
+        '快到的事可以提前关心一句；已经过去、你还没问过的，找个合适的时机问问结果。'
+        '问过了、关心过了就别反复提。';
+  }
+
+  // ---------------------------------------------------------------- 提示词
+
+  /// 渲染成提示词片段；没有记忆时返回空串。
+  String render(String characterId) {
+    final memory = load(characterId);
+    if (memory.summary.isEmpty && memory.facts.isEmpty && memory.diary.isEmpty) {
+      return '';
+    }
+    final buffer = StringBuffer('=== 你记得的事（长期记忆）===\n');
+    if (memory.summary.isNotEmpty) buffer.writeln(memory.summary);
+    if (memory.facts.isNotEmpty) {
+      buffer.writeln('关于我：');
+      for (final category in MemoryCategories.all) {
+        final group =
+            memory.facts.where((fact) => fact.category == category).toList();
+        if (group.isEmpty) continue;
+        // 旧数据没有分类，全在“其他”里：这时不必写小标题
+        final onlyOther = category == MemoryCategories.other &&
+            group.length == memory.facts.length;
+        if (!onlyOther) buffer.writeln('【$category】');
+        for (final fact in group) {
+          final notes = [
+            if (fact.createdMs > 0) '${_monthDay(fact.createdMs)}记下',
+            if (fact.pinned) '我特意让你记的',
+          ];
+          buffer.writeln(
+              '- ${fact.text}${notes.isEmpty ? '' : '（${notes.join('，')}）'}');
+        }
+      }
+    }
+    if (memory.diary.isNotEmpty) {
+      final days = memory.diary.keys.toList()..sort();
+      final recent = days.length > 5 ? days.sublist(days.length - 5) : days;
+      buffer.writeln('最近几天你的日记：');
+      for (final day in recent) {
+        buffer.writeln('- ${day.substring(5)}：${memory.diary[day]}');
+      }
+    }
+    buffer.write('这些是你本来就记得的事，聊到相关话题时自然地用上，不要刻意背诵。');
+    return buffer.toString();
+  }
+
+  // ---------------------------------------------------------------- 整理
+
+  /// 未整理的消息里，这次应该整理的那一批；不够一批时返回空。
+  List<Message> pendingBatch(String characterId, List<Message> messages) {
+    final cursor = load(characterId).cursorMs;
+    final fresh = messages
+        .where((m) => m.timestamp.millisecondsSinceEpoch > cursor)
+        .toList();
+    if (fresh.length < batchThreshold) return const [];
+    final batch = fresh.sublist(0, fresh.length - keepRecent);
+    return batch.length > 80 ? batch.sublist(batch.length - 80) : batch;
+  }
+
+  /// 需要时整理一次记忆。返回 true 表示记忆有更新。
+  Future<bool> maybeConsolidate({
+    required String characterId,
+    required String characterName,
+    required List<Message> messages,
+    required JsonCompleter complete,
+    String screenDigest = '',
+  }) async {
+    if (_running.contains(characterId)) return false;
+    final batch = pendingBatch(characterId, messages);
+    if (batch.isEmpty) return false;
+    _running.add(characterId);
+    try {
+      final memory = load(characterId);
+      final pinned = memory.facts.where((fact) => fact.pinned).toList();
+      final auto = memory.facts.where((fact) => !fact.pinned).toList();
+      final transcript = batch.map((m) {
+        final text = m.content.length > 200
+            ? '${m.content.substring(0, 200)}…'
+            : m.content;
+        return '${m.isUser ? '我' : characterName}：$text';
+      }).join('\n');
+      final user = StringBuffer()
+        ..writeln('已有的长期记忆摘要：${memory.summary.isEmpty ? '（还没有）' : memory.summary}')
+        ..writeln('已知的关于我的事实：${auto.isEmpty ? '（还没有）' : auto.map((f) => '[${f.category}] ${f.text}').join('；')}');
+      if (pinned.isNotEmpty) {
+        user.writeln(
+            '我亲口让$characterName记住的（已经单独存好，不要写进 facts，也不要写和它们重复的）：'
+            '${pinned.map((f) => f.text).join('；')}');
+      }
+      user
+        ..writeln()
+        ..writeln('下面是我和$characterName之间新增的对话：')
+        ..writeln(transcript);
+      if (screenDigest.trim().isNotEmpty) {
+        user
+          ..writeln()
+          ..writeln('今天$characterName在屏幕上看到我做的事（只当背景，最多概括成“下午在打某个游戏”这种一句话）：')
+          ..writeln(screenDigest.trim());
+      }
+      user
+        ..writeln()
+        ..writeln('请更新记忆，只输出 JSON：')
+        ..writeln('{"summary": "不超过300字：两个人的关系进展、最近在聊的事、我最近的状态",')
+        ..writeln(' "facts": [{"text": "关于我的一条稳定事实，不超过30字", '
+            '"category": "${MemoryCategories.all.join(' / ')} 里选一个"}],')
+        ..writeln(' "diary": "用$characterName的口吻写一句今天的日记，不超过60字"}')
+        ..writeln('facts 最多$maxAutoFacts条：喜好、习惯、长期在做的事、重要的人、基本情况；'
+            '合并重复的，去掉过时的；没变的照原样保留。')
+        ..writeln('屏幕上一时看到的东西不算事实：游戏比分、余额、开着哪些窗口、画面卡顿、正在看的某个视频，'
+            '这些不要写进 facts，已有的这类也删掉；summary 里也只概括在做什么，不记这些细节。');
+
+      final raw = await complete(
+          '你在帮一个陪伴角色整理她的长期记忆。忠实于对话内容，不要编造没有出现过的事。只输出 JSON。',
+          user.toString());
+      final parsed = _parseJson(raw);
+      if (parsed == null) return false;
+
+      final summary = parsed['summary'];
+      final facts = parsed['facts'];
+      final diaryLine = parsed['diary'];
+      final diary = Map<String, String>.of(memory.diary);
+      if (diaryLine is String && diaryLine.trim().isNotEmpty) {
+        diary[dateKey(_clock())] = diaryLine.trim();
+        final days = diary.keys.toList()..sort();
+        for (final day in days.take(
+            days.length > _maxDiaryDays ? days.length - _maxDiaryDays : 0)) {
+          diary.remove(day);
+        }
+      }
+      // 整理期间你可能又让她记了新的事：以存盘的最新一份为准，只换掉模型整理的那部分
+      final latest = load(characterId);
+      await _save(
+          characterId,
+          latest.copyWith(
+            summary: summary is String && summary.trim().isNotEmpty
+                ? summary.trim()
+                : memory.summary,
+            facts: facts is List
+                ? [
+                    ..._mergeFacts(auto, facts,
+                        latest.facts.where((fact) => fact.pinned).toList()),
+                    ...latest.facts.where((fact) => fact.pinned),
+                  ]
+                : latest.facts,
+            diary: diary,
+            cursorMs: batch.last.timestamp.millisecondsSinceEpoch,
+          ));
+      return true;
+    } catch (error) {
+      debugPrint('[Memory] consolidate failed: $error');
+      return false;
+    } finally {
+      _running.remove(characterId);
+    }
+  }
+
+  /// 把模型整理出的事实和原来的对上：文字没变的保留原来的记下时间，新的记成现在。
+  List<MemoryFact> _mergeFacts(
+      List<MemoryFact> before, List<dynamic> raw, List<MemoryFact> pinned) {
+    final now = _clock().millisecondsSinceEpoch;
+    final old = {for (final fact in before) _plain(fact.text): fact};
+    final taken = {for (final fact in pinned) _plain(fact.text)};
+    final result = <MemoryFact>[];
+    for (final item in raw) {
+      String? text;
+      Object? category;
+      if (item is String) {
+        text = item;
+      } else if (item is Map) {
+        text = item['text'] is String ? item['text'] as String : null;
+        category = item['category'];
+      }
+      final clean = text?.trim() ?? '';
+      if (clean.isEmpty) continue;
+      final plain = _plain(clean);
+      if (!taken.add(plain)) continue;
+      final previous = old[plain];
+      result.add(MemoryFact(
+        id: previous?.id ?? _newId('f'),
+        text: clean,
+        category: category == null && previous != null
+            ? previous.category
+            : MemoryCategories.normalize(category),
+        createdMs: previous?.createdMs ?? now,
+      ));
+      if (result.length >= maxAutoFacts) break;
+    }
+    return result;
+  }
+
+  static Map<String, dynamic>? _parseJson(String raw) {
+    var text = raw
+        .replaceAll(RegExp(r'```json\s*'), '')
+        .replaceAll('```', '')
+        .trim();
+    final start = text.indexOf('{');
+    final end = text.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    text = text.substring(start, end + 1);
+    try {
+      final decoded = jsonDecode(text);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+}

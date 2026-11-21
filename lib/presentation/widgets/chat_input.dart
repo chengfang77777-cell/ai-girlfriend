@@ -98,16 +98,13 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.bgCardLight,
-        border: const Border(top: BorderSide(color: AppTheme.divider)),
-      ),
+    // 背景交给外层的玻璃面板，这里只排版
+    return Padding(
       padding: EdgeInsets.only(
-        left: 16,
-        right: 16,
-        top: 12,
-        bottom: MediaQuery.of(context).padding.bottom + 12,
+        left: 10,
+        right: 10,
+        top: 10,
+        bottom: MediaQuery.of(context).padding.bottom + 10,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -132,13 +129,13 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                 child: Container(
                   constraints: const BoxConstraints(maxHeight: 120),
                   decoration: BoxDecoration(
-                    color: AppTheme.bgLight,
-                    borderRadius: BorderRadius.circular(16),
+                    color: Colors.white.withOpacity(.62),
+                    borderRadius: BorderRadius.circular(23),
                     border: Border.all(
                       color: _focusNode.hasFocus
                           ? AppTheme.primaryColor
                           : Colors.transparent,
-                      width: 1.5,
+                      width: 1.2,
                     ),
                   ),
                   child: TextField(
@@ -155,8 +152,8 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                         fontSize: 15,
                       ),
                       contentPadding: EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 14,
+                        horizontal: 18,
+                        vertical: 13,
                       ),
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
@@ -181,18 +178,20 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
               const SizedBox(width: 8),
               // Send button
               Container(
-                width: 48,
-                height: 48,
+                width: 46,
+                height: 46,
                 decoration: BoxDecoration(
-                  color: _canSend ? AppTheme.primaryColor : AppTheme.border,
-                  borderRadius: BorderRadius.circular(16),
+                  color: _canSend
+                      ? AppTheme.primaryColor
+                      : const Color(0x29787880),
+                  shape: BoxShape.circle,
                 ),
                 child: Tooltip(
                   message: '发送消息',
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(16),
+                      customBorder: const CircleBorder(),
                       onTap: _canSend ? _sendMessage : null,
                       child: Center(
                         child: widget.isLoading
@@ -207,7 +206,7 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                                 ),
                               )
                             : const Icon(
-                                Icons.send,
+                                Icons.arrow_upward_rounded,
                                 color: Colors.white,
                                 size: 22,
                               ),

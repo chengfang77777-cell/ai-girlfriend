@@ -42,14 +42,18 @@ test('saved theme and explicit motion are applied before the first frame',()=>{
   assert.ok(engine.getState().time>0);
 });
 
-test('motion advances by elapsed seconds at both 30 and 60 Hz',()=>{
-  const slow=fixture().engine,fast=fixture().engine;
-  slow.frame(0);fast.frame(0);
+test('motion advances by elapsed seconds at 30, 60 and 240 Hz; painting is capped at 60 fps',()=>{
+  const slow=fixture().engine,fast=fixture().engine,gaming=fixture().engine;
+  slow.frame(0);fast.frame(0);gaming.frame(0);
   for(let i=1;i<=30;i++)slow.frame(i*1000/30);
   for(let i=1;i<=60;i++)fast.frame(i*1000/60);
+  for(let i=1;i<=240;i++)gaming.frame(i*1000/240);
   assert.ok(Math.abs(slow.getState().time-fast.getState().time)<.00001);
+  assert.ok(Math.abs(gaming.getState().time-fast.getState().time)<.00001);
   assert.ok(Math.abs(slow.getState().time-1)<.00001);
-  assert.ok(fast.getState().frames<=32,'background must not repaint at avatar frame rate');
+  assert.ok(fast.getState().frames>=58,'60 Hz displays get a paint every frame');
+  assert.ok(gaming.getState().frames>=58,'high-refresh displays must not look steppy');
+  assert.ok(gaming.getState().frames<=62,'background must not repaint at a high-refresh avatar frame rate');
 });
 
 test('theme transitions finish, can be interrupted, and no-op selections preserve particles',()=>{

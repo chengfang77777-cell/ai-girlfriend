@@ -103,7 +103,7 @@ void main() {
     await mount(tester, input: ChatInput(onSend: sent.add));
     await tester.enterText(getInput(), 'clicked send');
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.send), kind: PointerDeviceKind.mouse);
+    await tester.tap(find.byIcon(Icons.arrow_upward_rounded), kind: PointerDeviceKind.mouse);
     await tester.pump();
     expect(sent, ['clicked send']);
     expect(inputFocus(tester).hasFocus, isTrue);
@@ -217,7 +217,7 @@ void main() {
     controller.text = 'shared draft';
     await tester.pump();
     expect(find.text('shared draft'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.send));
+    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
     await tester.pump();
     expect(sent, ['shared draft']);
     expect(controller.text, isEmpty);

@@ -3,11 +3,27 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants.dart';
 import '../../core/theme.dart';
 import '../../core/backgrounds.dart';
+import '../../data/api_keys.dart';
+import '../../data/autostart.dart';
+import '../../data/deepseek_api.dart';
+import '../../data/doubao_tts.dart';
 import '../../data/llm_provider.dart';
+import '../../data/qwen_tts.dart' show QwenTts;
+import '../../data/speech_engine.dart';
+import '../../data/speech_recognizer.dart';
+import '../../data/usage_meter.dart';
+import '../../data/voice_profiles.dart';
 import '../../domain/chat_provider.dart';
 import '../../domain/character_provider.dart';
 import '../../domain/voice_provider.dart';
 import '../../domain/background_provider.dart';
+import '../../domain/companion/companion_controller.dart';
+import '../../domain/companion/companion_settings.dart';
+import '../../models/character.dart';
+import '../../models/character_names.dart';
+import '../widgets/model_key_card.dart';
+import '../widgets/user_profile_card.dart';
+import 'memory_page.dart';
 
 class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
@@ -17,10 +33,17 @@ class SettingsPage extends ConsumerStatefulWidget {
 }
 
 class _SettingsPageState extends ConsumerState<SettingsPage> {
-  late TextEditingController _apiKeyController;
-  late TextEditingController _mimoApiKeyController;
-  bool _showApiKey = false;
-  bool _showMimoApiKey = false;
+  /// 豆包语音的音色槽位 ID
+  late TextEditingController _doubaoSlotsController;
+
+  /// 正在生成音色
+  bool _voiceBusy = false;
+  int _previewIndex = 0;
+
+  // 桌面陪伴
+  late TextEditingController _blockedAppsController;
+  late TextEditingController _gameAppsController;
+  bool _autostart = false;
 
   static const Map<String, String> _ttsVoices = {
     '冰糖': '冰糖 (温柔沉稳)',
@@ -30,34 +53,286 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   @override
   void initState() {
     super.initState();
-    final storage = ref.read(storageServiceProvider);
-    _apiKeyController = TextEditingController(
-      text: storage.apiKey ?? '',
-    );
-    _mimoApiKeyController = TextEditingController(
-      text: storage.mimoApiKey ?? '',
-    );
+    _doubaoSlotsController = TextEditingController(
+        text: ref.read(doubaoTtsProvider).slots.join(', '));
+    final companion = ref.read(companionControllerProvider);
+    _blockedAppsController =
+        TextEditingController(text: companion.settings.blockedApps.join(', '));
+    _gameAppsController =
+        TextEditingController(text: companion.settings.gameApps.join(', '));
+    if (companion.started) {
+      Autostart.isEnabled().then((enabled) {
+        if (mounted) setState(() => _autostart = enabled);
+      });
+    }
   }
 
   @override
   void dispose() {
-    _apiKeyController.dispose();
-    _mimoApiKeyController.dispose();
+    _doubaoSlotsController.dispose();
+    _blockedAppsController.dispose();
+    _gameAppsController.dispose();
     super.dispose();
   }
 
-  Future<void> _saveApiKey({
-    required String storageKey,
-    required String value,
-    required String label,
-  }) async {
-    final storage = ref.read(storageServiceProvider);
-    await storage.setSetting(storageKey, value.trim());
+  /// 测试语言 / 识图模型的连接：发一句最短的话，报告用了多久。
+  Future<String> _testChatModel(LlmProvider provider, String key) async {
+    final api = DeepSeekApi(apiKey: key, provider: provider, maxRetries: 1);
+    final watch = Stopwatch()..start();
+    try {
+      final reply = await api.completeText(
+        messages: [
+          {'role': 'user', 'content': '只回答两个字：你好'},
+        ],
+        maxTokens: 20,
+      );
+      final seconds = (watch.elapsedMilliseconds / 1000).toStringAsFixed(1);
+      return reply.isEmpty
+          ? '连上了，但模型没有回话（用时 $seconds 秒）'
+          : '连接正常，用时 $seconds 秒';
+    } catch (error) {
+      final text = '$error';
+      if (text.contains('401') || text.contains('认证失败')) {
+        return '密钥不对：${provider.vendorName}拒绝了这把密钥';
+      }
+      return '连接失败：${text.length > 120 ? text.substring(0, 120) : text}';
+    } finally {
+      api.dispose();
+    }
+  }
+
+  Future<void> _saveDoubaoSlots() async {
+    final slots = DoubaoTts.parseSlots(_doubaoSlotsController.text);
+    await ref.read(doubaoTtsProvider).saveSlots(slots);
+    _doubaoSlotsController.text = slots.join(', ');
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('$label 已保存'),
-        behavior: SnackBarBehavior.floating,
+    setState(() {});
+    _notice(slots.isEmpty ? '没有填音色槽位：会用豆包现成的音色' : '已保存 ${slots.length} 个音色槽位');
+  }
+
+  /// 语言模型、识图模型、语音模型、语音输入四张卡片。
+  List<Widget> _buildModelCards() {
+    final storage = ref.read(storageServiceProvider);
+    final chat = ref.watch(llmProviderProvider);
+    final vision = ref.watch(visionProviderProvider);
+    final ttsEngine = ref.watch(ttsEngineIdProvider);
+    final noteStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
+        color: Theme.of(context).colorScheme.onSurfaceVariant, height: 1.5);
+
+    return [
+      ModelKeyCard(
+        icon: Icons.smart_toy_outlined,
+        title: '语言模型',
+        subtitle: '负责和你聊天。角色的性格与互动方式不随模型改变。',
+        role: ModelRole.chat,
+        options: LlmProvider.chatModels.map(ModelOption.of).toList(),
+        selectedId: chat.id,
+        onSelected: (id) async {
+          final next = LlmProvider.fromId(id);
+          await storage.setSetting(AppConstants.llmProviderKey, next.id);
+          // 同步更新 Riverpod 状态，避免 Provider 缓存导致切换无效
+          ref.read(llmProviderProvider.notifier).state = next;
+        },
+        onTest: (option, key) =>
+            _testChatModel(LlmProvider.fromId(option.id), key),
+      ),
+      const SizedBox(height: 8),
+      ModelKeyCard(
+        icon: Icons.visibility_outlined,
+        title: '识图模型',
+        subtitle: '只在「工作陪伴」「游戏陪伴」时用：截图发给它，由它写成文字记录给语言模型看。'
+            '和语言模型选同一个时，聊天时她会直接看截图。',
+        role: ModelRole.vision,
+        options: LlmProvider.visionModels.map(ModelOption.of).toList(),
+        selectedId: vision.id,
+        onSelected: (id) async {
+          final next = LlmProvider.visionFromId(id);
+          if (next == null) return;
+          await storage.setSetting(AppConstants.visionModelKey, next.id);
+          ref.read(visionProviderProvider.notifier).state = next;
+        },
+        onTest: (option, key) =>
+            _testChatModel(LlmProvider.visionFromId(option.id)!, key),
+      ),
+      const SizedBox(height: 8),
+      ModelKeyCard(
+        icon: Icons.graphic_eq_rounded,
+        title: '语音模型',
+        subtitle: '负责把她的话念出来。换模型后，下面「声音」里可以试听。',
+        role: ModelRole.tts,
+        options: [
+          for (final id in TtsEngines.all)
+            ModelOption(
+              id: id,
+              name: TtsEngines.names[id]!,
+              description: TtsEngines.descriptions[id]!,
+              vendor: TtsEngines.vendors[id]!,
+            ),
+        ],
+        selectedId: ttsEngine,
+        onSelected: (id) async {
+          await storage.setSetting(AppConstants.ttsEngineKey, id);
+          ref.read(ttsEngineIdProvider.notifier).state = id;
+        },
+        onKeySaved: () {
+          if (mounted) setState(() {});
+        },
+        child: ttsEngine != TtsEngines.doubao
+            ? null
+            : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                TextField(
+                  controller: _doubaoSlotsController,
+                  decoration: InputDecoration(
+                    labelText: '音色槽位 ID（S_ 开头，多个用逗号隔开）',
+                    hintText: 'S_xxxxxxx, S_yyyyyyy',
+                    suffixIcon: IconButton(
+                        icon: const Icon(Icons.save),
+                        tooltip: '保存槽位',
+                        onPressed: _saveDoubaoSlots),
+                  ),
+                  onSubmitted: (_) => _saveDoubaoSlots(),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                    '「音色设计」要占用豆包语音控制台「音色库 - 我的音色」里的槽位，每个角色占一个。'
+                    '填了槽位，她第一次说话时会按人设设计专属音色；没填或不够用时，用豆包现成的音色。'
+                    '密钥要用豆包语音控制台「API 管理」里的，火山方舟的密钥在这里不能用。',
+                    style: noteStyle),
+              ]),
+      ),
+      const SizedBox(height: 8),
+      ModelKeyCard(
+        icon: Icons.keyboard_voice_outlined,
+        title: '语音输入',
+        subtitle: '按键说话、开放麦时，把你说的话转成文字。',
+        role: ModelRole.asr,
+        options: [
+          for (final id in AsrEngines.all)
+            ModelOption(
+              id: id,
+              name: AsrEngines.names[id]!,
+              description: AsrEngines.descriptions[id]!,
+              vendor: AsrEngines.vendors[id]!,
+            ),
+        ],
+        selectedId: storage.getSetting<String>(AppConstants.asrEngineKey) ??
+            (ApiKeys(storage).has(AsrEngines.vendors[AsrEngines.doubao]!)
+                ? AsrEngines.doubao
+                : AsrEngines.mimo),
+        // 下一句话就按新的选择识别，不用重启
+        onSelected: (id) async {
+          await storage.setSetting(AppConstants.asrEngineKey, id);
+          if (mounted) setState(() {});
+        },
+        onKeySaved: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    ];
+  }
+
+  void _notice(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 用当前角色的声音念一句她会说的话（每点一次换一句）。
+  Future<void> _previewVoice(Character character) async {
+    final notifier = ref.read(voiceNotifierProvider.notifier);
+    if (!notifier.streamingAvailable) {
+      _notice('播放器还没准备好：回到主页等她出现后再来试听');
+      return;
+    }
+    final lines = VoiceProfiles.forCharacter(character).lines;
+    final line = lines[_previewIndex++ % lines.length];
+    await notifier.speak(line, character: character);
+    // 第一次试听可能刚生成了音色，刷新一下卡片上的说明
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _regenerateVoice(Character character) async {
+    setState(() => _voiceBusy = true);
+    try {
+      final engine = ref.read(speechEngineProvider);
+      if (engine == null) return;
+      await engine.regenerateVoice(character);
+      if (!mounted) return;
+      _notice('新音色好了，听听看');
+      _previewIndex = 0;
+      await _previewVoice(character);
+    } on SpeechException catch (error) {
+      _notice(error.message);
+    } catch (_) {
+      _notice('音色生成失败，请重试');
+    } finally {
+      if (mounted) setState(() => _voiceBusy = false);
+    }
+  }
+
+  /// 当前角色的专属音色（千问语音、豆包语音）。用 MiMo 语音时不显示。
+  Widget _buildVoiceCard() {
+    final character = ref.watch(currentCharacterProvider);
+    final engine = ref.watch(speechEngineProvider);
+    ref.watch(apiKeysVersionProvider);
+    if (engine == null) return const SizedBox.shrink();
+    final hasKey = engine.available;
+    // 豆包没有空槽位时 cachedVoice 是现成音色，不算“已经生成了专属音色”
+    final ready = character != null &&
+        (engine is DoubaoTts
+            ? engine.designedVoice(character) != null
+            : engine.cachedVoice(character) != null);
+    final noSlots = engine is DoubaoTts && engine.slots.isEmpty;
+    final note = !hasKey
+        ? '在上面的「语音模型」里填好密钥后，每个角色会按人设生成专属音色。没填时暂时用 MiMo 语音。'
+        : character == null
+            ? '先在主页选一个角色。'
+            : noSlots
+                ? '还没有填音色槽位，现在用的是豆包现成的音色。在上面填好槽位后，会按人设为她设计专属音色。'
+                : engine is QwenTts && engine.isRefining(character)
+                    ? '已经先用上第一次生成的音色，后台正在按同一段描述再生成两次（多生成两次效果更好），好了会自动换上。'
+                    : ready
+                        ? '已经按人设为她生成了专属音色。同一段描述每次生成的声音都不太一样，不满意可以重新生成，多试几次。'
+                        : '第一次让她说话时会按人设自动生成专属音色，也可以现在就生成。';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.record_voice_over_outlined),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text(
+                    character == null ? '她的声音' : '${CharacterNames.nameOf(character)}的声音',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w600, fontSize: 15))),
+            if (_voiceBusy)
+              const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2)),
+          ]),
+          const SizedBox(height: 8),
+          Text(note,
+              style: const TextStyle(
+                  color: AppTheme.textSecondary, fontSize: 13, height: 1.6)),
+          if (hasKey && character != null) ...[
+            const SizedBox(height: 14),
+            Wrap(spacing: 12, runSpacing: 8, children: [
+              FilledButton.tonalIcon(
+                  onPressed:
+                      _voiceBusy ? null : () => _previewVoice(character),
+                  icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                  label: const Text('试听一句')),
+              if (!noSlots)
+                OutlinedButton.icon(
+                  onPressed:
+                      _voiceBusy ? null : () => _regenerateVoice(character),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: Text(ready ? '重新生成音色' : '生成音色')),
+            ]),
+          ],
+        ]),
       ),
     );
   }
@@ -89,106 +364,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   const Text('调整对话、声音和空间，保留你喜欢的相处方式。',
                       style: TextStyle(color: AppTheme.textSecondary)),
                   const SizedBox(height: 28),
-                  _sectionHeading('对话与连接', '管理模型和服务密钥'),
-                  // 对话模型供应商选择
-                  Card(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(24, 24, 24, 8),
-                          child: Row(
-                            children: [
-                              Icon(Icons.smart_toy),
-                              SizedBox(width: 8),
-                              Text(
-                                '对话模型',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 15,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: Text(
-                            '选择用于日常聊天的模型，角色的性格与互动方式保持一致',
-                            style:
-                                Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
-                                    ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        ...LlmProvider.all.map(
-                          (provider) => RadioListTile<String>(
-                            title: Text(provider.name),
-                            subtitle: Text(provider.description),
-                            value: provider.id,
-                            groupValue: currentProvider.id,
-                            onChanged: (value) async {
-                              if (value == null) return;
-                              final next = LlmProvider.fromId(value);
-                              await storage.setSetting(
-                                  AppConstants.llmProviderKey, next.id);
-                              // 同步更新 Riverpod 状态，避免 Provider 缓存导致切换无效
-                              ref.read(llmProviderProvider.notifier).state =
-                                  next;
-                            },
-                            activeColor: colorScheme.primary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                  _sectionHeading('关于你', '告诉她你是谁，她才叫得出你的名字、记得你的日子'),
+                  const UserProfileCard(),
                   const SizedBox(height: 16),
 
-                  // DeepSeek API Key Section
-                  _buildApiKeyCard(
-                    title: 'DeepSeek API Key',
-                    icon: Icons.key,
-                    controller: _apiKeyController,
-                    obscure: !_showApiKey,
-                    hint: '输入你的 DeepSeek API Key',
-                    note: '用于 AI 对话，密钥仅存储在本地',
-                    onToggleVisibility: () {
-                      setState(() {
-                        _showApiKey = !_showApiKey;
-                      });
-                    },
-                    onSave: () {
-                      _saveApiKey(
-                        storageKey: AppConstants.apiKeyKey,
-                        value: _apiKeyController.text,
-                        label: 'DeepSeek API Key',
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 16),
-
-                  // MiMo TTS API Key Section
-                  _buildApiKeyCard(
-                    title: 'MiMo TTS API Key',
-                    icon: Icons.record_voice_over,
-                    controller: _mimoApiKeyController,
-                    obscure: !_showMimoApiKey,
-                    hint: '输入你的 MiMo TTS API Key',
-                    note: '用于语音合成与 MiMo 对话模型，留空则回退到内置 Key',
-                    onToggleVisibility: () {
-                      setState(() {
-                        _showMimoApiKey = !_showMimoApiKey;
-                      });
-                    },
-                    onSave: () {
-                      _saveApiKey(
-                        storageKey: AppConstants.mimoApiKeyKey,
-                        value: _mimoApiKeyController.text,
-                        label: 'MiMo TTS API Key',
-                      );
-                    },
-                  ),
+                  _sectionHeading('模型与密钥',
+                      '语言、识图、语音各选各的模型、各填各的密钥，可以随意搭配；换模型时会带出之前填过的密钥'),
+                  ..._buildModelCards(),
                   const SizedBox(height: 16),
 
                   _sectionHeading('声音', '选择她的声音与朗读方式'),
@@ -206,9 +388,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  _buildVoiceCard(),
+                  const SizedBox(height: 8),
 
-                  // TTS Voice selection
-                  Card(
+                  // TTS Voice selection（只有 MiMo 语音用得上）
+                  if (ref.watch(ttsEngineIdProvider) == TtsEngines.mimo)
+                    Card(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -258,6 +443,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
                   ),
                   const SizedBox(height: 16),
+
+                  if (ref.watch(companionControllerProvider).started) ...[
+                    _sectionHeading('桌面陪伴', '让她看得到屏幕、听得到你，并在合适的时候先开口'),
+                    ..._buildCompanionCards(),
+                    const SizedBox(height: 16),
+                  ],
 
                   _sectionHeading('陪伴空间', '选择与你此刻心情相配的背景'),
                   _buildBackgroundCard(),
@@ -325,6 +516,379 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 ],
               ))),
     );
+  }
+
+  /// 桌面陪伴的全部开关（仅 Windows 桌面版显示）。
+  List<Widget> _buildCompanionCards() {
+    final companion = ref.watch(companionControllerProvider);
+    final settings = companion.settings;
+    final provider = ref.watch(llmProviderProvider);
+    final vision = ref.watch(visionProviderProvider);
+    final visionReady = ref.watch(visionApiProvider) != null;
+    final storage = ref.read(storageServiceProvider);
+    final usage = UsageMeter(storage).today();
+    final colorScheme = Theme.of(context).colorScheme;
+    final noteStyle = Theme.of(context)
+        .textTheme
+        .bodySmall
+        ?.copyWith(color: colorScheme.onSurfaceVariant);
+    void update(CompanionSettings next) => companion.updateSettings(next);
+    final seen = companion.journal.render(DateTime.now(), max: 5);
+
+    return [
+      Card(
+        child: Column(children: [
+          ListTile(
+            leading: const Icon(Icons.visibility_outlined),
+            title: const Text('看屏幕'),
+            subtitle: Text('只有在主页点了「工作陪伴」或「游戏陪伴」之后，才会把缩小后的截图发给识图模型'
+                '（现在是 ${vision.name}）；普通聊天不看屏幕，退出陪伴就停止。截图只用于当次请求，本机不保存。'
+                '${visionReady ? '' : '\n识图模型还没有填密钥：要用这两种陪伴，请先在上面的「识图模型」里填好。'}'),
+            trailing: Text(
+                companion.watchingScreen
+                    ? '${companion.mode.label}中'
+                    : '未开启',
+                style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: companion.watchingScreen
+                        ? AppTheme.accentRose
+                        : AppTheme.textSecondary)),
+          ),
+          _shotIntervalTile(
+            icon: Icons.work_outline_rounded,
+            label: '工作陪伴',
+            seconds: settings.workShotSeconds,
+            vision: vision,
+            onChanged: (value) =>
+                update(settings.copyWith(workShotSeconds: value)),
+          ),
+          _shotIntervalTile(
+            icon: Icons.sports_esports_outlined,
+            label: '游戏陪伴',
+            seconds: settings.gameShotSeconds,
+            vision: vision,
+            onChanged: (value) =>
+                update(settings.copyWith(gameShotSeconds: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.chat_bubble_outline_rounded),
+            title: const Text('主动搭话'),
+            subtitle: const Text('你不说话时她会挑时机先开口；开会、全屏看视频、陪学专注时不打扰'),
+            value: settings.proactive,
+            onChanged: (value) => update(settings.copyWith(proactive: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.waving_hand_outlined),
+            title: const Text('打开应用时她先打招呼'),
+            subtitle: const Text('按隔了多久、现在几点、上次聊到哪说一句；刚关掉又打开时不重复打招呼'),
+            value: settings.proactive && settings.greetOnOpen,
+            onChanged: settings.proactive
+                ? (value) => update(settings.copyWith(greetOnOpen: value))
+                : null,
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.wb_twilight_rounded),
+            title: const Text('早安、饭点、晚安'),
+            subtitle: const Text('早上、午饭、晚饭、睡前各说一句，一天一次'),
+            value: settings.proactive && settings.dailyMoments,
+            onChanged: settings.proactive
+                ? (value) => update(settings.copyWith(dailyMoments: value))
+                : null,
+          ),
+          ListTile(
+            leading: const Icon(Icons.speed_rounded),
+            title: const Text('话多程度'),
+            subtitle: const Text('被你晾着不理时，她会自己把间隔拉长'),
+            trailing: SegmentedButton<int>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: 0, label: Text('少')),
+                ButtonSegment(value: 1, label: Text('适中')),
+                ButtonSegment(value: 2, label: Text('多')),
+              ],
+              selected: {settings.talkativeness},
+              onSelectionChanged: settings.proactive
+                  ? (value) =>
+                      update(settings.copyWith(talkativeness: value.first))
+                  : null,
+            ),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.sports_esports_outlined),
+            title: const Text('打游戏或全屏时藏起来'),
+            subtitle: const Text(
+                '全屏应用在前台、或开着游戏陪伴时，她不出现在屏幕上，只保留声音；关掉后她一直留在屏幕上'),
+            value: settings.hideInFullscreen,
+            onChanged: (value) =>
+                update(settings.copyWith(hideInFullscreen: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.picture_in_picture_alt_outlined),
+            title: const Text('桌宠小窗'),
+            subtitle: const Text('缩成右下角一个置顶的小窗口，可以拖动；托盘图标也能切换'),
+            value: settings.petMode,
+            onChanged: (value) => update(settings.copyWith(petMode: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.auto_stories_outlined),
+            title: const Text('长期记忆'),
+            subtitle: const Text('聊得多了以后，她会把旧对话整理成摘要记住，只存在本机'),
+            value: settings.memory,
+            onChanged: (value) => update(settings.copyWith(memory: value)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.menu_book_outlined),
+            title: const Text('她记得的事'),
+            subtitle: const Text('看看她记住了什么：可以改、可以删，也可以手动加一条；你说过要发生的事也在这里'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const MemoryPage())),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.more_horiz_rounded),
+            title: const Text('想得久时先应一声'),
+            subtitle: const Text('回复来得慢时她先“嗯……”一声再接着说（要开着自动朗读、用千问或豆包语音）'),
+            value: settings.thinkingSound,
+            onChanged: (value) =>
+                update(settings.copyWith(thinkingSound: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.touch_app_outlined),
+            title: const Text('摸头、戳脸时她会回话'),
+            subtitle: const Text('点一下她的头顶或脸：她先有表情和小动作，再按自己的性格回一句（会记进聊天记录）；关掉后只有表情和动作'),
+            value: settings.touchReplies,
+            onChanged: (value) =>
+                update(settings.copyWith(touchReplies: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.record_voice_over_outlined),
+            title: const Text('游戏陪伴时喊她名字才回'),
+            subtitle: const Text('打游戏时你多半也在跟队友说话：开放麦听到的话要喊了她的名字、或者正接着她刚说的话才发给她；按键说话不受影响'),
+            value: settings.gameNeedsName,
+            onChanged: (value) =>
+                update(settings.copyWith(gameNeedsName: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.favorite_border_rounded),
+            title: const Text('她有自己的心情'),
+            subtitle: const Text('被你凶了会不高兴一阵、慢慢消气，开心时也会挂在脸上；聊得越多越亲近'),
+            value: settings.moods,
+            onChanged: (value) => update(settings.copyWith(moods: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.schedule_rounded),
+            title: const Text('她有自己的作息'),
+            subtitle: const Text('几点在上课、上班、吃饭、睡觉都有一张表，她说起自己在做什么时和时间对得上'),
+            value: settings.dailyLife,
+            onChanged: (value) => update(settings.copyWith(dailyLife: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.pause_circle_outline_rounded),
+            title: const Text('暂停陪伴'),
+            subtitle: const Text('暂时不看屏幕、不主动说话；你找她聊天不受影响，重启后自动恢复'),
+            value: settings.paused,
+            onChanged: (value) => update(settings.copyWith(paused: value)),
+          ),
+        ]),
+      ),
+      const SizedBox(height: 8),
+      Card(
+        child: Column(children: [
+          ListTile(
+            leading: const Icon(Icons.keyboard_voice_outlined),
+            title: const Text('按键说话'),
+            subtitle: const Text('按住说话、松开发送，在游戏里也能用；语音识别走小米 MiMo'),
+            trailing: DropdownButton<int>(
+              value: CompanionSettings.pushToTalkKeys
+                      .containsKey(settings.pushToTalkKey)
+                  ? settings.pushToTalkKey
+                  : 0,
+              items: [
+                for (final entry in CompanionSettings.pushToTalkKeys.entries)
+                  DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+              ],
+              onChanged: (value) {
+                if (value != null) {
+                  update(settings.copyWith(pushToTalkKey: value));
+                }
+              },
+            ),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.hearing_outlined),
+            title: const Text('开放麦'),
+            subtitle: const Text('不用按键，听到你说话就自动识别；周围吵或者外放游戏声时建议关掉'),
+            value: settings.openMic,
+            onChanged: (value) => update(settings.copyWith(openMic: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.headphones_outlined),
+            title: const Text('我戴着耳机'),
+            subtitle: const Text(
+                '打开后她说话时也继续听：你连续说满两秒才会打断她，随口应一声不会；外放时请关闭，否则她会听见自己'),
+            value: settings.headphones,
+            onChanged: (value) => update(settings.copyWith(headphones: value)),
+          ),
+        ]),
+      ),
+      const SizedBox(height: 8),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('应用名单',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+            const SizedBox(height: 4),
+            Text('填进程名，用逗号隔开，例如 wechat.exe。可以在任务管理器的“详细信息”里看到进程名。',
+                style: noteStyle),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _blockedAppsController,
+              decoration: const InputDecoration(
+                  labelText: '不看的应用',
+                  helperText: '这些应用在前台时不截图，也不记录窗口标题'),
+              onSubmitted: (_) => _saveAppLists(),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _gameAppsController,
+              decoration: const InputDecoration(
+                  labelText: '游戏',
+                  helperText: '全屏游戏会自动识别；窗口化运行的游戏填在这里，她也会藏起来'),
+              onSubmitted: (_) => _saveAppLists(),
+            ),
+            const SizedBox(height: 12),
+            Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.tonal(
+                    onPressed: _saveAppLists, child: const Text('保存名单'))),
+          ]),
+        ),
+      ),
+      const SizedBox(height: 8),
+      Card(
+        child: Column(children: [
+          ListTile(
+            leading: const Icon(Icons.remove_red_eye_outlined),
+            title: const Text('她最近看到的'),
+            subtitle: Text(seen.isEmpty ? '还没有记录' : seen),
+          ),
+          ListTile(
+            leading: const Icon(Icons.receipt_long_outlined),
+            title: const Text('今天的模型用量'),
+            subtitle: Text('${usage.requests} 次请求，'
+                '输入 ${usage.promptTokens} / 输出 ${usage.completionTokens} Token'
+                '${provider.id == LlmProvider.mimo.id && vision.id == LlmProvider.mimo.id ? '，按 MiMo 标价约 ¥${usage.estimatedYuanOnMimoFlash.toStringAsFixed(3)}（未计缓存折扣）' : ''}'),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.power_settings_new_rounded),
+            title: const Text('开机自动启动'),
+            value: _autostart,
+            onChanged: (value) async {
+              final actual = await Autostart.setEnabled(value);
+              if (mounted) setState(() => _autostart = actual);
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.psychology_alt_outlined,
+                color: colorScheme.error),
+            title: Text('清除她对当前角色的长期记忆',
+                style: TextStyle(color: colorScheme.error)),
+            subtitle: const Text('只清除整理出的摘要、事实和日记，不删除聊天记录'),
+            onTap: _clearMemory,
+          ),
+        ]),
+      ),
+    ];
+  }
+
+  /// 截图间隔可选的档位（秒）。
+  static const _shotSteps = [
+    3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, 90, 120, 180, 240, 300 //
+  ];
+
+  /// 一行截图间隔滑块：隔几秒截一张图发给识图模型。
+  Widget _shotIntervalTile({
+    required IconData icon,
+    required String label,
+    required int seconds,
+    required LlmProvider vision,
+    required ValueChanged<int> onChanged,
+  }) {
+    var index = 0;
+    for (var i = 0; i < _shotSteps.length; i++) {
+      if ((_shotSteps[i] - seconds).abs() <
+          (_shotSteps[index] - seconds).abs()) {
+        index = i;
+      }
+    }
+    final price = vision.yuanPerScreenshot;
+    final perHour = price == null ? null : price * 3600 / seconds;
+    final cost = perHour == null
+        ? ''
+        : perHour == 0
+            ? '；${vision.name} 免费'
+            : '；画面一直在变时约 ¥${perHour.toStringAsFixed(perHour < 1 ? 2 : 1)}/小时';
+    return ListTile(
+      leading: Icon(icon),
+      title: Text('$label：每 $seconds 秒看一次屏幕'),
+      subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Slider(
+          value: index.toDouble(),
+          min: 0,
+          max: (_shotSteps.length - 1).toDouble(),
+          divisions: _shotSteps.length - 1,
+          label: '${_shotSteps[index]} 秒',
+          onChanged: (value) {
+            final next = _shotSteps[value.round()];
+            if (next != seconds) onChanged(next);
+          },
+        ),
+        Text('画面没变化时不上传$cost'),
+      ]),
+    );
+  }
+
+  Future<void> _saveAppLists() async {
+    final companion = ref.read(companionControllerProvider);
+    final blocked = CompanionSettings.parseApps(_blockedAppsController.text);
+    final games = CompanionSettings.parseApps(_gameAppsController.text);
+    await companion.updateSettings(
+        companion.settings.copyWith(blockedApps: blocked, gameApps: games));
+    _blockedAppsController.text = blocked.join(', ');
+    _gameAppsController.text = games.join(', ');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('应用名单已保存'), behavior: SnackBarBehavior.floating));
+  }
+
+  Future<void> _clearMemory() async {
+    final character = ref.read(currentCharacterProvider);
+    if (character == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('清除长期记忆'),
+        content: Text('确定让"${character.name}"忘掉整理出来的长期记忆吗？聊天记录不受影响。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: TextButton.styleFrom(foregroundColor: Colors.red),
+              child: const Text('清除')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await ref.read(companionControllerProvider).memory.clear(character.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已清除"${character.name}"的长期记忆')));
   }
 
   Widget _sectionHeading(String title, String subtitle) {
@@ -490,106 +1054,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('已清除所有角色的聊天记录')),
-    );
-  }
-
-  /// 通用 API Key 输入卡片（DeepSeek / MiMo TTS 共用）
-  Widget _buildApiKeyCard({
-    required String title,
-    required IconData icon,
-    required TextEditingController controller,
-    required bool obscure,
-    required String hint,
-    required String note,
-    required VoidCallback onToggleVisibility,
-    required VoidCallback onSave,
-  }) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final configured = controller.text.trim().isNotEmpty;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, color: colorScheme.primary),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                )),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              obscureText: obscure,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: hint,
-                suffixIcon: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      icon: Icon(
-                        obscure ? Icons.visibility : Icons.visibility_off,
-                      ),
-                      onPressed: onToggleVisibility,
-                      tooltip: obscure ? '显示' : '隐藏',
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.save),
-                      onPressed: onSave,
-                      color: colorScheme.primary,
-                      tooltip: '保存',
-                    ),
-                  ],
-                ),
-              ),
-              onSubmitted: (_) {
-                onSave();
-              },
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color:
-                        configured ? AppTheme.primaryColor : AppTheme.textHint,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  configured ? '已填写 · 点击保存生效' : '尚未填写 API Key',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: configured
-                        ? AppTheme.primaryColor
-                        : colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              note,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 

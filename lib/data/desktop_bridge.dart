@@ -1,0 +1,304 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+/// 前台窗口信息（来自 Windows 原生桥）。
+class ForegroundInfo {
+  const ForegroundInfo({
+    this.title = '',
+    this.process = '',
+    this.fullscreen = false,
+    this.isSelf = false,
+  });
+
+  /// 窗口标题
+  final String title;
+
+  /// 进程名（小写，带 .exe）
+  final String process;
+
+  /// 是否全屏（独占全屏、无边框全屏或系统判定的全屏应用）
+  final bool fullscreen;
+
+  /// 前台是否就是本应用
+  final bool isSelf;
+
+  static const none = ForegroundInfo();
+}
+
+/// 一次截图：整块显示器缩小后的 JPEG，以及 16x16 灰度缩略图（用于判断画面是否变化）。
+class ScreenShot {
+  const ScreenShot({
+    required this.jpeg,
+    required this.thumb,
+    required this.width,
+    required this.height,
+  });
+
+  final Uint8List jpeg;
+  final Uint8List thumb;
+  final int width;
+  final int height;
+}
+
+/// 托盘菜单项；[label] 为 `-` 时是分隔线。
+class TrayItem {
+  const TrayItem(this.id, this.label, {this.checked = false});
+  final String id;
+  final String label;
+  final bool checked;
+}
+
+/// 主窗口的位置（物理像素）与可见性。
+typedef WindowRect = ({int x, int y, int width, int height, bool visible});
+
+/// 桌面陪伴用到的系统能力。Windows 上由 runner 里的 `DesktopBridge` 实现，
+/// 其余平台与单元测试使用 [NoopDesktopBridge]。
+abstract class DesktopBridge {
+  bool get isSupported;
+
+  Future<ForegroundInfo> foregroundInfo();
+  Future<int> idleSeconds();
+  /// 截取前台窗口所在的屏幕。[maxPixels] 给了时，总像素不超过它（按比例缩小）。
+  Future<ScreenShot?> captureScreen(
+      {int maxWidth = 1280, int quality = 70, int? maxPixels});
+
+  Future<void> setPetMode(bool enabled,
+      {int width = 340, int height = 500, int? x, int? y});
+  Future<void> setWindowVisible(bool visible);
+  Future<WindowRect?> windowRect();
+  Future<void> startDrag();
+
+  Future<void> setTray({
+    required bool enabled,
+    String tooltip = '',
+    List<TrayItem> items = const [],
+  });
+
+  /// [virtualKey] 为 Windows 虚拟键码，0 表示关闭按键说话。
+  Future<void> setPushToTalkKey(int virtualKey);
+
+  Future<bool> micStart();
+  Future<void> micStop();
+  Future<void> quit();
+
+  /// 从托盘图标弹一条通知（窗口最小化或藏起来时，应用里的提示看不到）。
+  Future<void> notify(String title, String text);
+
+  /// 麦克风数据：16 kHz、单声道、16 位小端 PCM，每块约 100 毫秒。
+  Stream<Uint8List> get micChunks;
+
+  /// 按键说话键的按下（true）与松开（false）。
+  Stream<bool> get pttKey;
+
+  /// 托盘事件：`click` 为左键单击，其余为菜单项 id。
+  Stream<String> get trayCommands;
+}
+
+class NoopDesktopBridge implements DesktopBridge {
+  const NoopDesktopBridge();
+
+  @override
+  bool get isSupported => false;
+  @override
+  Future<ForegroundInfo> foregroundInfo() async => ForegroundInfo.none;
+  @override
+  Future<int> idleSeconds() async => 0;
+  @override
+  Future<ScreenShot?> captureScreen(
+          {int maxWidth = 1280, int quality = 70, int? maxPixels}) async =>
+      null;
+  @override
+  Future<void> setPetMode(bool enabled,
+      {int width = 340, int height = 500, int? x, int? y}) async {}
+  @override
+  Future<void> setWindowVisible(bool visible) async {}
+  @override
+  Future<WindowRect?> windowRect() async => null;
+  @override
+  Future<void> startDrag() async {}
+  @override
+  Future<void> setTray({
+    required bool enabled,
+    String tooltip = '',
+    List<TrayItem> items = const [],
+  }) async {}
+  @override
+  Future<void> setPushToTalkKey(int virtualKey) async {}
+  @override
+  Future<bool> micStart() async => false;
+  @override
+  Future<void> micStop() async {}
+  @override
+  Future<void> quit() async {}
+  @override
+  Future<void> notify(String title, String text) async {}
+  @override
+  Stream<Uint8List> get micChunks => const Stream.empty();
+  @override
+  Stream<bool> get pttKey => const Stream.empty();
+  @override
+  Stream<String> get trayCommands => const Stream.empty();
+}
+
+/// 通过 `ai_girlfriend/desktop` 通道调用 runner 里的原生实现。
+/// 任何调用失败都退回安全默认值，不让陪伴功能拖垮聊天本身。
+class WindowsDesktopBridge implements DesktopBridge {
+  WindowsDesktopBridge() {
+    _channel.setMethodCallHandler(_onNativeCall);
+  }
+
+  static const _channel = MethodChannel('ai_girlfriend/desktop');
+
+  final _micChunks = StreamController<Uint8List>.broadcast();
+  final _pttKey = StreamController<bool>.broadcast();
+  final _trayCommands = StreamController<String>.broadcast();
+
+  Future<void> _onNativeCall(MethodCall call) async {
+    final argument = call.arguments;
+    switch (call.method) {
+      case 'onMicChunk':
+        if (argument is Uint8List) _micChunks.add(argument);
+      case 'onPttKey':
+        if (argument is bool) _pttKey.add(argument);
+      case 'onTrayCommand':
+        if (argument is String) _trayCommands.add(argument);
+    }
+  }
+
+  Future<T?> _invoke<T>(String method, [Map<String, Object?>? arguments]) async {
+    try {
+      return await _channel.invokeMethod<T>(method, arguments);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (error) {
+      debugPrint('[Desktop] $method failed: ${error.code}');
+      return null;
+    }
+  }
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<ForegroundInfo> foregroundInfo() async {
+    final map = await _invoke<Map<Object?, Object?>>('foregroundInfo');
+    if (map == null) return ForegroundInfo.none;
+    return ForegroundInfo(
+      title: map['title'] as String? ?? '',
+      process: map['process'] as String? ?? '',
+      fullscreen: map['fullscreen'] as bool? ?? false,
+      isSelf: map['isSelf'] as bool? ?? false,
+    );
+  }
+
+  @override
+  Future<int> idleSeconds() async => await _invoke<int>('idleSeconds') ?? 0;
+
+  @override
+  Future<ScreenShot?> captureScreen(
+      {int maxWidth = 1280, int quality = 70, int? maxPixels}) async {
+    final map = await _invoke<Map<Object?, Object?>>('captureScreen', {
+      'maxWidth': maxWidth,
+      'quality': quality,
+      if (maxPixels != null) 'maxPixels': maxPixels,
+    });
+    final jpeg = map?['jpeg'];
+    if (map == null || jpeg is! Uint8List || jpeg.isEmpty) return null;
+    final thumb = map['thumb'];
+    return ScreenShot(
+      jpeg: jpeg,
+      thumb: thumb is Uint8List ? thumb : Uint8List(0),
+      width: map['width'] as int? ?? 0,
+      height: map['height'] as int? ?? 0,
+    );
+  }
+
+  @override
+  Future<void> setPetMode(bool enabled,
+      {int width = 340, int height = 500, int? x, int? y}) async {
+    await _invoke<bool>('setPetMode', {
+      'enabled': enabled,
+      'width': width,
+      'height': height,
+      if (x != null && y != null) ...{'x': x, 'y': y},
+    });
+  }
+
+  @override
+  Future<void> setWindowVisible(bool visible) async {
+    await _invoke<bool>('setWindowVisible', {'visible': visible});
+  }
+
+  @override
+  Future<WindowRect?> windowRect() async {
+    final map = await _invoke<Map<Object?, Object?>>('windowRect');
+    if (map == null) return null;
+    return (
+      x: map['x'] as int? ?? 0,
+      y: map['y'] as int? ?? 0,
+      width: map['width'] as int? ?? 0,
+      height: map['height'] as int? ?? 0,
+      visible: map['visible'] as bool? ?? true,
+    );
+  }
+
+  @override
+  Future<void> startDrag() async {
+    await _invoke<bool>('startDrag');
+  }
+
+  @override
+  Future<void> setTray({
+    required bool enabled,
+    String tooltip = '',
+    List<TrayItem> items = const [],
+  }) async {
+    await _invoke<bool>('setTray', {
+      'enabled': enabled,
+      'tooltip': tooltip,
+      'items': [
+        for (final item in items)
+          {'id': item.id, 'label': item.label, 'checked': item.checked},
+      ],
+    });
+  }
+
+  @override
+  Future<void> setPushToTalkKey(int virtualKey) async {
+    await _invoke<bool>('setPushToTalkKey', {'key': virtualKey});
+  }
+
+  @override
+  Future<bool> micStart() async => await _invoke<bool>('micStart') ?? false;
+
+  @override
+  Future<void> micStop() async {
+    await _invoke<bool>('micStop');
+  }
+
+  @override
+  Future<void> quit() async {
+    await _invoke<bool>('quit');
+  }
+
+  @override
+  Future<void> notify(String title, String text) async {
+    await _invoke<bool>('notify', {'title': title, 'text': text});
+  }
+
+  @override
+  Stream<Uint8List> get micChunks => _micChunks.stream;
+  @override
+  Stream<bool> get pttKey => _pttKey.stream;
+  @override
+  Stream<String> get trayCommands => _trayCommands.stream;
+}
+
+/// 真实运行时在 Windows 上返回原生桥，其余情况返回空实现。
+DesktopBridge createDesktopBridge() =>
+    !kIsWeb && Platform.isWindows
+        ? WindowsDesktopBridge()
+        : const NoopDesktopBridge();

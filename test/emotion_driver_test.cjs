@@ -18,7 +18,7 @@ test('startup is exactly neutral without a permanent smile', () => {
   const em=manager(), d=Emotion.createDriver(); advance(d,em,20);
   assert.ok(faceValues(em).every(v => v === 0));
 });
-test('all eight moods give a restrained short pulse and return to exact neutral', () => {
+test('all eight moods: a restrained reaction, then a faint undertone, then exact neutral', () => {
   assert.equal(Object.keys(Emotion.PROFILES).length, 8);
   for (const mood of Object.keys(Emotion.PROFILES).filter(m => m !== 'neutral')) {
     const em=manager(), d=Emotion.createDriver(); d.setEmotion(mood);
@@ -27,25 +27,60 @@ test('all eight moods give a restrained short pulse and return to exact neutral'
     assert.ok(peak > .20 && peak <= .45, `${mood}: ${peak}`);
     advance(d,em,1.7);
     assert.ok(Math.max(...faceValues(em)) < peak*.7, `${mood} should fade`);
-    advance(d,em,1.3);
+    // 收下来之后留一层淡淡的底色，不是一下子变回面无表情
+    advance(d,em,3);
+    const tone=Math.max(...faceValues(em));
+    assert.ok(tone > 0 && tone < peak*.5, `${mood} undertone: ${tone}`);
+    advance(d,em,6);
     assert.ok(faceValues(em).every(v => v === 0), `${mood} should settle`);
     assert.equal(em.values.aa,.4); assert.equal(em.values.blink,.2);
   }
 });
-test('long speech never holds a smile and speech reduces mouth distortion', () => {
+test('the mood holds gently for the whole speech, lighter than the reaction, then settles', () => {
   const em=manager(), d=Emotion.createDriver(); d.setEmotion('happy'); advance(d,em,1);
   const resting=em.values.happy; advance(d,em,.3,true);
   assert.ok(em.values.happy < resting && em.values.happy > .20);
+  // 说了二十秒：一直带着淡淡的笑，不会说到一半变回面无表情
   for(let i=0;i<1200;i++) { em.values.happy=.9; d.update(em,1/60,true); }
+  assert.ok(em.values.happy > .12 && em.values.happy < resting*.6, `${em.values.happy}`);
+  assert.equal(em.values.aa,.4);
+  // 说完：底色留一会儿再收干净
+  advance(d,em,5);
+  assert.ok(em.values.happy > 0 && em.values.happy < .2);
+  advance(d,em,5);
   assert.equal(em.values.happy,0); assert.equal(em.values.aa,.4);
 });
-test('consecutive replies with the same mood each restart a brief pulse', () => {
-  const em=manager(), d=Emotion.createDriver(); d.setEmotion('happy'); advance(d,em,4);
+test('consecutive replies with the same mood each restart a reaction', () => {
+  const em=manager(), d=Emotion.createDriver(); d.setEmotion('happy'); advance(d,em,12);
   assert.equal(em.values.happy,0);
   d.setEmotion('happy'); d.update(em,1/60,false);
   assert.ok(em.values.happy > 0 && em.values.happy < .05);
   advance(d,em,1); assert.ok(em.values.happy > .15);
-  advance(d,em,3); assert.equal(em.values.happy,0);
+  advance(d,em,12); assert.equal(em.values.happy,0);
+});
+test('a new message clears the undertone at once', () => {
+  const em=manager(), d=Emotion.createDriver(); d.setEmotion('sad'); advance(d,em,5);
+  assert.ok(em.values.sad > 0);
+  d.setEmotion('neutral'); advance(d,em,1.5);
+  assert.ok(em.values.sad < .01);
+  advance(d,em,1); assert.equal(em.values.sad,0);
+});
+test('shy and thankful moods bring a blush; other moods and neutral do not', () => {
+  const d=Emotion.createDriver();
+  d.setEmotion('shy'); advance(d,manager(),1);
+  const shy=d.blush;
+  assert.ok(shy > .6 && shy <= 1, `${shy}`);
+  d.setEmotion('thankful'); advance(d,manager(),1.5);
+  assert.ok(d.blush > .1 && d.blush < shy*.5, `${d.blush}`);
+  for (const mood of ['happy','angry','sad','neutral']) {
+    const other=Emotion.createDriver(); other.setEmotion(mood); advance(other,manager(),1);
+    assert.equal(other.blush,0,mood);
+  }
+  // 没有表情管理器（模型还没加载好）时也照常算，不出错
+  const bare=Emotion.createDriver(); bare.setEmotion('shy'); advance(bare,null,1);
+  assert.ok(bare.blush > .5);
+  bare.setEmotion('neutral'); advance(bare,null,3);
+  assert.equal(bare.blush,0);
 });
 test('case insensitive surprise alias and shy fallback still work', () => {
   const em=manager(), d=Emotion.createDriver();
@@ -80,7 +115,7 @@ test('wall clock expires an expression despite rendering stalls', () => {
   d.setEmotion('happy');
   for(let i=0;i<60;i++) { time+=1/60; d.update(em,1/60,false); }
   assert.ok(em.values.happy>.15);
-  time=10; d.update(em,1/60,false);
+  time=20; d.update(em,1/60,false);
   assert.equal(em.values.happy,0);
 });
 
@@ -93,8 +128,8 @@ test('every mood is visible during speech without touching mouth or blink', () =
   }
 });
 
-test('delayed audio renews the matching reply once then fades during long speech', () => {
-  for (const delay of [8,30]) {
+test('delayed audio renews the matching reply once, holds while speaking, settles after', () => {
+  for (const delay of [12,30]) {
     let time=0;
     const em=manager(), d=Emotion.createDriver({now:()=>time});
     d.setEmotion('happy','reply-1');
@@ -104,7 +139,9 @@ test('delayed audio renews the matching reply once then fades during long speech
     assert.equal(d.startSpeech('reply-1'),true);
     for(let i=0;i<60;i++) {time+=1/60;d.update(em,1/60,true);}
     assert.ok(em.values.happy>.20);
-    time+=30; d.update(em,1/60,true);
+    time+=30; for(let i=0;i<120;i++) {time+=1/60;d.update(em,1/60,true);}
+    assert.ok(em.values.happy>.1, 'still speaking: the mood stays');
+    time+=10; d.update(em,1/60,false);
     assert.equal(em.values.happy,0);
     assert.equal(d.startSpeech('reply-1'),false, 'replay cannot revive the old mood');
   }
@@ -165,4 +202,26 @@ test('neutral talk clears a role reaction without entering conversation or stopp
   await context.triggerAction('talk','neutral',null);
   assert.equal(d.startSpeech('previous-role'),false);
   assert.equal(context._isInConversation,false);
+});
+test('心情底色：没有别的表情时留一点，表情来了让给它，心情好了就收掉', () => {
+  const em=manager(), d=Emotion.createDriver();
+  // 被凶了还没消气：一点点不高兴，比任何一次正式的表情都淡
+  d.setMood(-0.7, 'angry');
+  advance(d,em,3);
+  assert.ok(em.values.angry > .08 && em.values.angry < .2, `angry undertone ${em.values.angry}`);
+  assert.equal(em.values.happy, 0);
+  // 她笑了一下：底色让开，笑完又回来
+  d.setEmotion('happy');
+  advance(d,em,1);
+  assert.ok(em.values.happy > .3 && em.values.angry < .03, `${em.values.happy} / ${em.values.angry}`);
+  advance(d,em,15);
+  assert.equal(em.values.happy, 0);
+  assert.ok(em.values.angry > .08);
+  // 心情平复：完全收掉
+  d.setMood(0.1, '');
+  advance(d,em,6);
+  assert.ok(faceValues(em).every(v => v === 0));
+  // 只是有点（|valence| 不到 0.2）不带
+  d.setMood(-0.15, 'sad');
+  assert.deepEqual(d.undertone, {sad: 0});
 });

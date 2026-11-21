@@ -13,6 +13,9 @@ class PersonalityTag {
 /// A responsive character tile. Its parent owns its width and selection.
 class CharacterCard extends StatelessWidget {
   final String name;
+
+  /// 名字下面那行的备注（预设角色的“温柔学姐”）；没有就不显示
+  final String? role;
   final int age;
   final List<PersonalityTag> personalityTags;
   final String? avatarUrl;
@@ -25,6 +28,7 @@ class CharacterCard extends StatelessWidget {
   const CharacterCard({
     super.key,
     required this.name,
+    this.role,
     required this.age,
     required this.personalityTags,
     this.avatarUrl,
@@ -119,7 +123,8 @@ class CharacterCard extends StatelessWidget {
                         .titleMedium
                         ?.copyWith(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
-                Text('$age 岁 · ${isPreset ? '预设角色' : '自定义角色'}',
+                Text(
+                    '${role == null ? '' : '$role · '}$age 岁 · ${isPreset ? '预设角色' : '自定义角色'}',
                     style: Theme.of(context).textTheme.bodySmall),
                 const SizedBox(height: 16),
                 Wrap(

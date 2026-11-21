@@ -20,6 +20,16 @@ class ChatBubble extends StatefulWidget {
   final VoidCallback? onDelete;
   final bool isSelected;
 
+  /// 是否显示时间。一条回复拆成几条气泡时，只有最后一条带时间。
+  final bool showTime;
+
+  /// 出现时是否带淡入上滑。刚刚边写边显示过的回复换成正式气泡时不再动一次。
+  final bool animateIn;
+
+  /// 长按 / 右键“复制”时复制的文字；不给则复制这条气泡自己的文字。
+  /// 一条回复拆成几条气泡时，复制的是整条回复。
+  final String? copyText;
+
   const ChatBubble({
     super.key,
     required this.message,
@@ -28,6 +38,9 @@ class ChatBubble extends StatefulWidget {
     this.onCopy,
     this.onDelete,
     this.isSelected = false,
+    this.showTime = true,
+    this.animateIn = true,
+    this.copyText,
   });
 
   @override
@@ -53,7 +66,11 @@ class _ChatBubbleState extends State<ChatBubble>
       end: Offset.zero,
     ).animate(
         CurvedAnimation(parent: _animController, curve: Curves.easeOutCubic));
-    _animController.forward();
+    if (widget.animateIn) {
+      _animController.forward();
+    } else {
+      _animController.value = 1;
+    }
   }
 
   @override
@@ -102,7 +119,8 @@ class _ChatBubbleState extends State<ChatBubble>
     ).then((value) {
       if (!mounted) return;
       if (value == 'copy') {
-        Clipboard.setData(ClipboardData(text: widget.message));
+        Clipboard.setData(
+            ClipboardData(text: widget.copyText ?? widget.message));
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('已复制到剪贴板'),
@@ -129,7 +147,8 @@ class _ChatBubbleState extends State<ChatBubble>
         child: SlideTransition(
           position: _slideAnim,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            // 同一条回复拆出来的几条气泡挨得近一些
+            padding: EdgeInsets.fromLTRB(12, 6, 12, widget.showTime ? 6 : 0),
             child: Align(
               alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
               child: GestureDetector(
@@ -141,19 +160,24 @@ class _ChatBubbleState extends State<ChatBubble>
                   constraints:
                       BoxConstraints(maxWidth: (panelWidth - 24) * 0.88),
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
                   decoration: BoxDecoration(
-                    color: isUser ? AppTheme.bubbleUser : AppTheme.bubbleAi,
+                    // 她的话是半透明白，你的话带一点主色；都不描粗边
+                    color: isUser
+                        ? AppTheme.bubbleUser.withOpacity(.92)
+                        : Colors.white.withOpacity(.74),
                     borderRadius: BorderRadius.only(
-                      topLeft: const Radius.circular(18),
-                      topRight: const Radius.circular(18),
-                      bottomLeft: Radius.circular(isUser ? 18 : 5),
-                      bottomRight: Radius.circular(isUser ? 5 : 18),
+                      topLeft: const Radius.circular(20),
+                      topRight: const Radius.circular(20),
+                      bottomLeft: Radius.circular(isUser ? 20 : 6),
+                      bottomRight: Radius.circular(isUser ? 6 : 20),
                     ),
                     border: Border.all(
                       color: widget.isSelected
                           ? AppTheme.primaryColor
-                          : AppTheme.border,
+                          : isUser
+                              ? Colors.transparent
+                              : Colors.white.withOpacity(.85),
                       width: widget.isSelected ? 2 : 1,
                     ),
                   ),
@@ -163,18 +187,25 @@ class _ChatBubbleState extends State<ChatBubble>
                     children: [
                       Text(
                         widget.message,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 14,
-                          color: AppTheme.textPrimary,
-                          height: 1.65,
+                          color: isUser
+                              ? AppTheme.bubbleUserText
+                              : AppTheme.bubbleAiText,
+                          height: 1.6,
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        _formatTime(widget.timestamp),
-                        style: const TextStyle(
-                            fontSize: 10, color: AppTheme.textSecondary),
-                      ),
+                      if (widget.showTime) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          _formatTime(widget.timestamp),
+                          style: TextStyle(
+                              fontSize: 10,
+                              color: isUser
+                                  ? Colors.white.withOpacity(.6)
+                                  : AppTheme.textSecondary),
+                        ),
+                      ],
                     ],
                   ),
                 ),

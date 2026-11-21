@@ -1,0 +1,1198 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/constants.dart';
+import '../../data/api_keys.dart';
+import '../../data/deepseek_api.dart';
+import '../../data/desktop_bridge.dart';
+import '../../data/doubao_asr.dart';
+import '../../data/storage_service.dart';
+import '../../data/user_profile.dart';
+import '../../data/voice_log.dart';
+import '../../models/character.dart';
+import '../../models/character_names.dart';
+import '../../models/message.dart';
+import '../character_provider.dart';
+import '../chat_provider.dart';
+import '../voice_provider.dart';
+import 'companion_settings.dart';
+import 'daily_life.dart';
+import 'memory_service.dart';
+import 'mood_service.dart';
+import 'proactive_policy.dart';
+import 'screen_journal.dart';
+import 'screen_sense.dart';
+import 'companion_mode.dart';
+import 'voice_input.dart';
+
+/// 主页向陪伴控制器暴露的能力：谁在聊、现在忙不忙、怎么把一句话说出来。
+abstract class CompanionHost {
+  Character? get companionCharacter;
+
+  /// 她正在回复或正在说话
+  bool get companionBusy;
+
+  /// 她的声音正在播放
+  bool get companionSpeaking;
+
+  /// 此刻不该主动开口（例如陪学专注中）
+  bool get companionMuted;
+
+  /// 你正在输入框里打字（话还没发出来）：这时候她不主动插话。
+  bool get companionUserTyping;
+
+  /// 把她主动说的一句话表现出来：刷新消息、做表情动作、朗读。
+  Future<void> deliverProactive(Message message);
+
+  /// 把识别出的语音当作一条用户消息发出。
+  Future<void> submitVoiceText(String text);
+
+  /// 立刻让她停止说话（你开口打断时）。
+  void interruptSpeech();
+
+  /// 给用户一条简短提示。
+  void showCompanionNotice(String message);
+}
+
+/// 聊天前由控制器准备好的附加信息。
+typedef ChatPreparation = ({String? context, Uint8List? image});
+
+/// 桌面陪伴的总控：定时读取屏幕状态、决定要不要主动开口、处理语音输入、
+/// 管理窗口（桌宠小窗、全屏时隐藏、托盘）和长期记忆。
+///
+/// 只有调用 [start] 之后才会真正运转；单元测试和非 Windows 平台不会启动它，
+/// 此时所有入口都是空操作，既有的聊天流程不受影响。
+class CompanionController extends ChangeNotifier {
+  CompanionController({
+    required this.bridge,
+    required this.storage,
+    required DeepSeekApi? Function() apiOf,
+    DeepSeekApi? Function()? visionOf,
+    required bool Function() autoPlayOf,
+    DateTime Function()? clock,
+    math.Random? random,
+  })  : _apiOf = apiOf,
+        // 没单独指定识图模型时，语言模型能看图就让它兼任
+        _visionOf = visionOf ??
+            (() {
+              final api = apiOf();
+              return api != null && api.supportsVision ? api : null;
+            }),
+        _autoPlayOf = autoPlayOf,
+        _clock = clock ?? DateTime.now,
+        _random = random ?? math.Random() {
+    try {
+      _settings = CompanionSettings.load(storage);
+    } catch (error) {
+      debugPrint('[Companion] settings unavailable: $error');
+    }
+    sense = ScreenSense(bridge: bridge, journal: journal, clock: _clock);
+    memory = MemoryService(storage, clock: _clock);
+    mood = MoodService(storage, clock: _clock);
+    voice = VoiceInput(
+      bridge: bridge,
+      recognizer: recognizer,
+      onText: (text) async => host?.submitVoiceText(text),
+      onState: (_) => notifyListeners(),
+      onError: (message) => host?.showCompanionNotice(message),
+      onSpeechStart: () => host?.interruptSpeech(),
+      // 她说话时开放麦不会一听到声音就打断她，要连续说满两秒
+      isSpeaking: () => host?.companionSpeaking ?? false,
+      isBusy: () => host?.companionBusy ?? false,
+      // 外放时她说话期间不听，否则会把自己的声音当成你在说话
+      canListen: () =>
+          _settings.headphones || !(host?.companionSpeaking ?? false),
+      onLog: (line) => VoiceLog.write('[语音输入] $line'),
+      // 游戏陪伴：开放麦听到的话要喊她名字（或者正接着她刚说的话）才发给她，
+      // 你跟队友说的话不发给她，也不打断她
+      nameRequired: () =>
+          _mode == CompanionMode.game && _settings.gameNeedsName,
+      callsHer: (text) {
+        final character = host?.companionCharacter;
+        return character != null && CharacterNames.isCalledIn(character, text);
+      },
+      onOverheard: (_) {
+        _lastOverheardAt = _clock();
+        // 界面上“没叫她”的提示几秒后收起
+        notifyListeners();
+        _overheardTimer?.cancel();
+        _overheardTimer = Timer(const Duration(seconds: 4), notifyListeners);
+      },
+    );
+    _sessionStartedAt = _clock();
+    _jitter = _random.nextDouble();
+  }
+
+  final DesktopBridge bridge;
+  final StorageService storage;
+  final DeepSeekApi? Function() _apiOf;
+
+  /// 识图模型：截图只发给它，由它写成文字记录。
+  final DeepSeekApi? Function() _visionOf;
+  final bool Function() _autoPlayOf;
+  final DateTime Function() _clock;
+  final math.Random _random;
+
+  // ---- 语音输入用哪个识别服务 ----
+
+  late final _mimoAsr = AsrService(
+      apiKey: () => ApiKeys(storage).read(ModelRole.asr, 'mimo'));
+  late final _mimoRecognizer = BatchRecognizer(_mimoAsr);
+  late final _doubaoRecognizer = FallbackRecognizer(
+    DoubaoAsr(
+        apiKey: () => ApiKeys(storage).read(ModelRole.asr, 'doubao_speech'),
+        // 她的名字当热词：你喊她时更容易认对（游戏陪伴里要靠名字判断是不是在跟她说）
+        hotwords: () {
+          final character = host?.companionCharacter;
+          return character == null
+              ? const <String>[]
+              : CharacterNames.hotwordsOf(character);
+        }),
+    _mimoRecognizer,
+    onFallback: (error) =>
+        VoiceLog.write('[语音输入] 豆包识别出错，改用 MiMo：$error'),
+  );
+
+  /// 设置里选的语音输入；没选过时有豆包语音密钥就用豆包流式识别，否则用 MiMo。
+  /// 豆包识别出错时这句话自动交给 MiMo 再识别一次（填了 MiMo 密钥的话）。
+  SpeechRecognizer recognizer() {
+    final saved = storage.getSetting<String>(AppConstants.asrEngineKey);
+    final useDoubao = saved == AsrEngines.doubao ||
+        (saved == null && ApiKeys(storage).has('doubao_speech'));
+    return useDoubao ? _doubaoRecognizer : _mimoRecognizer;
+  }
+
+  final ScreenJournal journal = ScreenJournal();
+  late final ScreenSense sense;
+  late final MemoryService memory;
+
+  /// 她的心情和你们的亲密度
+  late final MoodService mood;
+  late final VoiceInput voice;
+
+  /// 开放麦上一次听到你在跟别人说话（游戏陪伴里没叫她）的时间
+  DateTime? _lastOverheardAt;
+  Timer? _overheardTimer;
+
+  /// 你刚跟队友说完话的这一会儿，她不主动插嘴
+  static const overheardQuiet = Duration(seconds: 15);
+  static const _policy = ProactivePolicy();
+
+  /// 由主页在挂载时注册
+  CompanionHost? host;
+
+  CompanionSettings _settings = const CompanionSettings();
+  CompanionSettings get settings => _settings;
+
+  /// 当前的陪伴方式。只存在内存里：每次启动都从普通聊天开始，不会一开机就截图。
+  CompanionMode _mode = CompanionMode.chat;
+  CompanionMode get mode => _mode;
+
+  /// 此刻是否真的在把屏幕截图发给模型。
+  bool get watchingScreen => _started && _mode.watchesScreen && !_settings.paused;
+
+  /// 进入游戏陪伴后，过了这个时间点就把窗口藏起来。
+  DateTime? _gameHideAt;
+
+  /// 看屏幕这件事只由陪伴模式决定，和存盘的设置无关。
+  CompanionSettings get _effective =>
+      _settings.copyWith(screenSense: _mode.watchesScreen);
+
+  /// 切换陪伴方式。工作陪伴、游戏陪伴需要一个填好密钥的识图模型；不满足时
+  /// 给出提示并返回 false。
+  Future<bool> setMode(CompanionMode next) async {
+    if (!_started) return false;
+    if (next == _mode) return true;
+    if (next.watchesScreen) {
+      if (_apiOf() == null) {
+        host?.showCompanionNotice('请先在设置里填好语言模型的 API Key');
+        return false;
+      }
+      if (_visionOf() == null) {
+        host?.showCompanionNotice(
+            '${next.label}需要看屏幕：请先在设置的「识图模型」里选一个模型并填好密钥');
+        return false;
+      }
+    }
+    final previous = _mode;
+    _mode = next;
+    final now = _clock();
+    // 换了场合，之前的节奏不再算数
+    _ignoredCount = 0;
+    _lastDeclinedAt = null;
+    _appSwitchedAt = null;
+    sense.resetNotes();
+    // 她在上一个场合主动说过的话不再列给她看（列着“别重复”反而会让她想起游戏画面）
+    _recentLines.clear();
+    if (!next.watchesScreen) {
+      // 退出陪伴：她看过的屏幕内容不再留着
+      journal.clear();
+    }
+    if (next == CompanionMode.game) {
+      // 留三秒让界面上的提示被看到，然后藏起来，只剩声音
+      _gameHideAt = now.add(const Duration(seconds: 3));
+      _userForcedShow = false;
+    } else {
+      _gameHideAt = null;
+      if (previous == CompanionMode.game && _hiddenByUs) {
+        _hiddenByUs = false;
+        await bridge.setWindowVisible(true);
+      }
+    }
+    if (_settings.paused && next.watchesScreen) {
+      // 点了陪伴就是想让她看着，顺手解除暂停
+      _settings = _settings.copyWith(paused: false);
+    }
+    _restartTimer();
+    await _refreshTray();
+    notifyListeners();
+    await _tick();
+    return true;
+  }
+
+  /// 现在的陪伴方式下，隔多久截一张图（用户在设置里调）。
+  Duration get shotInterval => Duration(
+      seconds: _mode == CompanionMode.game
+          ? _settings.gameShotSeconds
+          : _settings.workShotSeconds);
+
+  /// 截图间隔设得比默认节拍还短时，节拍跟着缩短，否则来不及按时截图。
+  Duration get _tickPeriod {
+    if (!_mode.watchesScreen) return tickInterval;
+    return shotInterval < tickInterval ? shotInterval : tickInterval;
+  }
+
+  void _restartTimer() {
+    if (!_started) return;
+    _timer?.cancel();
+    _timer = Timer.periodic(_tickPeriod, (_) => unawaited(_tick()));
+  }
+
+  /// 语言模型和识图模型是不是同一个：是的话聊天时直接把截图给它看，
+  /// 不是的话截图只给识图模型，语言模型读它写下的文字。
+  static bool _sameModel(DeepSeekApi chat, DeepSeekApi vision) =>
+      chat.provider.id == vision.provider.id;
+
+  ScreenDescriber _detailedLook(DeepSeekApi vision) =>
+      (jpeg, hint) => vision.describeScreen(jpeg, hint: hint, detailed: true);
+
+  bool _started = false;
+  bool get started => _started;
+  Timer? _timer;
+  bool _ticking = false;
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+
+  // 窗口
+  bool _hiddenByUs = false;
+  bool _hiddenByUser = false;
+  bool _userForcedShow = false;
+  int _calmTicks = 0;
+
+  /// 窗口当前是否被藏起来了（她只剩声音）
+  bool get windowHidden => _hiddenByUs || _hiddenByUser;
+
+  // 主动搭话
+  bool _proactiveRunning = false;
+  late DateTime _sessionStartedAt;
+  DateTime? _awaySince;
+  DateTime? _returnedAt;
+  DateTime? _appSwitchedAt;
+  DateTime? _seenSwitchAt;
+  DateTime? _lastUserMessageAt;
+  DateTime? _lastAssistantAt;
+  DateTime? _lastProactiveAt;
+  DateTime? _lastDeclinedAt;
+  DateTime? _lastRestReminderAt;
+  DateTime? _lastLateNightAt;
+  int _ignoredCount = 0;
+  late double _jitter;
+  final List<String> _recentLines = [];
+
+  /// 应用打开的时间；她打过招呼（或这次不用打）之后清掉。
+  DateTime? _appOpenedAt;
+
+  /// 上一次因为摸头、戳脸回话的时间。
+  DateTime? _lastTouchReplyAt;
+
+  /// 摸头、戳脸两次回话之间至少隔这么久；中间的只有画面上的反应。
+  static const touchReplyGap = Duration(seconds: 20);
+
+  /// 重新打开应用时，离上次聊天不到这么久就不再打招呼（刚关掉又打开）。
+  static const openGreetingMinGap = Duration(minutes: 10);
+
+  static const _dailyKey = 'companion_daily_v1';
+
+  ScreenSnapshot? get snapshot => sense.last;
+
+  /// 两次读取屏幕状态的间隔
+  static const tickInterval = Duration(seconds: 5);
+
+  /// 启动陪伴循环。重复调用、或平台不支持时什么都不做。
+  Future<void> start() async {
+    if (_started || !bridge.isSupported) return;
+    _started = true;
+    _appOpenedAt = _clock();
+    _subscriptions
+      ..add(bridge.pttKey.listen((down) {
+        unawaited(down ? voice.pushStart() : voice.pushEnd());
+      }))
+      ..add(bridge.trayCommands.listen(_onTrayCommand));
+    await _refreshTray();
+    await bridge.setPushToTalkKey(_settings.pushToTalkKey);
+    if (_settings.petMode) await bridge.setPetMode(true);
+    if (_settings.openMic) await voice.setOpenMic(true);
+    _restartTimer();
+    notifyListeners();
+  }
+
+  /// 修改设置：写盘、应用到系统（小窗、按键、麦克风、托盘），并通知界面。
+  Future<void> updateSettings(CompanionSettings next) async {
+    final previous = _settings;
+    _settings = next;
+    notifyListeners();
+    try {
+      await next.save(storage);
+    } catch (error) {
+      debugPrint('[Companion] save settings failed: $error');
+    }
+    if (!_started) return;
+    if (previous.workShotSeconds != next.workShotSeconds ||
+        previous.gameShotSeconds != next.gameShotSeconds) {
+      _restartTimer();
+    }
+    if (previous.petMode != next.petMode) {
+      await bridge.setPetMode(next.petMode);
+    }
+    if (previous.pushToTalkKey != next.pushToTalkKey) {
+      await bridge.setPushToTalkKey(next.pushToTalkKey);
+    }
+    if (previous.openMic != next.openMic) {
+      await voice.setOpenMic(next.openMic);
+      if (next.openMic && !voice.openMic) {
+        // 麦克风打不开：把开关拨回去，界面别显示成“已打开”
+        _settings = _settings.copyWith(openMic: false);
+        await _settings.save(storage);
+        notifyListeners();
+      }
+    }
+    if (previous.petMode != next.petMode ||
+        previous.paused != next.paused ||
+        previous.hideInFullscreen != next.hideInFullscreen) {
+      await _refreshTray();
+    }
+    if (previous.hideInFullscreen && !next.hideInFullscreen && _hiddenByUs) {
+      _hiddenByUs = false;
+      await bridge.setWindowVisible(true);
+    }
+  }
+
+  Future<void> _refreshTray() => bridge.setTray(
+        enabled: true,
+        tooltip: _settings.paused
+            ? 'AI 女友（陪伴已暂停）'
+            : _mode.watchesScreen
+                ? 'AI 女友（${_mode.label}中，正在看屏幕）'
+                : 'AI 女友',
+        items: [
+          const TrayItem('toggle', '显示 / 隐藏她'),
+          TrayItem('work', '工作陪伴（看屏幕）',
+              checked: _mode == CompanionMode.work),
+          TrayItem(
+              'game',
+              _settings.hideInFullscreen
+                  ? '游戏陪伴（看屏幕，她会藏起来）'
+                  : '游戏陪伴（看屏幕）',
+              checked: _mode == CompanionMode.game),
+          TrayItem('pet', '桌宠小窗', checked: _settings.petMode),
+          TrayItem('pause', '暂停陪伴（不看屏幕、不主动说话）',
+              checked: _settings.paused),
+          const TrayItem('sep', '-'),
+          const TrayItem('quit', '退出'),
+        ],
+      );
+
+  void _onTrayCommand(String command) {
+    switch (command) {
+      case 'click' || 'toggle':
+        unawaited(toggleWindow());
+      case 'work':
+        unawaited(setMode(_mode == CompanionMode.work
+            ? CompanionMode.chat
+            : CompanionMode.work));
+      case 'game':
+        unawaited(setMode(_mode == CompanionMode.game
+            ? CompanionMode.chat
+            : CompanionMode.game));
+      case 'pet':
+        unawaited(updateSettings(_settings.copyWith(petMode: !_settings.petMode)));
+      case 'pause':
+        unawaited(updateSettings(_settings.copyWith(paused: !_settings.paused)));
+      case 'quit':
+        unawaited(bridge.quit());
+    }
+  }
+
+  /// 手动显示或隐藏窗口（托盘、小窗上的按钮）。
+  Future<void> toggleWindow() async {
+    if (windowHidden) {
+      _hiddenByUs = false;
+      _hiddenByUser = false;
+      // 全屏应用还在前台时是你自己要看她，这一段不再自动藏回去
+      _userForcedShow = sense.last?.immersive ?? false;
+      await bridge.setWindowVisible(true);
+    } else {
+      _hiddenByUser = true;
+      await bridge.setWindowVisible(false);
+    }
+    notifyListeners();
+  }
+
+  /// 立即执行一轮（测试用；正常运行时由定时器驱动）。
+  @visibleForTesting
+  Future<void> tickNow() => _tick();
+
+  /// 主动开口的那次请求是否还在进行（测试用）。
+  @visibleForTesting
+  bool get proactiveRunning => _proactiveRunning;
+
+  Future<void> _tick() async {
+    if (_ticking) return;
+    _ticking = true;
+    try {
+      final vision = _visionOf();
+      final canDescribe =
+          _mode.watchesScreen && !_settings.paused && vision != null;
+      final snapshot = await sense.tick(
+        _effective,
+        describe: canDescribe
+            ? (jpeg, hint) => vision.describeScreen(jpeg, hint: hint)
+            : null,
+        // 普通聊天：不截图，也不记窗口标题
+        track: _mode.watchesScreen,
+        assumeGaming: _mode == CompanionMode.game,
+        noteInterval: _mode.watchesScreen ? shotInterval : null,
+      );
+      await _syncWindow(snapshot);
+      _trackPresence(snapshot);
+      _maybeSpeak(snapshot);
+      notifyListeners();
+    } catch (error) {
+      debugPrint('[Companion] tick failed: $error');
+    } finally {
+      _ticking = false;
+    }
+  }
+
+  /// 游戏或全屏视频在前台时把窗口藏起来，离开后再放回来。
+  Future<void> _syncWindow(ScreenSnapshot snapshot) async {
+    if (!snapshot.immersive) _userForcedShow = false;
+    // 游戏陪伴：只要你不在看她的窗口，她就不出现在屏幕上。
+    // “打游戏或全屏时藏起来”关掉后游戏陪伴也不藏，她一直留在屏幕上。
+    final hideAt = _gameHideAt;
+    final gameHide = _mode == CompanionMode.game &&
+        _settings.hideInFullscreen &&
+        hideAt != null &&
+        !snapshot.time.isBefore(hideAt) &&
+        !snapshot.foreground.isSelf;
+    final shouldHide = !_userForcedShow &&
+        (_mode == CompanionMode.game
+            ? gameHide
+            : _settings.hideInFullscreen && snapshot.immersive);
+    if (shouldHide) {
+      _calmTicks = 0;
+      if (!windowHidden) {
+        _hiddenByUs = true;
+        await bridge.setWindowVisible(false);
+      }
+    } else if (_hiddenByUs) {
+      // 连续两次都不在全屏状态才放回来，避免切窗口时一闪一闪
+      if (++_calmTicks >= 2) {
+        _hiddenByUs = false;
+        await bridge.setWindowVisible(true);
+      }
+    }
+  }
+
+  void _trackPresence(ScreenSnapshot snapshot) {
+    final now = snapshot.time;
+    if (snapshot.mode == ScreenMode.away) {
+      _awaySince ??= now.subtract(Duration(seconds: snapshot.idleSeconds));
+    } else if (_awaySince != null) {
+      final goneFor = now.difference(_awaySince!);
+      _awaySince = null;
+      if (goneFor >= const Duration(minutes: 10)) {
+        _returnedAt = now;
+        _sessionStartedAt = now;
+        _lastRestReminderAt = null;
+      }
+    }
+    final switchedAt = sense.lastSwitchAt;
+    if (switchedAt != null && switchedAt != _seenSwitchAt) {
+      _seenSwitchAt = switchedAt;
+      _appSwitchedAt = switchedAt;
+      // 每次换应用单独抽一次签，决定她要不要对这次切换说点什么
+      _jitter = _random.nextDouble();
+    }
+  }
+
+  void _maybeSpeak(ScreenSnapshot snapshot) {
+    if (!_settings.proactive || _settings.paused || _proactiveRunning) return;
+    final currentHost = host;
+    final api = _apiOf();
+    final character = currentHost?.companionCharacter;
+    if (currentHost == null || api == null || character == null) return;
+    // 窗口藏起来时声音是唯一的出口；关了自动朗读就别开口了
+    if (windowHidden && !_autoPlayOf()) return;
+
+    final now = snapshot.time;
+    // 打开太久还没轮到她开口，这次招呼就不打了
+    final opened = _appOpenedAt;
+    if (opened != null &&
+        (!_settings.greetOnOpen ||
+            now.difference(opened) > ProactivePolicy.openGreetingWindow)) {
+      _appOpenedAt = null;
+    }
+    final daily = _dailyDue(now);
+    final due = _settings.memory ? memory.dueEvent(character.id, now) : null;
+    // 她自己的作息、心情：普通聊天时，她在上课上班、或者正生着气，话少一些；按作息在睡觉时
+    // 只说打招呼、早安晚安、记挂的事这几种一定要说的
+    final life = _settings.dailyLife ? DailyLife.at(character, now) : null;
+    final feeling = _settings.moods ? mood.load(character.id) : null;
+    var talkativeness = _mode.talkativeness(_settings.talkativeness);
+    if (_mode == CompanionMode.chat) {
+      if (life?.busy ?? false) talkativeness--;
+      if ((feeling?.valence ?? 0) <= -0.45) talkativeness--;
+      talkativeness = math.max(0, talkativeness);
+    }
+    final overheardAt = _lastOverheardAt;
+    final trigger = _policy.decide(ProactiveInput(
+      now: snapshot.time,
+      mode: snapshot.mode,
+      talkativeness: talkativeness,
+      sessionStartedAt: _sessionStartedAt,
+      busy: currentHost.companionBusy ||
+          currentHost.companionUserTyping ||
+          // 你刚在跟队友说话：别插嘴
+          (overheardAt != null && now.difference(overheardAt) < overheardQuiet) ||
+          voice.state != VoiceInputState.off &&
+              voice.state != VoiceInputState.listening,
+      muted: currentHost.companionMuted,
+      lastUserMessageAt: _lastUserMessageAt,
+      lastAssistantAt: _lastAssistantAt,
+      lastProactiveAt: _lastProactiveAt,
+      lastDeclinedAt: _lastDeclinedAt,
+      // 打游戏时腾不出手回话很正常，不因为没被搭理就越说越少
+      ignoredCount: _mode == CompanionMode.game ? 0 : _ignoredCount,
+      returnedAt: _returnedAt,
+      appSwitchedAt: _appSwitchedAt,
+      lastRestReminderAt: _lastRestReminderAt,
+      lastLateNightAt: _lastLateNightAt,
+      jitter: _jitter,
+      appOpenedAt: _appOpenedAt,
+      dailyDue: daily != null,
+      followUpDue: due != null,
+    ));
+    if (trigger == null) return;
+    if ((life?.asleep ?? false) &&
+        _mode == CompanionMode.chat &&
+        !ProactivePolicy.insists(trigger)) {
+      return;
+    }
+    String? detail;
+    Future<void> Function()? onSpoken;
+    switch (trigger) {
+      case ProactiveTrigger.appOpen:
+        _appOpenedAt = null;
+        final history = storage.getMessages(character.id);
+        // 刚关掉又打开：不用再打一次招呼
+        if (history.isNotEmpty &&
+            now.difference(history.last.timestamp) < openGreetingMinGap) {
+          return;
+        }
+        detail = _openGreetingReason(history, now, daily);
+        // 招呼里已经带了早安 / 饭点 / 这么晚还不睡：这一次就不再单独说
+        if (daily != null) onSpoken = () => _markDaily(daily, now);
+      case ProactiveTrigger.daily:
+        if (daily == null) return;
+        detail = ProactivePolicy.dailyText(daily);
+        onSpoken = () => _markDaily(daily, now);
+      case ProactiveTrigger.followUp:
+        if (due == null) return;
+        detail = _followUpReason(due.event, due.phase, now);
+        onSpoken = () => memory.markEvent(character.id, due.event.id, due.phase);
+      default:
+        break;
+    }
+    unawaited(_speak(trigger, snapshot, character, api,
+        detail: detail, onSpoken: onSpoken));
+  }
+
+  /// 此刻所在的固定时刻（早安、饭点、晚安），今天已经说过或者关了开关时返回 null。
+  DailyMoment? _dailyDue(DateTime now) {
+    if (!_settings.dailyMoments) return null;
+    final moment = DailyMoment.at(now);
+    if (moment == null) return null;
+    try {
+      final saved = storage.getSetting<dynamic>(_dailyKey);
+      final done = saved is Map &&
+          saved[moment.name] == MemoryService.dateKey(moment.dayOf(now));
+      return done ? null : moment;
+    } catch (error) {
+      debugPrint('[Companion] daily state unavailable: $error');
+      return null;
+    }
+  }
+
+  Future<void> _markDaily(DailyMoment moment, DateTime now) async {
+    final saved = storage.getSetting<dynamic>(_dailyKey);
+    final next = <String, String>{
+      if (saved is Map)
+        for (final entry in saved.entries)
+          if (entry.key is String && entry.value is String)
+            entry.key as String: entry.value as String,
+      moment.name: MemoryService.dateKey(moment.dayOf(now)),
+    };
+    await storage.setSetting(_dailyKey, next);
+  }
+
+  /// 打开应用时她先开口的起因：隔了多久、是不是第一次见面、是不是早上或深夜。
+  static String _openGreetingReason(
+      List<Message> history, DateTime now, DailyMoment? daily) {
+    final buffer = StringBuffer('我刚打开应用，来到你面前。');
+    if (history.isEmpty) {
+      buffer.write('这是我们第一次见面：先打个招呼，用你自己的方式简单介绍一下自己。');
+    } else {
+      final gap = now.difference(history.last.timestamp);
+      buffer.write('我们上一次说话是${DeepSeekApi.gapText(gap)}前。'
+          '像见到人那样先跟我打个招呼，一句就好；');
+      buffer.write(gap >= const Duration(hours: 20)
+          ? '隔了这么久，可以说一句想我了，或者问问我这阵子怎么样。'
+          : '可以接一句上次聊到的事，或者问问我现在在做什么。');
+    }
+    buffer.write(switch (daily) {
+      DailyMoment.morning => '现在是早上，带一句早安。',
+      DailyMoment.lunch => '正是午饭时间，可以顺口问一句吃了没。',
+      DailyMoment.dinner => '正是晚饭时间，可以顺口问一句吃了没。',
+      DailyMoment.night => '已经很晚了，可以提一句这么晚还没睡。',
+      null => '',
+    });
+    return buffer.toString();
+  }
+
+  /// 你说过的一件事快到了、或者刚过去时，她主动开口的起因。
+  static String _followUpReason(
+      MemoryEvent event, EventPhase phase, DateTime now) {
+    final when = MemoryService.whenText(event, now);
+    return phase == EventPhase.ask
+        ? '我之前跟你说过「${event.text}」（$when），这件事现在应该已经结束了，你还没问过我。'
+            '主动问问我结果怎么样、顺不顺利。'
+        : '我之前跟你说过「${event.text}」（$when），就快到了。'
+            '提前关心我一句、给我打打气，不要说教。';
+  }
+
+  Future<void> _speak(ProactiveTrigger trigger, ScreenSnapshot snapshot,
+      Character character, DeepSeekApi api,
+      {String? detail, Future<void> Function()? onSpoken}) async {
+    _proactiveRunning = true;
+    final startedAt = _clock();
+    // 一次性的起因用掉就清，免得同一件事说两遍
+    switch (trigger) {
+      case ProactiveTrigger.returned:
+        _returnedAt = null;
+      case ProactiveTrigger.appSwitch:
+        _appSwitchedAt = null;
+      case ProactiveTrigger.longSession:
+        _lastRestReminderAt = startedAt;
+      case ProactiveTrigger.lateNight:
+        _lastLateNightAt = startedAt;
+      default:
+        break;
+    }
+    try {
+      Uint8List? image;
+      final vision = _visionOf();
+      if (vision != null && _mode.watchesScreen) {
+        if (_sameModel(api, vision)) {
+          image = await sense.captureForChat(_effective);
+        } else {
+          // 语言模型看不到截图：开口前让识图模型再看一眼，记进下面的情境里
+          await sense.lookNow(_effective, _detailedLook(vision));
+        }
+      }
+      final spoken = await _sayUnprompted(
+        character,
+        api,
+        // 普通聊天下不把“在打游戏”这类屏幕状态写进提示词
+        reason: ProactivePolicy.reasonText(trigger,
+            _mode.watchesScreen ? snapshot.mode : ScreenMode.normal,
+            working: _mode == CompanionMode.work, detail: detail),
+        insist: ProactivePolicy.insists(trigger),
+        image: image,
+        startedAt: startedAt,
+      );
+      _jitter = _random.nextDouble();
+      if (spoken) {
+        _lastProactiveAt = _clock();
+        _ignoredCount++;
+        await onSpoken?.call();
+      } else {
+        _lastDeclinedAt = _clock();
+      }
+    } catch (error) {
+      debugPrint('[Companion] proactive failed: $error');
+      // 出错也按“这次不说”处理，避免每 5 秒重试一次
+      _lastDeclinedAt = _clock();
+    } finally {
+      _proactiveRunning = false;
+    }
+  }
+
+  /// 让她自己说一句（主动搭话、摸头戳脸的反应都走这里）：问模型、存进聊天记录、
+  /// 交给主页表现出来。真的说了返回 true。
+  Future<bool> _sayUnprompted(
+    Character character,
+    DeepSeekApi api, {
+    required String reason,
+    required DateTime startedAt,
+    bool insist = false,
+    bool touch = false,
+    Uint8List? image,
+  }) async {
+    final result = await api.proactiveMessage(
+      character: character,
+      history: storage.getMessages(character.id),
+      situation: buildSituation(character.id),
+      reason: reason,
+      recentLines: List.of(_recentLines),
+      imageJpeg: image,
+      seesScreen: _seesScreen,
+      insist: insist,
+      touch: touch,
+    );
+    final now = _clock();
+    final currentHost = host;
+    final reply = result['reply']?.trim() ?? '';
+    // 等模型的这一两秒里情况可能变了：你开始说话、切了角色、进了专注模式
+    if (result['speak'] != 'true' ||
+        reply.isEmpty ||
+        currentHost == null ||
+        currentHost.companionBusy ||
+        currentHost.companionUserTyping ||
+        currentHost.companionMuted ||
+        currentHost.companionCharacter?.id != character.id ||
+        (_lastUserMessageAt?.isAfter(startedAt) ?? false)) {
+      return false;
+    }
+    final message = Message(
+      id: '${now.millisecondsSinceEpoch}_ai_pro',
+      characterId: character.id,
+      role: 'assistant',
+      content: reply,
+      timestamp: now,
+      // 还在生你的气时不会突然笑着来找你
+      emotion: moodEmotion(character.id, result['emotion'] ?? 'neutral', ''),
+      action: result['action'],
+    );
+    await storage.addMessage(message);
+    _lastAssistantAt = now;
+    _recentLines.add(reply);
+    if (_recentLines.length > 5) _recentLines.removeAt(0);
+    await currentHost.deliverProactive(message);
+    // 她这句话里提到了哪件记挂的事，就算关心过了
+    if (_settings.memory) {
+      unawaited(memory
+          .markMentioned(character.id, reply)
+          .catchError((Object error) {
+        debugPrint('[Companion] mark mentioned failed: $error');
+      }));
+    }
+    return true;
+  }
+
+  /// 你摸了摸她的头、戳了戳她的脸（页面上已经先做了表情和小动作）：让她按自己的性格回一句。
+  /// 太频繁、她正忙、关了这个开关时只有画面上的反应，不说话。[kind] 是 `pat` 或 `poke`，
+  /// [count] 是这一小会儿里连着碰了几下。
+  Future<void> reactToTouch(String kind, int count) async {
+    if (!_started) return;
+    // 摸摸头：心情好一点、亲近一点（关了回话也算）
+    final touched = host?.companionCharacter;
+    if (touched != null && _settings.moods && (kind == 'pat' || kind == 'poke')) {
+      unawaited(mood
+          .afterTouch(touched.id, kind)
+          .then((_) => notifyListeners())
+          .catchError((Object error) {
+        debugPrint('[Companion] mood after touch failed: $error');
+      }));
+    }
+    if (!_settings.touchReplies || _proactiveRunning) return;
+    final currentHost = host;
+    final api = _apiOf();
+    final character = currentHost?.companionCharacter;
+    if (currentHost == null || api == null || character == null) return;
+    if (windowHidden ||
+        currentHost.companionBusy ||
+        currentHost.companionMuted ||
+        currentHost.companionUserTyping) {
+      return;
+    }
+    final many = count >= 3;
+    final reason = switch (kind) {
+      'pat' => many ? '我一直在摸你的头，已经摸了好几下了。' : '我刚刚伸手摸了摸你的头。',
+      'poke' => many ? '我连着戳了你的脸好几下。' : '我刚刚用手指戳了戳你的脸。',
+      _ => null,
+    };
+    if (reason == null) return;
+    final startedAt = _clock();
+    final last = _lastTouchReplyAt;
+    if (last != null && startedAt.difference(last) < touchReplyGap) return;
+    _lastTouchReplyAt = startedAt;
+    _proactiveRunning = true;
+    try {
+      await _sayUnprompted(character, api,
+          reason: reason, startedAt: startedAt, insist: true, touch: true);
+    } catch (error) {
+      debugPrint('[Companion] touch reply failed: $error');
+    } finally {
+      _proactiveRunning = false;
+    }
+  }
+
+  static const _weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+
+  String _modeText(ScreenSnapshot snapshot) {
+    final app = ScreenJournal.friendlyName(snapshot.foreground.process);
+    return switch (snapshot.mode) {
+      ScreenMode.gaming => '在打游戏（$app）',
+      ScreenMode.watching => '在全屏看视频（$app）',
+      ScreenMode.quiet => '在开会或通话（$app）',
+      ScreenMode.away => '不在电脑前',
+      ScreenMode.normal => snapshot.foreground.isSelf ? '正看着你这边' : '在用$app',
+    };
+  }
+
+  /// “此刻的情况”：时间、她看到的屏幕、她记得的事。放进提示词的第二条系统消息。
+  String buildSituation(String characterId) {
+    final now = _clock();
+    final buffer = StringBuffer()
+      ..writeln('=== 此刻的情况（只有你知道，不要照着念出来）===')
+      ..writeln('现在是 ${now.month}月${now.day}日 星期${_weekdays[now.weekday - 1]} '
+          '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}。');
+    // 聊天记录里看不出隔了多久：久没说话时告诉她，免得把几小时前的话当成刚才
+    final history = storage.getMessages(characterId);
+    if (history.isNotEmpty) {
+      final gap = now.difference(history.last.timestamp);
+      if (gap >= DeepSeekApi.quietGap) {
+        buffer.writeln('我们上一次说话是${DeepSeekApi.gapText(gap)}前。');
+      }
+    }
+    // 你在设置的「关于你」里填的：名字、她怎么叫你、生日、在一起的日子
+    try {
+      final about = UserProfile.load(storage).describe(now);
+      if (about.isNotEmpty) buffer.writeln(about);
+    } catch (error) {
+      debugPrint('[Companion] user profile unavailable: $error');
+    }
+    final snapshot = sense.last;
+    if (!_seesScreen) buffer.writeln(notWatchingNote);
+    final character = storage.getCharacter(characterId);
+    // 屏幕上的事只在工作陪伴、游戏陪伴里才告诉她
+    if (_seesScreen && snapshot != null) {
+      buffer.writeln(_mode.brief);
+      if (_mode == CompanionMode.game &&
+          _settings.gameNeedsName &&
+          _settings.openMic &&
+          character != null) {
+        buffer.writeln('我开着麦打游戏，也会跟队友说话；'
+            '喊你「${CharacterNames.nameOf(character)}」或者正接着你的话说时，才是在跟你说。');
+      }
+      final lines = journal.render(now);
+      if (lines.isNotEmpty) {
+        buffer
+          ..writeln('你能看到我的电脑屏幕。我最近在做的事（按时间先后）：')
+          ..writeln(lines);
+      }
+      buffer.writeln('我现在${_modeText(snapshot)}。');
+    }
+    if (windowHidden) buffer.writeln('你现在没有出现在屏幕上，我只能听到你的声音。');
+    // 她自己的生活和心情
+    if (_settings.dailyLife && character != null) {
+      buffer
+        ..writeln()
+        ..writeln(DailyLife.describe(character, now));
+    }
+    if (_settings.moods) {
+      buffer
+        ..writeln()
+        ..writeln(MoodService.describe(
+            mood.load(characterId, history: history), now));
+    }
+    if (_settings.memory) {
+      // 你说过要发生的事：快到的、刚过去还没问过的
+      final plans = memory.renderEvents(characterId, now);
+      if (plans.isNotEmpty) {
+        buffer
+          ..writeln()
+          ..writeln(plans);
+      }
+      final remembered = memory.render(characterId);
+      if (remembered.isNotEmpty) {
+        buffer
+          ..writeln()
+          ..writeln(remembered);
+      }
+    }
+    buffer.write(_seesScreen
+        ? '可以自然地结合这些情况说话，但不要每句都提屏幕，也不要复述窗口标题。'
+        : '可以自然地结合这些情况说话。');
+    return buffer.toString();
+  }
+
+  /// 她现在能不能看到屏幕：开着工作陪伴或游戏陪伴，并且没有暂停。
+  bool get _seesScreen => _mode.watchesScreen && !_settings.paused;
+
+  /// 看不到屏幕时补给她的说明：聊天记录里以前看着屏幕说的话都是当时的事。
+  static const notWatchingNote = '你现在看不到我的电脑屏幕。'
+      '聊天记录里你以前看着屏幕说过的那些（游戏比分、画面、窗口、视频）都是当时的事，已经过去了；'
+      '我没提起就别再说，也别猜我现在在做什么。';
+
+  /// 说到屏幕时才会用的词，一出现就算在问屏幕。
+  static final _screenWords = RegExp(
+      r'屏幕|画面|截图|帮我看|看得到|看到了吗|这局|这把|这关|这题|这段|这句|报错'
+      r'|左上|右上|左下|右下|左边|右边|左侧|右侧|顶部|底部|角落|任务栏|弹窗|窗口|按钮|图标|标签页'
+      r'|第[一二三四五六七八九十百\d]+行|这行|那行|这一行|写的什么|写着|显示的|什么字');
+
+  /// “这个 / 这是 / 这里”“怎么样 / 怎么办 / 什么意思”单独出现不算在问屏幕
+  /// （“这个周末去哪”“明天面试怎么办”）：要么前面是“你看 / 看看”，要么是在问“这个……是什么 / 怎么办”。
+  /// 原来这些词单独出现就算，工作陪伴里随口一句话都会截高清图，回答还会跑到屏幕上去。
+  static final _screenPointing = RegExp(
+      r'(你看|看看|看一下|看下)[^，。！？,.!?]{0,4}[这那]'
+      r'|(这个|这是|这里|这儿|这边|这块)(?!周|月|星期|礼拜|时候|年|假期|季|学期|人|事)'
+      r'[^，。！？,.!?]{0,10}'
+      r'(什么|啥|怎么办|怎么弄|怎么改|怎么回事|对不对|对吗|怎么样|为什么|为啥|哪里错)');
+
+  /// 这一轮你在问屏幕上的东西、而截图直接附在消息里时，补给她的说明。
+  static const askScreenWithImage = '=== 这句话在问屏幕 ===\n'
+      '我这句话问的是屏幕上的东西，消息里附了一张当前屏幕的高清截图。'
+      '先在截图里找到我说的那块（我提到的位置、窗口、按钮、文字、行号；没说位置就找和问题最相关的部分），'
+      '看清楚再回答：具体说出那里是什么，文字、数字照原样说出来；看不清或找不到就直说，别编。'
+      '这次可以多说几句，150字以内，还是用你平时的口吻。';
+
+  /// 识图模型替她仔细看过之后，补给她的说明。
+  static String askScreenLooked(String answer) => '=== 你刚仔细看了屏幕 ===\n'
+      '我这句话问的是屏幕上的东西，你刚刚凑近仔细看了一眼，看到的是：$answer\n'
+      '用你自己的口吻把我问的那块告诉我：具体、准确，文字和数字照原样说；'
+      '上面没提到的就说没看清，别编。这次可以多说几句，150字以内。';
+
+  static const askScreenMissed = '=== 这句话在问屏幕 ===\n'
+      '我这句话问的是屏幕上的东西，但你这次没看清（可能是不让看的应用，或者截图失败了）。'
+      '老实告诉我没看清，别编。';
+
+  /// 这句话像不像在指屏幕上的东西。
+  static bool mentionsScreen(String text) =>
+      _screenWords.hasMatch(text) || _screenPointing.hasMatch(text);
+
+  /// 用户发消息前调用：返回要附加的情境说明，以及需要时的一张当前截图。
+  Future<ChatPreparation> prepareChat(String userText, String characterId) async {
+    if (!_started) return (context: null, image: null);
+    _lastUserMessageAt = _clock();
+    _ignoredCount = 0;
+    // 你已经先开口了，她不用再打“刚打开应用”的招呼
+    _appOpenedAt = null;
+    Uint8List? image;
+    String? extra;
+    // 你说“记住……”：当场记下，不等攒够一批对话再整理
+    String? remembered;
+    if (_settings.memory) {
+      final content = MemoryService.rememberRequest(userText);
+      if (content != null) {
+        try {
+          await memory.remember(characterId, content);
+          remembered = MemoryService.rememberedNote(content);
+        } catch (error) {
+          debugPrint('[Companion] remember failed: $error');
+        }
+      }
+    }
+    final api = _apiOf();
+    final vision = _visionOf();
+    final asksScreen = mentionsScreen(userText);
+    // 只有开着工作陪伴、游戏陪伴才会看屏幕；打游戏时说的话多半在指画面，每句都看
+    if (api != null &&
+        vision != null &&
+        _mode.watchesScreen &&
+        (_mode == CompanionMode.game || asksScreen)) {
+      // 问到屏幕上的东西时截高清图：按模型会看的像素上限截，小字也能看清
+      final maxPixels = vision.provider.fineCapturePixels;
+      try {
+        if (_sameModel(api, vision)) {
+          image = await sense.captureForChat(_effective,
+              fine: asksScreen, maxPixels: maxPixels);
+          if (asksScreen && image != null) extra = askScreenWithImage;
+        } else if (asksScreen) {
+          // 语言模型看不到截图：让识图模型带着你的原话去看（约 3~5 秒）
+          final answer = await sense.lookCloser(
+              _effective,
+              (jpeg, hint) =>
+                  vision.lookCloser(jpeg, question: userText, hint: hint),
+              maxPixels: maxPixels);
+          extra = answer == null ? askScreenMissed : askScreenLooked(answer);
+        } else {
+          // 打游戏时随口一句：刚看过就直接用记录，否则现看一眼（约 2~3 秒）
+          await sense.lookNow(_effective, _detailedLook(vision),
+              maxAge: const Duration(seconds: 8));
+        }
+      } catch (error) {
+        debugPrint('[Companion] capture for chat failed: $error');
+      }
+    }
+    final situation = buildSituation(characterId);
+    return (
+      context: [situation, if (extra != null) extra, if (remembered != null) remembered]
+          .join('\n\n'),
+      image: image,
+    );
+  }
+
+  /// 她回复完之后调用：记下时间，并在后台按需整理长期记忆。
+  void afterReply(Character character) {
+    if (!_started) return;
+    _lastAssistantAt = _clock();
+    final history = storage.getMessages(character.id);
+    if (_settings.moods) unawaited(_moodAfterReply(character.id, history));
+    final api = _apiOf();
+    if (!_settings.memory || api == null) return;
+    unawaited(_trackPlans(character.id, api, history));
+    unawaited(memory.maybeConsolidate(
+      characterId: character.id,
+      characterName: character.name,
+      messages: history,
+      screenDigest: _settings.paused ? '' : journal.digest(_clock()),
+      complete: _jsonCompleter(api, maxTokens: 1500),
+    ));
+  }
+
+  /// 聊完一轮：按你这句话和她回复的表情改她的心情、涨亲密度。
+  Future<void> _moodAfterReply(String characterId, List<Message> history) async {
+    try {
+      Message? reply, said;
+      for (var i = history.length - 1; i >= 0; i--) {
+        final message = history[i];
+        if (reply == null) {
+          if (!message.isUser) reply = message;
+        } else if (message.isUser) {
+          said = message;
+          break;
+        }
+      }
+      if (reply == null || said == null) return;
+      await mood.afterExchange(characterId,
+          userText: said.content, herEmotion: reply.emotion, history: history);
+      notifyListeners();
+    } catch (error) {
+      debugPrint('[Companion] mood update failed: $error');
+    }
+  }
+
+  /// 她这句话的表情按她现在的心情修一下：还在生你的气时，不会下一句就笑（你在道歉、哄她除外）。
+  String moodEmotion(String characterId, String emotion, String userText) {
+    if (!_started || !_settings.moods) return emotion;
+    return MoodService.filterEmotion(mood.load(characterId), emotion, userText);
+  }
+
+  /// 她现在的心情（页面上表情的底色、待机挑哪个小动作）；没开这个功能、或者没启动时是 null。
+  MoodState? moodOf(String characterId) =>
+      _started && _settings.moods ? mood.load(characterId) : null;
+
+  static JsonCompleter _jsonCompleter(DeepSeekApi api, {required int maxTokens}) =>
+      (system, user) => api.completeText(
+            messages: [
+              {'role': 'system', 'content': system},
+              {'role': 'user', 'content': user},
+            ],
+            maxTokens: maxTokens,
+            json: true,
+          );
+
+  /// 她回完一句之后：你刚才那句话里要是提到了将来的事（“周五面试”），记进日程；
+  /// 她这句回复里已经关心过的事，记成关心过了；过期的清掉。
+  Future<void> _trackPlans(
+      String characterId, DeepSeekApi api, List<Message> history) async {
+    try {
+      await memory.pruneEvents(characterId);
+      Message? reply, said;
+      var previous = '';
+      for (var i = history.length - 1; i >= 0; i--) {
+        final message = history[i];
+        if (reply == null) {
+          if (!message.isUser) reply = message;
+        } else if (said == null) {
+          if (message.isUser) said = message;
+        } else {
+          if (!message.isUser) previous = message.content;
+          break;
+        }
+      }
+      if (said != null) {
+        await memory.noteEvents(
+          characterId: characterId,
+          userText: said.content,
+          previousLine: previous,
+          complete: _jsonCompleter(api, maxTokens: 300),
+        );
+      }
+      if (reply != null) await memory.markMentioned(characterId, reply.content);
+    } catch (error) {
+      debugPrint('[Companion] track plans failed: $error');
+    }
+  }
+
+  /// 点麦克风按钮：没在录就开始，在录就结束并发送。
+  Future<void> toggleMic() async {
+    if (!_started) return;
+    if (voice.state == VoiceInputState.recording) {
+      await voice.pushEnd();
+    } else if (voice.state != VoiceInputState.transcribing) {
+      await voice.pushStart();
+    }
+  }
+
+  bool _disposed = false;
+
+  /// 释放之后还在路上的异步回调（一轮 tick、语音状态变化）不再通知界面。
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+    _overheardTimer?.cancel();
+    for (final subscription in _subscriptions) {
+      unawaited(subscription.cancel());
+    }
+    unawaited(voice.dispose());
+    _mimoAsr.dispose();
+    if (_started) unawaited(bridge.setTray(enabled: false));
+    super.dispose();
+  }
+}
+
+/// 系统能力桥。默认是空实现；真实应用在 `main()` 里换成 Windows 实现。
+final desktopBridgeProvider =
+    Provider<DesktopBridge>((ref) => const NoopDesktopBridge());
+
+final companionControllerProvider =
+    ChangeNotifierProvider<CompanionController>((ref) {
+  return CompanionController(
+    bridge: ref.watch(desktopBridgeProvider),
+    storage: ref.watch(storageServiceProvider),
+    apiOf: () => ref.read(llmApiProvider),
+    visionOf: () => ref.read(visionApiProvider),
+    autoPlayOf: () => ref.read(autoPlayVoiceProvider),
+  );
+});
