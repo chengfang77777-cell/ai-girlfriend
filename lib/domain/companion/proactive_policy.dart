@@ -92,6 +92,10 @@ class ProactiveInput {
     this.appOpenedAt,
     this.dailyDue = false,
     this.followUpDue = false,
+    this.allowWatching = false,
+    this.activeScreenCompanion = false,
+    this.proactiveMinSeconds,
+    this.proactiveMaxSeconds,
   });
 
   final DateTime now;
@@ -139,6 +143,16 @@ class ProactiveInput {
 
   /// 有一件你说过的事该关心或该问结果了
   final bool followUpDue;
+
+  /// 看剧陪伴下允许在全屏视频场景主动搭话（游戏/看剧高频陪聊开启）。
+  final bool allowWatching;
+
+  /// 游戏陪伴与看剧陪伴下的高频看屏互动节奏（22~34 秒即可围绕画面找话说）。
+  final bool activeScreenCompanion;
+
+  /// 用户自定义（并按角色性格系数缩放后）的主动开口间隔区间（秒）。
+  final int? proactiveMinSeconds;
+  final int? proactiveMaxSeconds;
 }
 
 /// 主动搭话的时机策略：先由这些本地规则挑出时机，再把“说不说、说什么”
@@ -184,9 +198,9 @@ class ProactivePolicy {
   /// 返回这一刻的开口起因；不该开口时返回 null。
   ProactiveTrigger? decide(ProactiveInput input) {
     if (input.muted || input.busy) return null;
-    // 开会、看全屏视频、人不在：一律不打扰
+    // 开会、人不在：一律不打扰；全屏视频仅在明确开启「看剧陪伴」时主动陪聊
     if (input.mode == ScreenMode.quiet ||
-        input.mode == ScreenMode.watching ||
+        (input.mode == ScreenMode.watching && !input.allowWatching) ||
         input.mode == ScreenMode.away) {
       return null;
     }
@@ -202,30 +216,62 @@ class ProactivePolicy {
       return ProactiveTrigger.appOpen;
     }
 
-    // 刚启动先安静一分钟
-    if (now.difference(input.sessionStartedAt) < const Duration(minutes: 1) &&
+    final hasCustomRange =
+        input.proactiveMinSeconds != null && input.proactiveMaxSeconds != null;
+    final customMin =
+        hasCustomRange ? input.proactiveMinSeconds!.clamp(8, 600) : 0;
+    final customMax =
+        hasCustomRange ? input.proactiveMaxSeconds!.clamp(customMin, 600) : 0;
+    final double customScale = !hasCustomRange || input.activeScreenCompanion
+        ? 1.0
+        : input.ignoredCount <= 0
+            ? 1.0
+            : input.ignoredCount == 1
+                ? 1.35
+                : 1.8;
+
+    // 刚启动或刚切换陪伴：自定义秒数下预热 8~15 秒即可进入正常陪伴节奏
+    final warmup = hasCustomRange
+        ? Duration(seconds: customMin.clamp(8, 15))
+        : input.activeScreenCompanion
+            ? const Duration(seconds: 15)
+            : const Duration(minutes: 1);
+    if (now.difference(input.sessionStartedAt) < warmup &&
         input.returnedAt == null) {
       return null;
     }
     // 你们正聊着，不插话
-    if (lastUser != null &&
-        now.difference(lastUser) < const Duration(seconds: 45)) {
+    final chatCooldown = hasCustomRange
+        ? Duration(seconds: customMin.clamp(8, 20))
+        : input.activeScreenCompanion
+            ? const Duration(seconds: 15)
+            : const Duration(seconds: 45);
+    if (lastUser != null && now.difference(lastUser) < chatCooldown) {
       return null;
     }
     final lastAssistant = input.lastAssistantAt;
     if (lastAssistant != null &&
-        now.difference(lastAssistant) < const Duration(seconds: 45)) {
+        now.difference(lastAssistant) < chatCooldown) {
       return null;
     }
 
-    final gap = minGap(input.talkativeness, input.ignoredCount);
+    final gap = hasCustomRange
+        ? Duration(seconds: (customMin * customScale).round())
+        : input.activeScreenCompanion
+            ? const Duration(seconds: 25)
+            : minGap(input.talkativeness, input.ignoredCount);
+    final declineGap = hasCustomRange
+        ? Duration(seconds: (customMin ~/ 2).clamp(8, 240))
+        : input.activeScreenCompanion
+            ? const Duration(seconds: 15)
+            : gap ~/ 2;
     final lastProactive = input.lastProactiveAt;
     final lastDeclined = input.lastDeclinedAt;
     final gapPassed =
         lastProactive == null || now.difference(lastProactive) >= gap;
-    // 她刚决定过“不说”，隔半个间隔再问她
-    final declinePassed = lastDeclined == null ||
-        now.difference(lastDeclined) >= gap ~/ 2;
+    // 她刚决定过“不说”，隔半个间隔（游戏/看剧 15 秒）再问她
+    final declinePassed =
+        lastDeclined == null || now.difference(lastDeclined) >= declineGap;
     // 这几种起因比其他的宽松：只要求离上次开口超过两分钟
     final shortGapPassed = lastProactive == null ||
         now.difference(lastProactive) >= const Duration(minutes: 2);
@@ -278,14 +324,21 @@ class ProactivePolicy {
       return ProactiveTrigger.appSwitch;
     }
 
-    // 7. 好一阵没说话
+    // 7. 好一阵没说话（支持用户设定的 [min, max] 秒数区间及角色系数）
     var quietSince = input.sessionStartedAt;
     for (final time in [lastUser, lastAssistant, lastProactive]) {
       if (time != null && time.isAfter(quietSince)) quietSince = time;
     }
-    if (now.difference(quietSince) >=
-        silenceThreshold(
-            input.talkativeness, input.ignoredCount, input.jitter)) {
+    final silenceWindow = hasCustomRange
+        ? Duration(
+            seconds: ((customMin + (customMax - customMin) * input.jitter) *
+                    customScale)
+                .round())
+        : input.activeScreenCompanion
+            ? Duration(seconds: (22 + 12 * input.jitter).round())
+            : silenceThreshold(
+                input.talkativeness, input.ignoredCount, input.jitter);
+    if (now.difference(quietSince) >= silenceWindow) {
       return ProactiveTrigger.silence;
     }
     return null;
@@ -314,7 +367,7 @@ class ProactivePolicy {
   /// [working]：用户开着“工作陪伴”。[detail]：[ProactiveTrigger.appOpen]、
   /// [ProactiveTrigger.daily]、[ProactiveTrigger.followUp] 的具体说明，由调用方按当时的情况写好。
   static String reasonText(ProactiveTrigger trigger, ScreenMode mode,
-      {bool working = false, String? detail}) {
+      {bool working = false, bool watching = false, String? detail}) {
     final gaming = mode == ScreenMode.gaming;
     if (working && trigger == ProactiveTrigger.silence) {
       return '我在工作，我们有一阵没说话了。只在值得说的时候开口，说话要短，别打断我的思路；'
@@ -328,10 +381,15 @@ class ProactivePolicy {
       ProactiveTrigger.lateNight => '已经是深夜了，我还在用电脑。',
       ProactiveTrigger.longSession => '我已经连续用电脑一个半小时以上了。',
       ProactiveTrigger.appSwitch => '我刚换到了另一个应用。',
-      ProactiveTrigger.silence => gaming
-          ? '我在打游戏，我们有一阵没说话了。看看现在的画面，像队友一样说一句，要短；'
-              '画面正紧张或者没什么可说的就不说。'
-          : '我们有一阵没说话了。',
+      ProactiveTrigger.silence => watching
+          ? '我们在开「看剧陪伴」一起看视频/电影，你刚看了最新的屏幕画面。'
+              '看到剧情、角色、台词、弹幕或任何好玩的地方就直接主动跟我就画面聊一句，自然简短有共鸣，speak 填 true；'
+              '只有画面完全静止没内容可聊时才不说。'
+          : gaming
+              ? '我在打游戏，你作为搭档正在实时看我的游戏画面。'
+                  '根据屏幕里正在发生的事（操作、战况、血量、地图或搞笑细节）主动挑有意思的点聊一句，短促口语有情绪，遇到想说的就直接说（speak 填 true）；'
+                  '只有在画面完全没变化时才不说。'
+              : '我们有一阵没说话了。按你的角色性格主动找我闲聊一句：可以随口分享个小念头、撒娇、调侃、关心近况或者抛个好玩的话题，自然有活人感，speak 填 true；只有刚聊完还没缓过来时才不说。',
     };
   }
 }

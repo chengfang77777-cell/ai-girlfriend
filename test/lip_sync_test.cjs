@@ -249,3 +249,25 @@ test('reply reaction waits for actual playback and ignores interrupted starts', 
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(reactions,['reply-1']);
 });
+
+test('formant bands distinguish /a/, /u/, and /i/ Mandarin vowel spectra accurately', () => {
+  const binOf = hz => Math.round(hz / (48000 / 1024));
+  const formantSpec = pairs => {
+    const data = new Float32Array(512).fill(-Infinity);
+    for (const [hz, db] of pairs) data[binOf(hz)] = db;
+    return data;
+  };
+  const driveVowel = pairs => {
+    const d = lipSync.createDriver();
+    let w;
+    const s = formantSpec(pairs);
+    for (let i = 0; i < 30; i++) w = d.update(pcm(0.11), s, 48000, 1 / 60);
+    return w;
+  };
+  const aVowel = driveVowel([[820, -18], [1350, -21]]);
+  const uVowel = driveVowel([[340, -18], [760, -24]]);
+  const iVowel = driveVowel([[310, -24], [2500, -18], [3200, -22]]);
+  assert.ok(aVowel.aa > aVowel.ou && aVowel.aa > aVowel.ih, JSON.stringify(aVowel));
+  assert.ok(uVowel.ou > uVowel.aa && uVowel.ou > uVowel.ih, JSON.stringify(uVowel));
+  assert.ok(iVowel.ih > iVowel.aa && iVowel.ih > iVowel.ou, JSON.stringify(iVowel));
+});

@@ -97,6 +97,8 @@ class SpeechFeed {
 
   final _filter = SpokenTextFilter();
   final _raw = StringBuffer();
+  final _pendingText = StringBuffer();
+  static final _clauseBreak = RegExp(r'[，。！？!?…～；;、\n]$');
 
   /// 整理好、要念的文字，按送进来的先后。合成失败换一条连接重试时，从头再送一遍。
   final List<String> _pieces = [];
@@ -121,19 +123,33 @@ class SpeechFeed {
   /// 这句话播完（或失败、被打断）时完成。
   Future<void> get done => _done.future;
 
+  void _commitPending() {
+    if (_pendingText.isEmpty) return;
+    var chunk = _pendingText.toString();
+    _pendingText.clear();
+    if (_pieces.isEmpty) chunk = chunk.trimLeft();
+    if (chunk.isEmpty) return;
+    _pieces.add(chunk);
+    _flush();
+  }
+
   void add(String delta) {
     if (_finished || _cancelled || delta.isEmpty) return;
     _raw.write(delta);
     var text = _filter.feed(delta);
-    if (_pieces.isEmpty) text = text.trimLeft();
+    if (_pieces.isEmpty && _pendingText.isEmpty) text = text.trimLeft();
     if (text.isEmpty) return;
-    _pieces.add(text);
-    _flush();
+    _pendingText.write(text);
+    // 攒满一个短句或超过 10 个字再送给流式合成，避免单字微帧导致服务端断续切句。
+    if (_pendingText.length >= 10 || _clauseBreak.hasMatch(text)) {
+      _commitPending();
+    }
   }
 
   void finish() {
     if (_finished || _cancelled) return;
     _finished = true;
+    _commitPending();
     _session?.finish();
   }
 

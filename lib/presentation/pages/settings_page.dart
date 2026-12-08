@@ -12,6 +12,7 @@ import '../../data/backup_service.dart';
 import '../../data/deepseek_api.dart';
 import '../../data/doubao_tts.dart';
 import '../../data/llm_provider.dart';
+import '../../data/preset_characters.dart';
 import '../../data/qwen_tts.dart' show QwenTts;
 import '../../data/speech_engine.dart';
 import '../../data/speech_recognizer.dart';
@@ -641,6 +642,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final provider = ref.watch(llmProviderProvider);
     final vision = ref.watch(visionProviderProvider);
     final visionReady = ref.watch(visionApiProvider) != null;
+    final character = ref.watch(currentCharacterProvider);
     final storage = ref.read(storageServiceProvider);
     final usage = UsageMeter(storage).today();
     final colorScheme = Theme.of(context).colorScheme;
@@ -687,10 +689,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             onChanged: (value) =>
                 update(settings.copyWith(gameShotSeconds: value)),
           ),
+          _shotIntervalTile(
+            icon: Icons.live_tv_outlined,
+            label: '看剧陪伴',
+            seconds: settings.watchShotSeconds,
+            vision: vision,
+            onChanged: (value) =>
+                update(settings.copyWith(watchShotSeconds: value)),
+          ),
           SwitchListTile(
             secondary: const Icon(Icons.chat_bubble_outline_rounded),
             title: const Text('主动搭话'),
-            subtitle: const Text('你不说话时她会挑时机先开口；开会、全屏看视频、陪学专注时不打扰'),
+            subtitle: const Text('你不说话时她会挑时机先开口；开会、陪学专注时不打扰，游戏与看剧模式会主动陪聊'),
             value: settings.proactive,
             onChanged: (value) => update(settings.copyWith(proactive: value)),
           ),
@@ -725,10 +735,26 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ],
               selected: {settings.talkativeness},
               onSelectionChanged: settings.proactive
-                  ? (value) =>
-                      update(settings.copyWith(talkativeness: value.first))
+                  ? (value) {
+                      final level = value.first;
+                      final (minSec, maxSec) =
+                          CompanionSettings.presetRangeForTalkativeness(level);
+                      update(settings.copyWith(
+                        talkativeness: level,
+                        proactiveMinSeconds: minSec,
+                        proactiveMaxSeconds: maxSec,
+                      ));
+                    }
                   : null,
             ),
+          ),
+          _proactiveIntervalTile(
+            settings: settings,
+            character: character,
+            onChanged: (minSec, maxSec) => update(settings.copyWith(
+              proactiveMinSeconds: minSec,
+              proactiveMaxSeconds: maxSec,
+            )),
           ),
           SwitchListTile(
             secondary: const Icon(Icons.sports_esports_outlined),
@@ -969,6 +995,63 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ),
         Text('画面没变化时不上传$cost'),
       ]),
+    );
+  }
+
+  /// 一行主动搭话间隔双端拖动条（秒）：控制最小到最大随机开口区间。
+  Widget _proactiveIntervalTile({
+    required CompanionSettings settings,
+    required Character? character,
+    required void Function(int minSeconds, int maxSeconds) onChanged,
+  }) {
+    const minBound = CompanionSettings.minProactiveSeconds;
+    const maxBound = CompanionSettings.uiMaxProactiveSeconds;
+    final rawStart = settings.proactiveMinSeconds.clamp(minBound, maxBound);
+    final rawEnd = settings.proactiveMaxSeconds.clamp(rawStart, maxBound);
+    final values = RangeValues(rawStart.toDouble(), rawEnd.toDouble());
+
+    final characterHint = character == null
+        ? '聊天、游戏、看剧模式下均会在这个区间内找时机主动开口（工作模式保持安静）'
+        : () {
+            final (effMin, effMax) = PresetCharacters.effectiveProactiveRange(
+              character.id,
+              settings.proactiveMinSeconds,
+              settings.proactiveMaxSeconds,
+            );
+            final displayName = CharacterNames.nameOf(character);
+            final trait = PresetCharacters.chattinessLabelOf(character.id);
+            return '聊天、游戏、看剧模式下在区间内随机主动开口；当前角色「$displayName」$trait，实际约 $effMin ~ $effMax 秒';
+          }();
+
+    return ListTile(
+      leading: const Icon(Icons.timer_outlined),
+      title: Text(
+          '主动开口间隔：${settings.proactiveMinSeconds} ~ ${settings.proactiveMaxSeconds} 秒'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          RangeSlider(
+            values: values,
+            min: minBound.toDouble(),
+            max: maxBound.toDouble(),
+            divisions: (maxBound - minBound) ~/ 5,
+            labels: RangeLabels('$rawStart 秒', '$rawEnd 秒'),
+            onChanged: settings.proactive
+                ? (next) {
+                    final nextMin =
+                        next.start.round().clamp(minBound, maxBound);
+                    final nextMax =
+                        next.end.round().clamp(nextMin, maxBound);
+                    if (nextMin != settings.proactiveMinSeconds ||
+                        nextMax != settings.proactiveMaxSeconds) {
+                      onChanged(nextMin, nextMax);
+                    }
+                  }
+                : null,
+          ),
+          Text(characterHint),
+        ],
+      ),
     );
   }
 

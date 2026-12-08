@@ -696,3 +696,81 @@
 ## 2026-11-21 19:02:45
 
 - 用户关闭旧进程后重新执行 `flutter build windows --release` 成功（用时 28.9 秒），生成最新正式版 [ai_girlfriend.exe](file:///D:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)（179,200 字节，`2026/11/21 19:02:36`）。
+
+## 2026-11-21 19:14:46
+
+### 41. Git 提交 version 3.1(fix some bugs)（用户授权执行）
+
+- 按用户指令在分支 `dev_cf` 完成本地提交 `c4f415d7386640c952cd1dd39f67b35bb57b605f`（短哈希 `c4f415d`），提交说明 `version 3.1(fix some bugs)`，未执行推送（no push）。
+- 本次提交涵盖 **73 个文件**（`+11649 / -7730` 行），包含 v4 全套升级、瘦身后的离线 VRM 模型与 ONNX Runtime / Silero VAD 资产、以及「移除睡前模式、修复说话卡顿、丝滑设置与人物页转场」三项优化；提交前已扫描 `git diff` 确认无敏感密钥泄露（本条提交日志写入于 `c4f415d` 之后）。
+
+
+## 2026-11-21 19:25:58
+
+### 42. 五项视听与表情动作拟真精调 + DSP 客观自检验收
+
+- **1. 重构离线环境白噪音合成器并完成 DSP 客观验收**（[assets/web/js/ambient-noise.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/ambient-noise.js)、[test/ambient_noise_test.cjs](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/ambient_noise_test.cjs)）：
+  - 根因：原版将 3 秒单声道粉噪直接循环并通过单个固定 `BiquadFilter` 滤出各音轨，缺少立体声宽度、无缝首尾拼接与分层自然声学纹理，导致听感单薄生硬。
+  - 修复：重制为 10 秒真立体声无缝交叉重叠循环（`overlapSpliceLoop` 等功率余弦拼接 + `softWarmth` 软限幅），为 5 条音轨分别构造多层次声音设计——`rain`（低中频远雨底噪 + 檐叶滴水微粒脉冲 + 阵雨呼吸调制）、`fireplace`（深沉壁炉轰鸣 + 炉膛气流 LFO + 干燥木柴炸裂爆音）、`ocean`（双相位不对称波浪推涌 + 动态低通扫频碎浪泡沫）、`cafe`（室内暖声底 + 三共振峰模糊人声交谈起伏 + 稀疏瓷杯轻碰泛音）、`forest`（林间树冠风声与叶片沙沙响应 + 稀疏柔和远景鸟鸣）。
+  - 客观 DSP 自检：`rain`/`fireplace`/`ocean`/`cafe`/`forest` 全部通过无裁剪（峰值 `0.36–0.49`）、均衡响度（RMS `0.067–0.100`）、真立体声去相关（`|corr| < 0.03`）、循环接缝无跳变（`|L[0]-L[N-1]| <= 0.028`）及频谱/动态包络差异化断言（3/3 用例全过）。
+- **2. 优化首字等待缓冲音，消除“嗯…”生硬截断感**（[lib/presentation/pages/home_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)）：
+  - 将 `_thinkingSoundDelay` 从 `2200ms` 放宽至 `2800ms`，触发概率由 `0.6` 降至 `0.45`，避免正常首字稍慢时误插话；并将短促单字 `'嗯…'`/`'唔…'` 替换为拖长且语气柔顺的缓冲表达（`'嗯——，让我想想～'`、`'唔——，我想一下哦～'`、`'嗯——，等我想一想～'`），同步避免豆包单向流因单字加省略号过早切分成生硬短句。
+- **3. 升级四频段共振峰口型校准算法**（[assets/web/js/lip-sync.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/lip-sync.js)、[test/lip_sync_test.cjs](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/lip_sync_test.cjs)）：
+  - 根因：原版将全频段压成单一线性频谱质心 `centroid`，中高低频谐波混合后长期卡在 `aa`，对中文元音 `/u/`、`/i/`、`/a/`、`/o/` 与擦音区分度不足，且 `releaseSeconds = 0.085` 偏慢。
+  - 修复：升级为 4 语音共振峰频带 + 高频擦音抑制（`150–500` / `500–1100` / `1100–2200` / `2200–3800` / `3800–6500 Hz`）分别映射到 `ou`/`oh`/`aa`/`ee`/`ih`，并收紧起止与字间释放常数（`attackSeconds: 0.022`、`releaseSeconds: 0.055`、`shapeSeconds: 0.032`、`fullScaleRms: 0.14`），新增中文元音频谱单元测试并全部 18 项通过。
+- **4. 优化动作回落至待机姿势的丝滑度**（[assets/web/vrm_viewer.html](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/vrm_viewer.html)、[assets/web/js/gesture-library.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/gesture-library.js)）：
+  - 根因：原 `_startFade` 对旧动作施加 `0.5 * fade` 延迟且仅用三阶 `smoothstep` 导致混合归一化中途存在速度拐点；非循环动作须完全停定并等 `finished` 异步切回后才开始 `0.2s`/`0.6s` 淡出。
+  - 修复：升级 `_updateFades` 为 `C²` 连续五次方 `smootherstep` + 正余弦等能量同步交叉淡入（`w_new² + w_old² = 1`），新增 `_earlyReturn` 在非循环动作尾段（`.vrma` 提前至多 `0.42s`、`g:` 提前至多 `0.22s`）无定格无缝切入待机，并将回落淡变时长分别调柔为 `RETURN_IDLE_FADE = 0.85` / `GESTURE_RETURN_FADE = 0.42`；在 [gesture-library.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/gesture-library.js) 中拆分 `bridgeIn` 与更柔缓的 `bridgeOut`（`0.52–1.15s`）收尾。
+- **5. 精调全部 8 种情绪表情配方与自然呼吸微变**（[assets/web/js/emotion-driver.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/emotion-driver.js)）：
+  - 为 `happy`/`shy`/`angry`/`sad`/`surprised`/`refuse`/`thankful` 补入细腻跨通道融合（如 `happy` 搭 `relaxed: .17` 避免单一预设嘴角僵硬、`thankful` 与 `shy` 柔和弯眼、强化 `SPEAKING` 开口让位系数），引入非对称浮现/消散阻尼（浮现 `4.5`、自然回落 `3.0`、切换中立 `5.5`）与 `±3%` 轻柔面部呼吸微动。
+- **全量验证结果**：13 个 Node 脚本共 **107/107 通过**；`flutter analyze lib test` 0 新增告警（维持 10 条既有基线 info/warning）；`flutter test --reporter=compact` **404/404 全部通过**。检测到用户当前正运行 `ai_girlfriend.exe`（PID `39696`），遵照不强杀原则保留当前运行实例，关闭后执行 `flutter build windows --release` 即可覆盖打包体验最新修改。
+
+
+## 2026-11-21 19:54:37
+
+### 43. 实景白噪音替换、流式语音防卡顿深化、回退原生能量 VAD 与游戏/看剧高频陪聊
+
+- **1. 接入免费开源实景立体声白噪音素材**（[assets/web/audio/](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/audio/)、[ambient-noise.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/ambient-noise.js)、[avatar_display.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/widgets/avatar_display.dart)、[pubspec.yaml](file:///d:/AIcursorclaude/ai_girlfriend_vrm/pubspec.yaml)、[test/ambient_noise_test.cjs](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/ambient_noise_test.cjs)）：
+  - 从 Moodist（MIT 源码 / Pixabay・CC0 音源：`rain-on-window.mp3`、`waves.mp3`）与 Blanket（GPL 源码 / Public Domain・CC0 音源：`fireplace.ogg`、`coffee-shop.ogg`、`birds.ogg` + `wind.ogg` 混音）获取实景录音。
+  - 使用 `ffmpeg` 裁剪并做 2.0–3.0 秒等功率正弦交叉重叠拼接（实现无缝循环）及 EBU R128 响度均衡（`loudnorm=I=-18`），转码输出 5 个 44.1kHz 立体声 128kbps MP3（`rain.mp3`、`fireplace.mp3`、`ocean.mp3`、`cafe.mp3`、`forest.mp3`，合计约 1.92MB）。
+  - `ambient-noise.js` 升级为优先 `fetch` + `decodeAudioData` 异步加载并缓存实景 MP3，支持加载中取消防串音，同时保留离线/单测合成回退；`avatar_display.dart` 同步拷贝 `audio/*.mp3` 至本地静态目录。
+- **2. 消除流式语音播放说一半卡顿**（[vrm_viewer.html](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/vrm_viewer.html)、[voice_provider.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/voice_provider.dart)、[home_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)）：
+  - 根因：`SpeechFeed` 原将语言模型逐字流出的 1–2 字微帧直接发送千问 `continue-task`，引起服务端频繁切碎句与句间微小断音；且前端 `playPcm` 初始缓冲仅 240ms、欠载后仅前瞻 40ms 即立即播放，网络抖动时反复出现连续卡顿。
+  - 修复：`SpeechFeed` 增加子句凑句缓冲（遇 `[，。！？!?…～；;、\n]` 或满 10 字才提交一次合成）；`playPcm` 将首帧抖动缓冲增至 650ms、稳态分块增至 180ms，并在欠载时触发 300ms 智能重缓冲（`state.rebuffering`）与 5ms 淡入防爆音；`home_page.dart` 将 `_thinkingSoundDelay` 延后至 3500ms（实测日志常见首字耗时 `2.2–3.0s`，避免在第一句刚写出前插入填充音占线）。
+- **3. 移除 Silero VAD 抗噪模型，恢复平滑 `EnergyVad` 语音采集**（[desktop_bridge.h](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/desktop_bridge.h)、[desktop_bridge.cpp](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/desktop_bridge.cpp)、[windows/runner/CMakeLists.txt](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/CMakeLists.txt)、[windows/CMakeLists.txt](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/CMakeLists.txt)、[voice_input.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/voice_input.dart)、[test/silero_vad_routing_test.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/silero_vad_routing_test.dart)）：
+  - 根因：Silero VAD 对部分轻声/语尾或含方言尾音识别为人声概率偏低，导致弱音节被门控截断、识别少字错字，同时每帧 100ms `waveIn` 回调执行 ONNX 推理拖慢了 `waveInAddBuffer` 归还。
+  - 修复：从 C++ 原生端、CMake / 打包配置及 Dart `VoiceInput` 彻底移除 Silero VAD 推理与 `silero_vad.onnx` / `onnxruntime.dll` 依赖，将 Win32 `kMicBufferCount` 从 `4` 扩增至 `8`，并改为先立即复制并 `waveInAddBuffer` 归还录音缓冲再发 IPC 到 Dart，保留原自适应底噪 `EnergyVad` 保证字音完整送达识别引擎。
+- **4. 升级游戏与看剧模式的主动看屏高频互动**（[companion_mode.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_mode.dart)、[proactive_policy.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/proactive_policy.dart)、[companion_controller.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_controller.dart)、[test/companion_policy_test.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/companion_policy_test.dart)、[test/companion_controller_test.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/companion_controller_test.dart)）：
+  - 根因：原版看剧模式截图间隔长达 90 秒、话多档位仅 1 档，且 `ProactivePolicy.decide()` 默认一刀切拦截了 `ScreenMode.watching`（全屏看剧几乎从不主动说话）；即便是游戏模式也要等待至少 96–144 秒才触发一次。
+  - 修复：看剧模式截图与主动档位均看齐游戏模式（`20s` 看屏间隔、`talkativeness = 3`）；在 `ProactiveInput` 新增 `allowWatching`（看剧陪伴下放行全屏看片开口）与 `activeScreenCompanion`（进入后 15s 预热、25s 最小间隔、22–34s 即结合屏幕内容主动聊一句，且不因未手动回话衰减频率），并强化游戏/看剧提示词“见到想说的就直接开口聊”。
+- **全量验证与构建**：Node 全部 **108/108 通过**（含 5 个 MP3 头校验与异步缓存加载单测）；`flutter analyze lib test` **0 新增问题**；`flutter test --reporter=compact` **405/405 全部通过**；`flutter build windows --release` 在 **49.4s** 内编译通过并打包 5 个实景 MP3 至 [ai_girlfriend.exe](file:///d:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)（已核实不再打包 `silero_vad.onnx`）。
+
+
+## 2026-11-21 20:18:41
+
+### 44. 白噪音原生化改造、麦克风静音/无输入诊断增强与看剧截屏间隔调节
+
+- **1. 修复环境白噪音无法出声（改用 Flutter 原生播放器）**（新增 [ambient_audio_mixer.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/data/ambient_audio_mixer.dart)，调整 [home_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)、[ambient_noise_panel.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/widgets/ambient_noise_panel.dart)、[ambient-noise.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/ambient-noise.js)）：
+  - 根因：原版将白噪音寄宿在 `WebView2` 的 Web Audio `AudioContext` 中：1）在仅由 Flutter 点击开关的桌面窗口里 WebView2 未获得页面内交互极易处于 `suspended` 静音态，叠加 `gain=0.001` 初始化时浏览器时钟未推进；2）打开子页面或游戏/看剧隐藏窗口时 WebView 会被暂停；3）通过 `executeScript` 转调无法确保跨窗口持续播放。
+  - 修复：新增基于工程已有 `audioplayers` 插件的原生多轨混音器 `AmbientAudioMixer`（每条音轨懒创建独立 `AudioPlayer`、`ReleaseMode.loop` 直接播放 `assets/web/audio/*.mp3`），集成独立音量、总音量及定时关闭最后 60 秒线性淡出与自动停止回写；同步修复 [ambient-noise.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/ambient-noise.js) 在 `ctx.state !== 'running'` 时避免锁死 `0.001` 增益。
+- **2. 诊断并完善“说话转不出文字”的提示与 WinMM 队列兼容性**（[desktop_bridge.h](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/desktop_bridge.h)、[voice_input.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/voice_input.dart)）：
+  - 实机复核：查验 `C:\Users\14966\Documents\ai_girlfriend_logs\voice.log`（`20:04:34–20:06:08` 连续 8 次按键说话均记录 `峰值音量 1`、`识别为空`）并用独立 Win32 `winmm.dll` 探针实测当前系统全部 4 个录音设备（含默认设备 `麦克风 (MCHOSE V9 Turbo+)`，系统音量 90%、未系统静音、权限 Allow），底层硬件均返回 `rms=0.49, max=1` 的纯数字零底噪，证实是耳机硬件麦克风静音/开关关闭导致无物理音频进入电脑，而原代码对“峰值音量 ≈ 1 且识别为空”未弹出错误提示造成用户以为转文字失效。
+  - 修复：将 `desktop_bridge.h` 中 `kMicBufferCount` 回调为各 USB 耳机驱动最稳定的 `4`（保留先 `waveInAddBuffer` 归还再发 IPC）；在 `VoiceInput._deliver` 中当按键录音 `>= 0.5s` 但 `peakRms < 15` 且识别为空时，明确通过 `onError` 弹出提示“没收到麦克风声音（峰值音量 X），请检查耳机静音开关或 Windows 默认录音设备”。
+- **3. 新增「看剧陪伴」自定义截屏间隔调节**（[companion_settings.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_settings.dart)、[companion_controller.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_controller.dart)、[settings_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/settings_page.dart)）：
+  - 在 `CompanionSettings` 新增持久化字段 `watchShotSeconds`（默认 20 秒，范围 3–300 秒，`companion_watch_shot_seconds`），`CompanionController.shotInterval` 与 `updateSettings` 热更新同步接入。
+  - 在设置页「工作陪伴」「游戏陪伴」截屏间隔滑块下方新增第三栏「看剧陪伴」截屏间隔滑块（3–300 秒实时估算每张截图成本），并更新「主动搭话」副标题说明。
+- **全量验证与构建**：Node **108/108 通过**；`flutter analyze lib test` **0 新增问题**；`flutter test --reporter=compact` **408/408 全部通过**（含新增 [ambient_audio_mixer_test.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/ambient_audio_mixer_test.dart)、静音麦克风提示单测与 `watchShotSeconds` 持久化/热更新单测）；`flutter build windows --release` 在 **51.3s** 内编译通过（[ai_girlfriend.exe](file:///d:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)，171,520 字节，`2026/11/21 20:18:30`）。
+
+
+## 2026-11-21 20:39:32
+
+### 45. 主动搭话秒数区间拖动条与 7 位角色鲜明性格/话多差异化升级
+
+- **1. 提升主动聊天响应度并新增「主动开口间隔」双端拖动条**（[companion_settings.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_settings.dart)、[proactive_policy.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/proactive_policy.dart)、[companion_controller.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_controller.dart)、[settings_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/settings_page.dart)）：
+  - 在 `CompanionSettings` 新增持久化区间字段 `proactiveMinSeconds` / `proactiveMaxSeconds`（默认 `15 ~ 30` 秒，区间 `10 ~ 600` 秒、UI 拖动范围 `10 ~ 300` 秒，自动夹紧防倒置，`companion_proactive_min_seconds` / `companion_proactive_max_seconds`），与「话多程度」三档（少 `90~180s` / 适中 `30~60s` / 多 `15~30s`）双向联动。
+  - `ProactiveInput` 与 `ProactivePolicy.decide` 新增按秒区间驱动分支：预热 `8~15s`、对话冷却 `8~20s`、温和退避上限 `1.8x`（游戏/看剧模式 `1.0x`），全面接管 `chat`、`game`、`watch` 三种日常/陪伴模式；`work` 模式维持低打扰节奏不变。
+  - 设置页在「话多程度」下方新增双端 `RangeSlider`（10–300 秒、每步 5 秒），实时展示“当前角色实际约 X ~ Y 秒”的主动搭话节奏。
+- **2. 全角色性格立体化改造与角色话多系数分化**（[preset_characters.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/data/preset_characters.dart)、[character.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/models/character.dart)、[deepseek_api.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/data/deepseek_api.dart)）：
+  - 在 `PresetCharacters` 新增 `chattinessFactors` 与 `effectiveProactiveRange`：`preset_05` 治愈邻家「温念」设最高话多系数 **`0.65`**（15~30s 设置下约 10~20s 即主动搭话），`preset_02`「林小满」**`0.72`**，`preset_03`「夏柠」**`0.88`**，`preset_07`「蕾姆」**`0.92`**，`preset_01`「苏晚」**`1.00`**，`preset_04`「沈知意」**`1.15`**，`preset_06`「拉姆」**`1.20`**。
+  - 重写全部 7 位预设角色 `personalityTags` 与 `speakingStyle`（保留每位角色本名确保人设校验与热词识别全过，且未改动 `VoiceProfiles` 音色描述词以避免触发云端语音重建），突出各自专属称呼、语速口癖及看剧/打游戏反应；大幅强化「温念」软萌话多、粘人撒娇且像元气小搭档般的陪伴感（“哥哥快看”“好厉害呀”）；同步在 `Character.buildSystemPrompt` 与 `DeepSeekApi.proactiveMessage` 禁止模型退化成泛用客服套话。
+- **全量验证与构建**：新增 4 项单测覆盖区间持久化夹紧、自定义秒数聊天开口、策略 jitter/温和退避及「温念 vs 沈知意」话多系数对比（经验：通过 `PresetCharacters.getPresets()` 的 `chattinessFactor` 区间在数学上隔离 jitter 上下界，杜绝随机波动引发的测试抖动）。Node **108/108 通过**；`flutter analyze lib test` **0 新增问题**（仅存 10 条既有基线 info/warning）；`flutter test --reporter=compact` **412/412 全部通过**；`flutter build windows --release` 在 **50.2s** 内编译通过（[ai_girlfriend.exe](file:///d:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)，171,520 字节，`2026/11/21 20:39:23`）。

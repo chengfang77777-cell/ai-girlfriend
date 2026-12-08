@@ -597,6 +597,19 @@ class _AvatarDisplayState extends State<AvatarDisplay>
         await _syncAsset('assets/animations/$f', File('${animDir.path}/$f'),
             checkTime: true);
       }
+      // 环境白噪音真实立体声录音素材（按需供 Web Audio fetch 解码循环播放）
+      final audioDir = Directory('${vrmDir.path}/audio');
+      if (!await audioDir.exists()) await audioDir.create(recursive: true);
+      for (final f in const [
+        'rain.mp3',
+        'fireplace.mp3',
+        'ocean.mp3',
+        'cafe.mp3',
+        'forest.mp3',
+      ]) {
+        await _syncAsset('assets/web/audio/$f', File('${audioDir.path}/$f'),
+            checkTime: true);
+      }
       // 强制覆盖 HTML
       final html = await rootBundle.loadString('assets/web/vrm_viewer.html');
       await File('${vrmDir.path}/viewer.html').writeAsString(html);

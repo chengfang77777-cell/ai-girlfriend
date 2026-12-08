@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:ai_girlfriend/data/deepseek_api.dart';
 import 'package:ai_girlfriend/data/desktop_bridge.dart';
 import 'package:ai_girlfriend/data/llm_provider.dart';
+import 'package:ai_girlfriend/data/preset_characters.dart';
 import 'package:ai_girlfriend/domain/companion/companion_controller.dart';
 import 'package:ai_girlfriend/domain/companion/companion_mode.dart';
 import 'package:ai_girlfriend/domain/companion/companion_settings.dart';
@@ -22,13 +23,14 @@ class FakeHost implements CompanionHost {
   bool muted = false;
   bool speaking = false;
   bool typing = false;
+  Character character = testCharacter;
   final delivered = <Message>[];
   final voiceTexts = <String>[];
   final notices = <String>[];
   int interruptions = 0;
 
   @override
-  Character? get companionCharacter => testCharacter;
+  Character? get companionCharacter => character;
   @override
   bool get companionBusy => busy;
   @override
@@ -93,7 +95,9 @@ void main() {
       bool dailyMoments = false,
       bool dailyLife = false,
       bool moods = false}) async {
-    await (settings ?? const CompanionSettings())
+    await (settings ??
+            const CompanionSettings(
+                proactiveMinSeconds: 480, proactiveMaxSeconds: 600))
         .copyWith(
             greetOnOpen: greetOnOpen,
             dailyMoments: dailyMoments,
@@ -370,7 +374,7 @@ void main() {
   });
 
   test('游戏陪伴：三秒后藏起来，像队友一样勤，每句话都带画面；退出后回来', () async {
-    await create();
+    await create(settings: const CompanionSettings());
     expect(await controller.setMode(CompanionMode.game), isTrue);
     expect(controller.watchingScreen, isTrue);
     expect(bridge.visibility, isEmpty, reason: '先留三秒给提示');
@@ -541,14 +545,22 @@ void main() {
     });
 
     test('截图间隔限制在 3~300 秒，并且存得住', () async {
-      const settings =
-          CompanionSettings(workShotSeconds: 45, gameShotSeconds: 8);
+      const settings = CompanionSettings(
+          workShotSeconds: 45, gameShotSeconds: 8, watchShotSeconds: 12);
       await settings.save(storage);
       final loaded = CompanionSettings.load(storage);
       expect(loaded.workShotSeconds, 45);
       expect(loaded.gameShotSeconds, 8);
+      expect(loaded.watchShotSeconds, 12);
       expect(loaded.copyWith(gameShotSeconds: 1).gameShotSeconds, 3);
+      expect(loaded.copyWith(watchShotSeconds: 9999).watchShotSeconds, 300);
       expect(loaded.copyWith(workShotSeconds: 9999).workShotSeconds, 300);
+
+      await createSplit(settings: loaded);
+      await controller.setMode(CompanionMode.watch);
+      expect(controller.shotInterval, const Duration(seconds: 12));
+      await controller.updateSettings(loaded.copyWith(watchShotSeconds: 30));
+      expect(controller.shotInterval, const Duration(seconds: 30));
     });
   });
 
@@ -1082,5 +1094,98 @@ void main() {
     ]) {
       expect(CompanionController.mentionsScreen(text), isFalse, reason: text);
     }
+  });
+
+  test('游戏和看剧模式均按 20 秒节奏看屏幕并频繁围绕画面主动聊天', () async {
+    await create(settings: const CompanionSettings(hideInFullscreen: false));
+    nextReply = {
+      'speak': true,
+      'reply': '这波反杀太帅了！',
+      'emotion': 'happy',
+      'action': 'talk'
+    };
+    expect(await controller.setMode(CompanionMode.watch), isTrue);
+    expect(controller.shotInterval, const Duration(seconds: 20));
+
+    // 全屏看剧下也照常在 30 秒内主动开口一次
+    bridge.foreground = const ForegroundInfo(
+        title: '热播剧第12集', process: 'bilibili.exe', fullscreen: true);
+    await tick(advance: const Duration(seconds: 30));
+    expect(host.delivered, hasLength(1));
+    expect(host.delivered.single.content, '这波反杀太帅了！');
+
+    // 再切游戏模式：连续 30 秒也能再次结合画面主动聊
+    await tick(advance: const Duration(seconds: 1));
+    expect(await controller.setMode(CompanionMode.game), isTrue);
+    expect(controller.shotInterval, const Duration(seconds: 20));
+    await tick(advance: const Duration(seconds: 30));
+    expect(host.delivered, hasLength(2));
+  });
+
+  test('主动开口间隔设置持久化与范围夹紧', () async {
+    const settings = CompanionSettings(
+      proactiveMinSeconds: 20,
+      proactiveMaxSeconds: 45,
+    );
+    await settings.save(storage);
+    final loaded = CompanionSettings.load(storage);
+    expect(loaded.proactiveMinSeconds, 20);
+    expect(loaded.proactiveMaxSeconds, 45);
+
+    // 低于最小值、或下限大于上限时自动夹紧整理
+    final clamped = loaded.copyWith(
+      proactiveMinSeconds: 2,
+      proactiveMaxSeconds: 5,
+    );
+    expect(clamped.proactiveMinSeconds, CompanionSettings.minProactiveSeconds);
+    expect(clamped.proactiveMaxSeconds, CompanionSettings.minProactiveSeconds);
+
+    final reversed = loaded.copyWith(
+      proactiveMinSeconds: 90,
+      proactiveMaxSeconds: 40,
+    );
+    expect(reversed.proactiveMinSeconds, 90);
+    expect(reversed.proactiveMaxSeconds, 90);
+  });
+
+  test('自定义主动间隔拖动条控制普通聊天开口频率', () async {
+    await create(
+      settings: const CompanionSettings(
+        proactiveMinSeconds: 15,
+        proactiveMaxSeconds: 25,
+      ),
+    );
+    await tick(advance: const Duration(seconds: 10));
+    expect(host.delivered, isEmpty, reason: '未满 15 秒最小间隔不开口');
+    await tick(advance: const Duration(seconds: 20));
+    expect(host.delivered, hasLength(1), reason: '超过 25 秒上限必已主动开口');
+  });
+
+  test('角色话多系数生效：邻家小妹比知性御姐更快主动开口', () async {
+    final presets = {
+      for (final c in PresetCharacters.getPresets()) c.id: c,
+    };
+    final wenNian = presets['preset_05']!;
+    final shenZhiyi = presets['preset_04']!;
+    const sharedSettings = CompanionSettings(
+      proactiveMinSeconds: 30,
+      proactiveMaxSeconds: 36,
+    );
+
+    // 邻家小妹（系数 0.65 -> 20~23 秒）：25 秒时必开口
+    host.character = wenNian;
+    await create(settings: sharedSettings);
+    await tick(advance: const Duration(seconds: 25));
+    expect(host.delivered, hasLength(1), reason: '邻家小妹温念更话多粘人');
+    live?.dispose();
+
+    // 知性御姐（系数 1.15 -> 35~41 秒）：25 秒仍克制安静，45 秒再开口
+    host = FakeHost()..character = shenZhiyi;
+    bodies.clear();
+    await create(settings: sharedSettings);
+    await tick(advance: const Duration(seconds: 25));
+    expect(host.delivered, isEmpty, reason: '知性御姐沈知意节奏更从容');
+    await tick(advance: const Duration(seconds: 20));
+    expect(host.delivered, hasLength(1));
   });
 }

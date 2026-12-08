@@ -94,7 +94,7 @@ class AmbientNoiseSheet extends StatelessWidget {
                     const SizedBox(width: 8),
                     const Expanded(
                       child: Text(
-                        '环境白噪音混音（离线合成）',
+                        '环境白噪音混音',
                         style: TextStyle(
                             fontSize: 16, fontWeight: FontWeight.w600),
                       ),

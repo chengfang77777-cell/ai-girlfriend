@@ -10,8 +10,6 @@
 #include <shellapi.h>
 #include <wincrypt.h>
 
-#include "silero_vad.h"
-
 #include <flutter/binary_messenger.h>
 #include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
@@ -133,7 +131,6 @@ class DesktopBridge {
   bool mic_running_ = false;
   std::array<WAVEHDR, kMicBufferCount> mic_headers_{};
   std::array<std::vector<char>, kMicBufferCount> mic_buffers_;
-  SileroVad silero_vad_;
 
   // DXGI Desktop Duplication state (automatically falls back to GDI on error).
   ID3D11Device* dxgi_device_ = nullptr;

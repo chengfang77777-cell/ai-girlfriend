@@ -158,7 +158,6 @@ DesktopBridge::DesktopBridge(flutter::BinaryMessenger* messenger, HWND window)
 DesktopBridge::~DesktopBridge() {
   channel_->SetMethodCallHandler(nullptr);
   MicStop();
-  silero_vad_.Shutdown();
   ReleaseDxgi();
   SetPushToTalkKey(0);
   SetTray(false, std::wstring());
@@ -948,10 +947,6 @@ bool DesktopBridge::MicStart() {
     MicStop();
     return false;
   }
-  if (!silero_vad_.IsAvailable()) {
-    silero_vad_.Init();
-  }
-  silero_vad_.Reset();
   return true;
 }
 
@@ -973,19 +968,16 @@ void DesktopBridge::OnMicData(WAVEHDR* header) {
   if (!mic_running_ || !wave_in_ || !header) {
     return;
   }
+  std::vector<uint8_t> chunk;
   if (header->dwBytesRecorded > 0) {
-    if (silero_vad_.IsAvailable()) {
-      const size_t sample_count = header->dwBytesRecorded / sizeof(int16_t);
-      const auto* samples = reinterpret_cast<const int16_t*>(header->lpData);
-      if (const auto prob = silero_vad_.ProcessPcm16(samples, sample_count)) {
-        Invoke("onMicVad", EncodableValue(static_cast<double>(*prob)));
-      }
-    }
     const auto* begin = reinterpret_cast<const uint8_t*>(header->lpData);
-    std::vector<uint8_t> chunk(begin, begin + header->dwBytesRecorded);
+    chunk.assign(begin, begin + header->dwBytesRecorded);
+  }
+  // Re-queue Win32 waveIn buffer before dispatching IPC to Dart so zero audio frames drop.
+  waveInAddBuffer(wave_in_, header, sizeof(WAVEHDR));
+  if (!chunk.empty()) {
     Invoke("onMicChunk", EncodableValue(std::move(chunk)));
   }
-  waveInAddBuffer(wave_in_, header, sizeof(WAVEHDR));
 }
 
 std::optional<LRESULT> DesktopBridge::HandleMessage(HWND hwnd,

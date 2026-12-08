@@ -1,4 +1,4 @@
-// Phase-one audio heuristic: loudness controls amplitude, spectrum controls shape.
+// Formant-aware audio lip sync engine: loudness drives jaw envelope, 4-band speech formants drive vowel shapes.
 // The browser and Node regression tests intentionally use the same implementation.
 (function(root, factory) {
   const api = factory();
@@ -8,19 +8,19 @@
   'use strict';
 
   const NAMES = Object.freeze(['aa', 'ih', 'oh', 'ou', 'ee']);
-  // Tune here for each voice/model. RMS is measured on normalized PCM, times in seconds.
+  // Tune here for speech/VRM responsiveness. RMS is measured on normalized PCM, times in seconds.
   const DEFAULT_CONFIG = Object.freeze({
-    gateOpenRms: 0.012,
+    gateOpenRms: 0.013,
     gateCloseRms: 0.006,
-    gateHoldSeconds: 0.045,
-    fullScaleRms: 0.16,
-    loudnessExponent: 0.7,
-    attackSeconds: 0.035,
-    releaseSeconds: 0.085,
-    silenceReleaseSeconds: 0.045,
-    shapeSeconds: 0.055,
-    maxWeight: 0.72,
-    caps: Object.freeze({ aa: 0.65, ih: 0.55, oh: 0.6, ou: 0.5, ee: 0.5 }),
+    gateHoldSeconds: 0.032,
+    fullScaleRms: 0.14,
+    loudnessExponent: 0.65,
+    attackSeconds: 0.022,
+    releaseSeconds: 0.055,
+    silenceReleaseSeconds: 0.038,
+    shapeSeconds: 0.032,
+    maxWeight: 0.78,
+    caps: Object.freeze({ aa: 0.74, ih: 0.56, oh: 0.66, ou: 0.58, ee: 0.56 }),
   });
 
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -77,28 +77,53 @@
       if (silent && envelope < 0.0005) envelope = 0;
 
       if (!silent) {
-        // Byte frequency values are log-scaled; convert dB to linear amplitude first.
-        // Restrict analysis to speech frequencies so upper-band hiss has less influence.
-        let weightedFrequency = 0;
-        let amplitudeSum = 0;
+        // Accumulate 4 speech-formant bands + upper sibilant band from linear FFT magnitudes.
+        // Multi-band ratios distinguish vowels (/a/, /i/, /u/, /e/, /o/) far more accurately
+        // than collapsing harmonics into a single spectral centroid.
+        let eLow = 0;
+        let eLowMid = 0;
+        let eHighMid = 0;
+        let eHigh = 0;
+        let eSib = 0;
+        let bandTotal = 0;
         const binSize = sampleRate / (2 * spectrumDb.length);
         for (let i = 1; i < spectrumDb.length; i++) {
           const frequency = i * binSize;
-          if (frequency < 120 || frequency > 4000 || !Number.isFinite(spectrumDb[i])) continue;
+          if (frequency < 150 || frequency > 6500 || !Number.isFinite(spectrumDb[i])) continue;
           const amplitude = 10 ** (spectrumDb[i] / 20);
-          weightedFrequency += frequency * amplitude;
-          amplitudeSum += amplitude;
+          bandTotal += amplitude;
+          if (frequency < 500) eLow += amplitude;
+          else if (frequency < 1100) eLowMid += amplitude;
+          else if (frequency < 2200) eHighMid += amplitude;
+          else if (frequency < 3800) eHigh += amplitude;
+          else eSib += amplitude;
         }
-        const centroid = amplitudeSum > 0 ? weightedFrequency / amplitudeSum : 1500;
-        const colour = clamp((centroid - 250) / 3000, 0, 1);
-        targetShape.aa = Math.max(0, 1 - Math.abs(colour - 0.45) / 0.45);
-        targetShape.oh = Math.max(0, 1 - Math.abs(colour - 0.2) / 0.28) * 0.8;
-        targetShape.ou = Math.max(0, 1 - colour / 0.3) * 0.8;
-        targetShape.ih = Math.max(0, (colour - 0.4) / 0.6);
-        targetShape.ee = Math.max(0, (colour - 0.65) / 0.35) * 0.8;
+
+        if (bandTotal > 1e-9) {
+          const low = eLow / bandTotal;
+          const lowMid = eLowMid / bandTotal;
+          const highMid = eHighMid / bandTotal;
+          const high = eHigh / bandTotal;
+          const sib = eSib / bandTotal;
+          // Heavy sibilants (s/sh/x/z/c) slightly restrain jaw drop so teeth stay closer.
+          const jawScale = 1 - clamp((sib - 0.35) / 0.45, 0, 0.55);
+
+          targetShape.ou = 0.72 * low + 0.14 * lowMid;
+          targetShape.oh = (0.24 * low + 0.44 * lowMid) * (0.7 + 0.3 * jawScale);
+          targetShape.aa = (0.12 * low + 0.74 * lowMid + 0.24 * highMid) * jawScale;
+          targetShape.ee = 0.08 * low + 0.56 * highMid + 0.28 * high;
+          targetShape.ih = 0.22 * highMid + 0.76 * high + 0.42 * sib;
+        } else {
+          targetShape.aa = 0.45;
+          targetShape.oh = 0.22;
+          targetShape.ih = 0.15;
+          targetShape.ou = 0.10;
+          targetShape.ee = 0.08;
+        }
+
         const shapeSum = NAMES.reduce((sum, name) => sum + targetShape[name], 0);
         for (const name of NAMES) {
-          const target = targetShape[name] / shapeSum;
+          const target = shapeSum > 1e-9 ? targetShape[name] / shapeSum : 0.2;
           shape[name] = shapeInitialized ? approach(shape[name], target, dt, config.shapeSeconds) : target;
         }
         shapeInitialized = true;

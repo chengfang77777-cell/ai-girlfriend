@@ -277,8 +277,6 @@ class VoiceInput {
 
   final EnergyVad _vad;
   StreamSubscription<Uint8List>? _subscription;
-  StreamSubscription<double>? _vadSubscription;
-  double? _latestVadProb;
   bool _micOn = false;
   bool _openMic = false;
 
@@ -351,8 +349,6 @@ class VoiceInput {
 
   Future<bool> _ensureMic() async {
     if (_micOn) return true;
-    _vadSubscription ??=
-        bridge.micVadProb.listen((prob) => _latestVadProb = prob);
     _subscription ??= bridge.micChunks.listen(_onChunk);
     _micOn = await bridge.micStart();
     if (!_micOn) onError?.call('打不开麦克风，请检查系统的麦克风权限和默认录音设备');
@@ -362,7 +358,6 @@ class VoiceInput {
   Future<void> _releaseMicIfIdle() async {
     if (_openMic || _push != null || !_micOn) return;
     _micOn = false;
-    _latestVadProb = null;
     await bridge.micStop();
   }
 
@@ -370,7 +365,6 @@ class VoiceInput {
   Future<void> setOpenMic(bool enabled) async {
     if (enabled == _openMic) return;
     _openMic = enabled;
-    _latestVadProb = null;
     _vad.reset();
     _cancelCurrent('开放麦关闭');
     if (enabled) {
@@ -493,11 +487,8 @@ class VoiceInput {
 
     final wasSpeaking = _vad.speaking;
     var started = false;
-    final speechProb = _latestVadProb;
-    _latestVadProb = null;
     final utterance = _vad.add(
       chunk,
-      speechProb: speechProb,
       onStart: () => started = true,
     );
     if (started) {
@@ -598,6 +589,12 @@ class VoiceInput {
       final latency = utterance.clock.elapsedMilliseconds - endedAt;
       if (text.isEmpty) {
         _log('识别为空（$audio，用时 $latency 毫秒）');
+        if (utterance.push &&
+            utterance.peakRms < 15 &&
+            utterance.bytes >= 16000) {
+          onError?.call(
+              '没收到麦克风声音（峰值音量 ${utterance.peakRms.round()}），请检查耳机静音开关或 Windows 默认录音设备');
+        }
         return;
       }
       final String decision;
@@ -662,9 +659,6 @@ class VoiceInput {
     _deferred.clear();
     await _subscription?.cancel();
     _subscription = null;
-    await _vadSubscription?.cancel();
-    _vadSubscription = null;
-    _latestVadProb = null;
     if (_micOn) {
       _micOn = false;
       await bridge.micStop();

@@ -738,11 +738,12 @@
       mixer.stopAllAction();
       mixer.uncacheRoot(vrm.scene);
 
-      // 2. 先把整段排好（停一下 → 在关节角度里过渡到第一帧 → 动作 → 过渡回待机），每帧一个姿势
+      // 2. 先把整段排好（停一下 → 在关节角度里过渡到第一帧 → 动作 → 柔缓过渡回待机），每帧一个姿势
       const first = motion[0], last = motion[motion.length - 1];
-      const bridge = d => Math.min(0.9, Math.max(0.35, 0.3 + d / 200));
-      const inDur = def.inDur ?? bridge(poseDistance(frames, nodes, base, first));
-      const outDur = def.outDur ?? bridge(poseDistance(frames, nodes, last, base));
+      const bridgeIn = d => Math.min(0.85, Math.max(0.32, 0.28 + d / 210));
+      const bridgeOut = d => Math.min(1.15, Math.max(0.52, 0.44 + d / 160));
+      const inDur = def.inDur ?? bridgeIn(poseDistance(frames, nodes, base, first));
+      const outDur = def.outDur ?? bridgeOut(poseDistance(frames, nodes, last, base));
       const total = LEAD_IN + inDur + (motion.length - 1) / fps + outDur;
       const count = Math.round(total * fps) + 1;
       const motionStart = LEAD_IN + inDur, motionEnd = motionStart + (motion.length - 1) / fps;

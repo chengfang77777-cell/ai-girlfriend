@@ -26,6 +26,9 @@ class CompanionSettings {
     this.quietApps = defaultQuietApps,
     this.workShotSeconds = defaultWorkShotSeconds,
     this.gameShotSeconds = defaultGameShotSeconds,
+    this.watchShotSeconds = defaultWatchShotSeconds,
+    this.proactiveMinSeconds = defaultProactiveMinSeconds,
+    this.proactiveMaxSeconds = defaultProactiveMaxSeconds,
   });
 
   /// 看屏幕：定时把截图发给视觉模型。涉及上传画面，默认关闭，由用户手动打开。
@@ -95,8 +98,36 @@ class CompanionSettings {
   /// 游戏陪伴时，隔多少秒截一张图发给识图模型
   final int gameShotSeconds;
 
+  /// 看剧陪伴时，隔多少秒截一张图发给识图模型
+  final int watchShotSeconds;
+
+  /// 主动搭话间隔下限（秒）
+  final int proactiveMinSeconds;
+
+  /// 主动搭话间隔上限（秒）
+  final int proactiveMaxSeconds;
+
   static const int defaultWorkShotSeconds = 60;
   static const int defaultGameShotSeconds = 20;
+  static const int defaultWatchShotSeconds = 20;
+
+  static const int defaultProactiveMinSeconds = 15;
+  static const int defaultProactiveMaxSeconds = 30;
+  static const int minProactiveSeconds = 10;
+  static const int maxProactiveSeconds = 600;
+  static const int uiMaxProactiveSeconds = 300;
+
+  static (int, int) clampProactiveRange(int minSec, int maxSec) {
+    final low = minSec.clamp(minProactiveSeconds, maxProactiveSeconds);
+    final high = maxSec.clamp(low, maxProactiveSeconds);
+    return (low, high);
+  }
+
+  static (int, int) presetRangeForTalkativeness(int level) => switch (level) {
+        0 => (90, 180),
+        2 => (15, 30),
+        _ => (30, 60),
+      };
 
   /// 截图间隔的可调范围（秒）。识图模型看一张图要 2~5 秒，再短没有意义。
   static const int minShotSeconds = 3;
@@ -180,6 +211,11 @@ class CompanionSettings {
       return value is T ? value : fallback;
     }
 
+    final (proactiveMin, proactiveMax) = clampProactiveRange(
+      read('proactive_min_seconds', defaultProactiveMinSeconds),
+      read('proactive_max_seconds', defaultProactiveMaxSeconds),
+    );
+
     return CompanionSettings(
       screenSense: read('screen_sense', false),
       proactive: read('proactive', true),
@@ -211,6 +247,10 @@ class CompanionSettings {
           clampShotSeconds(read('work_shot_seconds', defaultWorkShotSeconds)),
       gameShotSeconds:
           clampShotSeconds(read('game_shot_seconds', defaultGameShotSeconds)),
+      watchShotSeconds:
+          clampShotSeconds(read('watch_shot_seconds', defaultWatchShotSeconds)),
+      proactiveMinSeconds: proactiveMin,
+      proactiveMaxSeconds: proactiveMax,
     );
   }
 
@@ -236,6 +276,11 @@ class CompanionSettings {
     await storage.setSetting('${_prefix}quiet_apps', quietApps);
     await storage.setSetting('${_prefix}work_shot_seconds', workShotSeconds);
     await storage.setSetting('${_prefix}game_shot_seconds', gameShotSeconds);
+    await storage.setSetting('${_prefix}watch_shot_seconds', watchShotSeconds);
+    await storage.setSetting(
+        '${_prefix}proactive_min_seconds', proactiveMinSeconds);
+    await storage.setSetting(
+        '${_prefix}proactive_max_seconds', proactiveMaxSeconds);
   }
 
   CompanionSettings copyWith({
@@ -261,7 +306,14 @@ class CompanionSettings {
     List<String>? quietApps,
     int? workShotSeconds,
     int? gameShotSeconds,
+    int? watchShotSeconds,
+    int? proactiveMinSeconds,
+    int? proactiveMaxSeconds,
   }) {
+    final (nextMin, nextMax) = clampProactiveRange(
+      proactiveMinSeconds ?? this.proactiveMinSeconds,
+      proactiveMaxSeconds ?? this.proactiveMaxSeconds,
+    );
     return CompanionSettings(
       screenSense: screenSense ?? this.screenSense,
       proactive: proactive ?? this.proactive,
@@ -287,6 +339,10 @@ class CompanionSettings {
           clampShotSeconds(workShotSeconds ?? this.workShotSeconds),
       gameShotSeconds:
           clampShotSeconds(gameShotSeconds ?? this.gameShotSeconds),
+      watchShotSeconds:
+          clampShotSeconds(watchShotSeconds ?? this.watchShotSeconds),
+      proactiveMinSeconds: nextMin,
+      proactiveMaxSeconds: nextMax,
     );
   }
 

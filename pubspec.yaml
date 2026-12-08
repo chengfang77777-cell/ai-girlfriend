@@ -40,8 +40,8 @@ flutter:
     - assets/images/
     - assets/images/characters/
     - assets/models/
-    - assets/models/vad/silero_vad.onnx
     - assets/web/vrm_viewer.html
+    - assets/web/audio/
     - assets/web/js/three.module.js
     - assets/web/js/three-vrm.module.js
     - assets/web/js/three-vrm-animation.module.js

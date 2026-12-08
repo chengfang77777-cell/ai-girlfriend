@@ -23,17 +23,15 @@ enum CompanionMode {
 
   /// 没有新变化时，隔多久再看一次屏幕。
   Duration get noteInterval => switch (this) {
-        CompanionMode.game => const Duration(seconds: 20),
-        CompanionMode.watch => const Duration(seconds: 90),
+        CompanionMode.game || CompanionMode.watch => const Duration(seconds: 20),
         _ => const Duration(seconds: 60),
       };
 
-  /// 主动搭话的档位（见 ProactivePolicy）：工作时话最少，游戏时最勤。
+  /// 主动搭话的档位（见 ProactivePolicy）：工作时话最少，游戏与看剧时活跃陪聊。
   int talkativeness(int userSetting) => switch (this) {
         CompanionMode.chat => userSetting,
         CompanionMode.work => 0,
-        CompanionMode.game => 3,
-        CompanionMode.watch => 1,
+        CompanionMode.game || CompanionMode.watch => 3,
       };
 
   /// 写进提示词，告诉她现在是什么场合、该怎么说话。
@@ -42,10 +40,11 @@ enum CompanionMode {
         CompanionMode.work => '我开了「工作陪伴」：你在旁边安静地陪我工作，能看到我的屏幕。'
             '少说话，别打断我的思路；看到我卡住、忙完一段、或者坐太久了，再轻轻说一句。'
             '我主动找你时可以多聊几句。',
-        CompanionMode.game => '我开了「游戏陪伴」：你像一起开黑的队友，能看到我的游戏画面。'
-            '说话要短、口语、有情绪，可以叫好、吐槽、提醒、帮我看局势，'
-            '别在紧张的时候长篇大论，也别每次都说差不多的话。',
-        CompanionMode.watch => '我开了「看剧陪伴」：你在旁边陪我一起看电影或追剧，能看到我的屏幕画面。'
-            '偶尔跟着剧情轻轻吐槽或感叹一两句，不要剧透、也别在关键台词时一直打断我。',
+        CompanionMode.game => '我开了「游戏陪伴」：你像坐在旁边一起开黑的队友/搭档，能实时看到我的游戏画面。'
+            '多结合屏幕上正在发生的战况、操作、角色或好玩细节主动找我聊，说话简短口语有情绪——可以叫好、吐槽、提醒、分析局势，'
+            '遇到想说的就直接开口，别一直憋着，也别每次都说差不多的话。',
+        CompanionMode.watch => '我开了「看剧陪伴」：我们在旁边一起看电影或追剧/看视频，你能看到我的屏幕画面。'
+            '看到有趣的弹幕梗、剧情反转、帅气/搞笑镜头或角色互动时，直接自然地跟我就画面聊两句、一起吐槽或感叹；'
+            '说话轻快有共鸣，不要剧透后面的剧情，遇到想说的就直接说。',
       };
 }

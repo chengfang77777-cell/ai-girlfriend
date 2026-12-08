@@ -47,7 +47,7 @@ let _studyQuiet = false;
 const _clipCache = {};
 // 平滑交叉淡入（smoothstep 缓动）相关
 const CROSSFADE = 0.6;        // 切换过渡时长（秒），复用最丝滑的 crossFadeFrom（略长更柔）
-const GESTURE_FADE = 0.2;     // 程序化动作进出的过渡时长（秒），和 gesture-library.js 的 LEAD_IN 一样长
+const GESTURE_FADE = 0.24;    // 程序化动作进入时的过渡时长（秒），保持起手利落
 let _idleCycleTimer = null;   // 待机变体插入计时器
 let _lastVariant = null;      // 上一次插入的待机变体，避免连续重复
 
@@ -167,10 +167,14 @@ async function _loadClipNow(animName) {
   return clip;
 }
 
-// ===== 动作切换：smoothstep 缓动交叉淡入 =====
+// ===== 动作切换：五次方 smootherstep + 等能量弧线交叉淡入 =====
 // THREE 内置 crossFadeFrom 是线性插值，开始/结束瞬间速度有突变；
-// 这里手动驱动权重，用 smoothstep 曲线（两端导数为0）让过渡如真人般渐入渐出。
+// 这里采用 C² 连续五次方曲线配正余弦对称权重（w_new² + w_old² = 1），
+// 并在非循环动作接近尾声时提前触发回待机交叉淡入，彻底消除收尾定格与僵硬感。
 const _fades = [];
+const RETURN_IDLE_FADE = 0.85;
+const GESTURE_RETURN_FADE = 0.42;
+let _earlyReturn = null;
 function _startFade(action, from, to, dur, delay) {
   for (let i = _fades.length - 1; i >= 0; i--) {
     if (_fades[i].action === action) _fades.splice(i, 1); // 同一动作的旧淡变先移除
@@ -184,12 +188,25 @@ function _updateFades(dt) {
     const f = _fades[i];
     f.t += dt;
     if (f.t < 0) continue; // 还在延迟期，权重保持 from
-    let k = f.dur > 0 ? Math.min(f.t / f.dur, 1) : 1;
-    k = k * k * (3 - 2 * k); // smoothstep 缓动
-    f.action.setEffectiveWeight(f.from + (f.to - f.from) * k);
+    const k = f.dur > 0 ? Math.min(f.t / f.dur, 1) : 1;
+    const s = k * k * k * (k * (k * 6 - 15) + 10); // 五次方 smootherstep（起止速度与加速度皆为0）
+    let w;
+    if (f.from === 0 && f.to === 1) w = Math.sin(s * Math.PI * 0.5);
+    else if (f.from === 1 && f.to === 0) w = Math.cos(s * Math.PI * 0.5);
+    else w = f.from + (f.to - f.from) * s;
+    f.action.setEffectiveWeight(w);
     if (f.t >= f.dur) {
       if (f.to === 0) f.action.stop();
       _fades.splice(i, 1);
+    }
+  }
+  if (_earlyReturn && !_earlyReturn.fired && _earlyReturn.action === _currentAction &&
+      _earlyReturn.request === _bodyRequest) {
+    const clip = _earlyReturn.clip;
+    const rem = clip ? (clip.duration - _earlyReturn.action.time) : Infinity;
+    if (rem <= _earlyReturn.lead) {
+      _earlyReturn.fired = true;
+      _earlyReturn.fire();
     }
   }
 }
@@ -249,20 +266,27 @@ async function playAnimation(animName, loop = false, onComplete = null, clamp = 
     return true;
   }
 
+  _earlyReturn = null;
   action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce);
   action.clampWhenFinished = clamp;  // 关键：动作播完“保持”最后一帧，避免双手回落张开（修复衔接跳变）
-  // 保持式交叉淡入：新动作先渐入(0→1)，原动作保持满权重，等新动作起来一半再渐出(1→0)。
-  // 全程权重和 ≥ 1，避免 THREE PropertyMixer 用绑定旧姿势（问候侧身）补齐差额导致“歪腰”。
-  // 动作库里的动作（'g:'）自己从待机 0 秒的姿势开始、回到这个姿势结束，进出的过渡都在片段里，
-  // 进出只用很短的淡入淡出；长淡入会把待机和伸到一半的手臂逐骨骼混在一起，中途手臂乱绕。
   const isGesture = c => !!c && c.name.startsWith('g:');
-  const fade = isGesture(clip) || isGesture(prevAction?.getClip()) ? GESTURE_FADE : CROSSFADE;
+  const returningToIdle = animName === ANIMATIONS.idle;
+  const gestureFade = typeof GESTURE_FADE !== 'undefined' ? GESTURE_FADE : 0.24;
+  let fade = CROSSFADE;
+  if (returningToIdle) {
+    fade = isGesture(prevAction?.getClip()) ? GESTURE_RETURN_FADE : RETURN_IDLE_FADE;
+  } else if (isGesture(clip) || isGesture(prevAction?.getClip())) {
+    fade = gestureFade;
+  }
   action.reset();
   action.setEffectiveWeight(0);
   action.play();
   _startFade(action, 0, 1, fade, 0);
   if (prevAction && prevAction !== action) {
-    _startFade(prevAction, 1, 0, fade, fade * 0.5);
+    const fromWeight = typeof prevAction.getEffectiveWeight === 'function'
+      ? Math.max(0.01, prevAction.getEffectiveWeight())
+      : 1;
+    _startFade(prevAction, fromWeight, 0, fade, 0);
   }
 
   _currentAction = action;
@@ -272,9 +296,16 @@ async function playAnimation(animName, loop = false, onComplete = null, clamp = 
   console.log('[VRMA] Started playing:', animName);
 
   if (!loop && onComplete) {
+    let completed = false;
     const onFinished = event => {
       if (event.action !== action) return;
+      finishOnce();
+    };
+    const finishOnce = () => {
+      if (completed) return;
+      completed = true;
       mixer.removeEventListener('finished', onFinished);
+      if (_earlyReturn && _earlyReturn.action === action) _earlyReturn = null;
       if (_currentAction !== action || request !== _bodyRequest) return;
       console.log('[VRMA] Animation finished:', animName);
       _isAnimationPlaying = false;
@@ -282,12 +313,19 @@ async function playAnimation(animName, loop = false, onComplete = null, clamp = 
       onComplete();
     };
     mixer.addEventListener('finished', onFinished);
+    if (clip.duration > 0.65) {
+      const lead = isGesture(clip)
+        ? Math.min(clip.duration * 0.2, 0.22)
+        : Math.min(clip.duration * 0.22, 0.42);
+      _earlyReturn = { action, request, clip, lead, fired: false, fire: finishOnce };
+    }
   }
 
   return true;
 }
 
 function stopAnimation() {
+  _earlyReturn = null;
   if (_currentAction) {
     _currentAction.stop();
     _currentAction = null;
@@ -1458,7 +1496,7 @@ if (document.readyState === 'complete') {
     var ticket = session;
     ownsMouth = true;
     setSpeaking(true);
-    var state = { sources: [], nextTime: 0, started: false, done: false, reader: null };
+    var state = { sources: [], nextTime: 0, started: false, done: false, rebuffering: false, reader: null };
     pcm = state;
     function finished() {
       if (pcm !== state || ticket !== session) return;
@@ -1471,14 +1509,14 @@ if (document.readyState === 'complete') {
       var now = audioCtx.currentTime;
       var recoveredGap = false;
       if (!state.started || state.nextTime === 0) {
-        state.nextTime = now + 0.08;
+        state.nextTime = now + 0.10;
       } else if (state.nextTime < now + 0.005) {
-        // Real starvation/underrun: restart just ahead with a 3ms ramp so no click occurs.
-        state.nextTime = now + 0.04;
+        // Real starvation/underrun: restart cleanly ahead with a 5ms ramp so no click occurs.
+        state.nextTime = now + 0.06;
         recoveredGap = true;
       }
       if (recoveredGap && samples.length > 0) {
-        var ramp = Math.min(samples.length, Math.round(rate * 0.003));
+        var ramp = Math.min(samples.length, Math.round(rate * 0.005));
         for (var r = 0; r < ramp; r++) samples[r] *= r / ramp;
       }
       var buffer = audioCtx.createBuffer(1, samples.length, rate);
@@ -1512,11 +1550,23 @@ if (document.readyState === 'complete') {
       if (!response.ok || !response.body) throw new Error('HTTP ' + response.status);
       var reader = response.body.getReader();
       state.reader = reader;
-      var initialSamples = Math.round(rate * 0.24);
-      var minSamples = Math.round(rate * 0.12);
+      var initialSamples = Math.round(rate * 0.65);
+      var minSamples = Math.round(rate * 0.18);
+      var rebufferSamples = Math.round(rate * 0.30);
       var pending = [], pendingSamples = 0, carry = -1;
-      function flush() {
+      function flush(force) {
         if (!pendingSamples) return;
+        if (!force && state.started) {
+          if (state.rebuffering) {
+            if (pendingSamples < rebufferSamples) return;
+            state.rebuffering = false;
+          } else if (state.nextTime > 0 && state.nextTime < audioCtx.currentTime + 0.005) {
+            // Queue drained while network stalled: briefly cushion 300ms before resuming.
+            state.rebuffering = true;
+            if (pendingSamples < rebufferSamples) return;
+            state.rebuffering = false;
+          }
+        }
         var samples = new Float32Array(pendingSamples), offset = 0;
         pending.forEach(function(part) { samples.set(part, offset); offset += part.length; });
         pending = [];
@@ -1543,10 +1593,12 @@ if (document.readyState === 'complete') {
         for (var i = 0; i < count; i++) part[i] = view.getInt16(i * 2, true) / 32768;
         pending.push(part);
         pendingSamples += count;
-        var threshold = state.started ? minSamples : initialSamples;
-        if (pendingSamples >= threshold) flush();
+        var threshold = !state.started
+          ? initialSamples
+          : (state.rebuffering ? rebufferSamples : minSamples);
+        if (pendingSamples >= threshold) flush(false);
       }
-      flush();
+      flush(true);
       state.done = true;
       if (state.sources.length === 0) finished();
     } catch (error) {

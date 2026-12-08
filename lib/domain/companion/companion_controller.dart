@@ -9,6 +9,7 @@ import '../../data/api_keys.dart';
 import '../../data/deepseek_api.dart';
 import '../../data/desktop_bridge.dart';
 import '../../data/doubao_asr.dart';
+import '../../data/preset_characters.dart';
 import '../../data/storage_service.dart';
 import '../../data/user_profile.dart';
 import '../../data/voice_log.dart';
@@ -198,6 +199,9 @@ class CompanionController extends ChangeNotifier {
   /// 进入游戏陪伴后，过了这个时间点就把窗口藏起来。
   DateTime? _gameHideAt;
 
+  /// 最近一次切换陪伴模式的时间（游戏/看剧高频互动用它计预热期）。
+  DateTime? _modeEnteredAt;
+
   /// 看屏幕这件事只由陪伴模式决定，和存盘的设置无关。
   CompanionSettings get _effective =>
       _settings.copyWith(screenSense: _mode.watchesScreen);
@@ -221,6 +225,7 @@ class CompanionController extends ChangeNotifier {
     final previous = _mode;
     _mode = next;
     final now = _clock();
+    _modeEnteredAt = now;
     // 换了场合，之前的节奏不再算数
     _ignoredCount = 0;
     _lastDeclinedAt = null;
@@ -257,7 +262,7 @@ class CompanionController extends ChangeNotifier {
   /// 现在的陪伴方式下，隔多久截一张图（用户在设置里调）。
   Duration get shotInterval => switch (_mode) {
         CompanionMode.game => Duration(seconds: _settings.gameShotSeconds),
-        CompanionMode.watch => const Duration(seconds: 90),
+        CompanionMode.watch => Duration(seconds: _settings.watchShotSeconds),
         _ => Duration(seconds: _settings.workShotSeconds),
       };
 
@@ -362,7 +367,8 @@ class CompanionController extends ChangeNotifier {
     }
     if (!_started) return;
     if (previous.workShotSeconds != next.workShotSeconds ||
-        previous.gameShotSeconds != next.gameShotSeconds) {
+        previous.gameShotSeconds != next.gameShotSeconds ||
+        previous.watchShotSeconds != next.watchShotSeconds) {
       _restartTimer();
     }
     if (previous.petMode != next.petMode) {
@@ -572,11 +578,34 @@ class CompanionController extends ChangeNotifier {
       talkativeness = math.max(0, talkativeness);
     }
     final overheardAt = _lastOverheardAt;
+    final activeScreen =
+        _mode == CompanionMode.game || _mode == CompanionMode.watch;
+    int? customMin;
+    int? customMax;
+    if (_mode != CompanionMode.work) {
+      var (effMin, effMax) = PresetCharacters.effectiveProactiveRange(
+        character.id,
+        _settings.proactiveMinSeconds,
+        _settings.proactiveMaxSeconds,
+      );
+      if (_mode == CompanionMode.chat) {
+        var moodLifeScale = 1.0;
+        if (life?.busy ?? false) moodLifeScale *= 1.4;
+        if ((feeling?.valence ?? 0) <= -0.45) moodLifeScale *= 1.6;
+        if (moodLifeScale != 1.0) {
+          effMin = (effMin * moodLifeScale).round().clamp(8, 600);
+          effMax = (effMax * moodLifeScale).round().clamp(effMin, 600);
+        }
+      }
+      customMin = effMin;
+      customMax = effMax;
+    }
     final trigger = _policy.decide(ProactiveInput(
       now: snapshot.time,
       mode: snapshot.mode,
       talkativeness: talkativeness,
-      sessionStartedAt: _sessionStartedAt,
+      sessionStartedAt:
+          activeScreen ? (_modeEnteredAt ?? _sessionStartedAt) : _sessionStartedAt,
       busy: currentHost.companionBusy ||
           currentHost.companionUserTyping ||
           // 你刚在跟队友说话：别插嘴
@@ -588,8 +617,8 @@ class CompanionController extends ChangeNotifier {
       lastAssistantAt: _lastAssistantAt,
       lastProactiveAt: _lastProactiveAt,
       lastDeclinedAt: _lastDeclinedAt,
-      // 打游戏时腾不出手回话很正常，不因为没被搭理就越说越少
-      ignoredCount: _mode == CompanionMode.game ? 0 : _ignoredCount,
+      // 游戏/看剧时你专心玩或看片，不因为没回话就越说越少
+      ignoredCount: activeScreen ? 0 : _ignoredCount,
       returnedAt: _returnedAt,
       appSwitchedAt: _appSwitchedAt,
       lastRestReminderAt: _lastRestReminderAt,
@@ -598,6 +627,10 @@ class CompanionController extends ChangeNotifier {
       appOpenedAt: _appOpenedAt,
       dailyDue: daily != null,
       followUpDue: due != null,
+      allowWatching: _mode == CompanionMode.watch,
+      activeScreenCompanion: activeScreen,
+      proactiveMinSeconds: customMin,
+      proactiveMaxSeconds: customMax,
     ));
     if (trigger == null) return;
     if ((life?.asleep ?? false) &&
@@ -726,13 +759,17 @@ class CompanionController extends ChangeNotifier {
           await sense.lookNow(_effective, _detailedLook(vision));
         }
       }
+      final effectiveScreenMode = _mode == CompanionMode.game
+          ? ScreenMode.gaming
+          : (_mode.watchesScreen ? snapshot.mode : ScreenMode.normal);
       final spoken = await _sayUnprompted(
         character,
         api,
         // 普通聊天下不把“在打游戏”这类屏幕状态写进提示词
-        reason: ProactivePolicy.reasonText(trigger,
-            _mode.watchesScreen ? snapshot.mode : ScreenMode.normal,
-            working: _mode == CompanionMode.work, detail: detail),
+        reason: ProactivePolicy.reasonText(trigger, effectiveScreenMode,
+            working: _mode == CompanionMode.work,
+            watching: _mode == CompanionMode.watch,
+            detail: detail),
         insist: ProactivePolicy.insists(trigger),
         image: image,
         startedAt: startedAt,

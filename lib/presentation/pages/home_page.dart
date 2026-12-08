@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../core/constants.dart';
 import '../../core/reply_bubbles.dart';
 import '../../core/theme.dart';
+import '../../data/ambient_audio_mixer.dart';
 import '../../data/deepseek_api.dart'
     show ApiRequestException, CancelToken, CancelledException;
 import '../../data/user_profile.dart';
@@ -242,11 +243,15 @@ class _HomePageState extends ConsumerState<HomePage>
   /// 正在等回复的发送数（见 [_sendMessage]）。
   int _sendsInFlight = 0;
 
-  /// 语言模型过了这么久还没写出第一个字，她先“嗯……”一声（声音接在同一句话前面）。
-  static const _thinkingSoundDelay = Duration(milliseconds: 2200);
+  /// 语言模型过了这么久还没写出第一个字，才轻声接一句缓冲语气（声音拉长、不生硬）。
+  static const _thinkingSoundDelay = Duration(milliseconds: 3500);
 
-  /// 先应的那一声。念出来的只是语气，不进聊天记录。
-  static const _thinkingSounds = ['嗯…', '唔…', '嗯，'];
+  /// 先应的那一句拖长音。念出来的只是语气，不进聊天记录。
+  static const _thinkingSounds = [
+    '嗯——，让我想想～',
+    '唔——，我想一下哦～',
+    '嗯——，等我想一想～',
+  ];
   final Random _random = Random();
 
   /// 上一句回复前面应过一声：这一句就不应了，免得句句都“嗯……”。
@@ -289,6 +294,11 @@ class _HomePageState extends ConsumerState<HomePage>
 
   /// 环境白噪音、节日纪念日庆祝与 3D 拍照棚状态
   final AmbientNoiseController _ambientController = AmbientNoiseController();
+  late final AmbientAudioMixer _ambientMixer = AmbientAudioMixer(
+    onStoppedByTimer: () {
+      if (mounted) _ambientController.stopAllLocal();
+    },
+  );
   final List<Timer> _toolTimers = [];
   bool _celebrationDismissed = false;
   bool _celebratedOnce = false;
@@ -363,20 +373,11 @@ class _HomePageState extends ConsumerState<HomePage>
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         child: AmbientNoiseSheet(
           controller: _ambientController,
-          onTrackChanged: (id, enabled, volume) async {
-            await (_avatarKey.currentState as dynamic)
-                ?.setAmbientTrack(id, enabled, volume);
-          },
-          onMasterChanged: (volume) async {
-            await (_avatarKey.currentState as dynamic)
-                ?.setAmbientMaster(volume);
-          },
-          onTimerChanged: (minutes) async {
-            await (_avatarKey.currentState as dynamic)?.setAmbientTimer(minutes);
-          },
-          onStopAll: () async {
-            await (_avatarKey.currentState as dynamic)?.stopAllAmbient();
-          },
+          onTrackChanged: (id, enabled, volume) =>
+              _ambientMixer.setTrack(id, enabled, volume),
+          onMasterChanged: (volume) => _ambientMixer.setMasterVolume(volume),
+          onTimerChanged: (minutes) => _ambientMixer.setTimerMinutes(minutes),
+          onStopAll: () => _ambientMixer.stopAll(),
         ),
       ),
     );
@@ -469,18 +470,15 @@ class _HomePageState extends ConsumerState<HomePage>
         if (track == 'all') {
           if (!enabled) {
             _ambientController.stopAllLocal();
-            unawaited((_avatarKey.currentState as dynamic)?.stopAllAmbient()
-                as Future<void>?);
+            unawaited(_ambientMixer.stopAll());
           } else {
             _ambientController.setTrackLocal('rain', enabled: true, volume: 0.6);
-            unawaited((_avatarKey.currentState as dynamic)
-                ?.setAmbientTrack('rain', true, 0.6) as Future<void>?);
+            unawaited(_ambientMixer.setTrack('rain', true, 0.6));
           }
         } else {
           final vol = _ambientController.trackOf(track).volume;
           _ambientController.setTrackLocal(track, enabled: enabled);
-          unawaited((_avatarKey.currentState as dynamic)
-              ?.setAmbientTrack(track, enabled, vol) as Future<void>?);
+          unawaited(_ambientMixer.setTrack(track, enabled, vol));
         }
     }
   }
@@ -641,6 +639,7 @@ class _HomePageState extends ConsumerState<HomePage>
     _studyScrollController.dispose();
     _searchController.dispose();
     _ambientController.dispose();
+    unawaited(_ambientMixer.dispose());
     _inputController.removeListener(_onDraftChanged);
     _inputController.dispose();
     _liveReply.dispose();
@@ -933,14 +932,13 @@ class _HomePageState extends ConsumerState<HomePage>
         }
         finalImage = null;
       }
-      // 她想得久的时候先应一声：过了 1.3 秒模型还没写出第一个字，就往这句话的语音前面
-      // 送一个“嗯…”。只在边写边读时有（声音和后面的话是同一次合成，语气连得上）；
-      // 不是每次都应，也不连着两句都应。
+      // 她想得久的时候才先应一声：超过 3.5 秒模型还没写出第一个字，才往语音前面送一段拖长的
+      // 轻声缓冲音（避免正常首字稍慢时打断）。只在边写边读时有，且不会连着两句都应。
       final speech = feed;
       final fill = speech != null &&
           _companion.settings.thinkingSound &&
           !_usedThinkingSound &&
-          _random.nextDouble() < 0.6;
+          _random.nextDouble() < 0.45;
       _usedThinkingSound = false;
       if (fill) {
         thinkingTimer = Timer(_thinkingSoundDelay, () {
