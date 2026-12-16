@@ -103,6 +103,7 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
     String content, {
     String? extraContext,
     Uint8List? imageJpeg,
+    List<Uint8List>? images,
     String? userImagePath,
     void Function(String delta)? onReplyDelta,
     void Function(String? emotion, String? action)? onMeta,
@@ -116,6 +117,7 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
       userMessage,
       extraContext: extraContext,
       imageJpeg: imageJpeg,
+      images: images,
       onReplyDelta: onReplyDelta,
       onMeta: onMeta,
       cancelToken: cancelToken,
@@ -152,6 +154,7 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
     Message userMessage, {
     String? extraContext,
     Uint8List? imageJpeg,
+    List<Uint8List>? images,
     void Function(String delta)? onReplyDelta,
     void Function(String? emotion, String? action)? onMeta,
     String Function(String emotion)? emotionFilter,
@@ -178,6 +181,7 @@ class ChatNotifier extends StateNotifier<Map<String, List<Message>>> {
         userMessage: content,
         additionalSystemPrompt: extraContext,
         imageJpeg: imageJpeg,
+        images: images,
         onReplyDelta: onReplyDelta,
         cancelToken: cancelToken,
         onMeta: onMeta == null

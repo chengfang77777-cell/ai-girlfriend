@@ -412,9 +412,10 @@ void main() {
     late List<Map<String, dynamic>> visionBodies;
     late String visionNote;
 
-    /// 语言模型用 DeepSeek，识图模型用豆包 2.1-lite：截图只该发给后者。
+    /// 语言模型用 DeepSeek，识图模型用豆包 2.1-lite：截图只该发给后者（关闭单跳极速直看）。
     Future<void> createSplit({CompanionSettings? settings}) async {
       await (settings ?? const CompanionSettings(proactive: false))
+          .copyWith(directGameVision: false)
           .save(storage);
       final chatApi = buildApi();
       final visionApi = DeepSeekApi(

@@ -28,6 +28,7 @@ using flutter::EncodableMap;
 using flutter::EncodableValue;
 
 constexpr UINT kTrayMessage = WM_APP + 0x51;
+constexpr UINT kAsyncResultMessage = WM_APP + 0x52;
 constexpr UINT_PTR kPttTimerId = 0xA11F0001;
 constexpr UINT kTrayMenuBaseId = 41000;
 
@@ -142,7 +143,7 @@ bool FindJpegEncoder(CLSID* clsid) {
 }  // namespace
 
 DesktopBridge::DesktopBridge(flutter::BinaryMessenger* messenger, HWND window)
-    : window_(window) {
+    : window_(window), perception_(std::make_unique<NativePerception>()) {
   Gdiplus::GdiplusStartupInput startup_input;
   Gdiplus::GdiplusStartup(&gdiplus_token_, &startup_input, nullptr);
   taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
@@ -156,7 +157,10 @@ DesktopBridge::DesktopBridge(flutter::BinaryMessenger* messenger, HWND window)
 }
 
 DesktopBridge::~DesktopBridge() {
+  *alive_ = false;
   channel_->SetMethodCallHandler(nullptr);
+  perception_.reset();
+  DrainAsyncResults();
   MicStop();
   ReleaseDxgi();
   SetPushToTalkKey(0);
@@ -295,6 +299,10 @@ void DesktopBridge::HandleMethodCall(
       return;
     }
     result->Success(EncodableValue(std::move(jpeg)));
+  } else if (method == "readWorkContext") {
+    HandleReadWorkContext(args, std::move(result));
+  } else if (method == "captureApexHud") {
+    HandleCaptureApexHud(args, std::move(result));
   } else {
     result->NotImplemented();
   }
@@ -392,6 +400,7 @@ void DesktopBridge::ReleaseDxgi() {
   dxgi_monitor_ = nullptr;
   dxgi_width_ = 0;
   dxgi_height_ = 0;
+  dxgi_has_frame_ = false;
 }
 
 bool DesktopBridge::InitDxgiForMonitor(HMONITOR monitor) {
@@ -527,6 +536,7 @@ bool DesktopBridge::CaptureMonitorDxgi(HMONITOR monitor,
   }
 
   dxgi_context_->CopyResource(dxgi_staging_, frame_tex);
+  dxgi_has_frame_ = true;
   frame_tex->Release();
   dxgi_dupl_->ReleaseFrame();
 
@@ -1004,6 +1014,10 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(HWND hwnd,
     OnMicData(reinterpret_cast<WAVEHDR*>(lparam));
     return 0;
   }
+  if (message == kAsyncResultMessage) {
+    DrainAsyncResults();
+    return 0;
+  }
   if (taskbar_created_message_ != 0 && message == taskbar_created_message_ &&
       tray_added_) {
     // Explorer restarted: the icon has to be registered again.
@@ -1201,4 +1215,306 @@ bool DesktopBridge::ReadClipboardImageJpeg(int max_width,
   }
   CloseClipboard();
   return ok;
+}
+
+bool DesktopBridge::CaptureMonitorBgra(HMONITOR monitor,
+                                       bool mask_self,
+                                       std::vector<uint8_t>* bgra,
+                                       int* out_width,
+                                       int* out_height) {
+  if (!bgra || !out_width || !out_height) {
+    return false;
+  }
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (!GetMonitorInfo(monitor, &info)) {
+    return false;
+  }
+  const int mon_w = info.rcMonitor.right - info.rcMonitor.left;
+  const int mon_h = info.rcMonitor.bottom - info.rcMonitor.top;
+  if (mon_w <= 0 || mon_h <= 0) {
+    return false;
+  }
+
+  bool captured = false;
+  int width = mon_w;
+  int height = mon_h;
+
+  // Prefer DXGI Desktop Duplication (captures DirectX fullscreen games like Apex
+  // with zero process access / 100% EAC safe).
+  if (InitDxgiForMonitor(monitor)) {
+    IDXGIResource* resource = nullptr;
+    DXGI_OUTDUPL_FRAME_INFO frame_info{};
+    HRESULT hr = dxgi_dupl_->AcquireNextFrame(25, &frame_info, &resource);
+    if (SUCCEEDED(hr) && resource) {
+      ID3D11Texture2D* frame_tex = nullptr;
+      if (SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Texture2D),
+                                             reinterpret_cast<void**>(&frame_tex))) &&
+          frame_tex) {
+        dxgi_context_->CopyResource(dxgi_staging_, frame_tex);
+        dxgi_has_frame_ = true;
+        frame_tex->Release();
+      }
+      resource->Release();
+      dxgi_dupl_->ReleaseFrame();
+    } else if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
+      ReleaseDxgi();
+    }
+
+    if (dxgi_staging_ && dxgi_has_frame_) {
+      D3D11_MAPPED_SUBRESOURCE mapped{};
+      if (SUCCEEDED(dxgi_context_->Map(dxgi_staging_, 0, D3D11_MAP_READ, 0,
+                                       &mapped)) &&
+          mapped.pData) {
+        width = dxgi_width_;
+        height = dxgi_height_;
+        const size_t row_bytes = static_cast<size_t>(width) * 4;
+        bgra->resize(row_bytes * static_cast<size_t>(height));
+        const auto* src = static_cast<const uint8_t*>(mapped.pData);
+        for (int y = 0; y < height; ++y) {
+          std::memcpy(bgra->data() + static_cast<size_t>(y) * row_bytes,
+                      src + static_cast<size_t>(y) * mapped.RowPitch,
+                      row_bytes);
+        }
+        dxgi_context_->Unmap(dxgi_staging_, 0);
+        captured = true;
+      }
+    }
+  }
+
+  // Fallback to GDI BitBlt when DXGI hasn't seen a first dirty frame yet.
+  if (!captured) {
+    const HDC screen = GetDC(nullptr);
+    if (screen) {
+      const HDC mem_dc = CreateCompatibleDC(screen);
+      const HBITMAP bmp = CreateCompatibleBitmap(screen, mon_w, mon_h);
+      if (mem_dc && bmp) {
+        const HGDIOBJ prev = SelectObject(mem_dc, bmp);
+        if (BitBlt(mem_dc, 0, 0, mon_w, mon_h, screen, info.rcMonitor.left,
+                   info.rcMonitor.top, SRCCOPY | CAPTUREBLT) != FALSE) {
+          BITMAPINFO bmi{};
+          bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+          bmi.bmiHeader.biWidth = mon_w;
+          bmi.bmiHeader.biHeight = -mon_h;
+          bmi.bmiHeader.biPlanes = 1;
+          bmi.bmiHeader.biBitCount = 32;
+          bmi.bmiHeader.biCompression = BI_RGB;
+          bgra->resize(static_cast<size_t>(mon_w) * mon_h * 4);
+          if (GetDIBits(mem_dc, bmp, 0, static_cast<UINT>(mon_h), bgra->data(),
+                        &bmi, DIB_RGB_COLORS) == mon_h) {
+            width = mon_w;
+            height = mon_h;
+            captured = true;
+          }
+        }
+        SelectObject(mem_dc, prev);
+      }
+      if (bmp) DeleteObject(bmp);
+      if (mem_dc) DeleteDC(mem_dc);
+      ReleaseDC(nullptr, screen);
+    }
+  }
+
+  if (!captured) {
+    bgra->clear();
+    return false;
+  }
+
+  // Mask our own companion window so local OCR never reads our own UI text.
+  if (mask_self && IsWindowVisible(window_) && !IsIconic(window_)) {
+    RECT own{};
+    RECT overlap{};
+    if (GetWindowRect(window_, &own) &&
+        IntersectRect(&overlap, &own, &info.rcMonitor)) {
+      const int x0 = std::clamp(
+          MulDiv(overlap.left - info.rcMonitor.left, width, mon_w), 0, width);
+      const int y0 = std::clamp(
+          MulDiv(overlap.top - info.rcMonitor.top, height, mon_h), 0, height);
+      const int x1 = std::clamp(
+          MulDiv(overlap.right - info.rcMonitor.left, width, mon_w), 0, width);
+      const int y1 = std::clamp(
+          MulDiv(overlap.bottom - info.rcMonitor.top, height, mon_h), 0, height);
+      for (int y = y0; y < y1; ++y) {
+        uint8_t* row =
+            bgra->data() + (static_cast<size_t>(y) * width + x0) * 4;
+        for (int x = x0; x < x1; ++x) {
+          row[0] = 128;
+          row[1] = 128;
+          row[2] = 128;
+          row[3] = 255;
+          row += 4;
+        }
+      }
+    }
+  }
+
+  *out_width = width;
+  *out_height = height;
+  return true;
+}
+
+void DesktopBridge::EnqueueAsyncResult(
+    std::shared_ptr<flutter::MethodResult<EncodableValue>> result,
+    EncodableValue value) {
+  {
+    std::lock_guard<std::mutex> lock(async_mutex_);
+    async_results_.push({std::move(result), std::move(value)});
+  }
+  if (window_) {
+    PostMessageW(window_, kAsyncResultMessage, 0, 0);
+  }
+}
+
+void DesktopBridge::DrainAsyncResults() {
+  std::queue<PendingAsyncResult> local;
+  {
+    std::lock_guard<std::mutex> lock(async_mutex_);
+    std::swap(local, async_results_);
+  }
+  while (!local.empty()) {
+    auto item = std::move(local.front());
+    local.pop();
+    if (item.result) {
+      item.result->Success(std::move(item.value));
+    }
+  }
+}
+
+void DesktopBridge::HandleReadWorkContext(
+    const EncodableMap* args,
+    std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
+  if (!perception_) {
+    result->Success(EncodableValue());
+    return;
+  }
+  const std::string process_lower = GetString(args, "process");
+  const bool allow_ocr = GetBool(args, "ocrFallback", true);
+  const int max_chars = GetInt(args, "maxChars", 1400);
+
+  WorkTextSnapshot snap = perception_->ReadWorkTextOnUiThread(
+      window_, process_lower, last_clipboard_seq_, max_chars);
+  if (snap.clipboard_seq != 0) {
+    last_clipboard_seq_ = snap.clipboard_seq;
+  }
+
+  const size_t uia_chars =
+      snap.selected_text.size() + snap.focused_text.size();
+  const bool need_ocr = allow_ocr && uia_chars < 120;
+
+  if (!need_ocr || work_ocr_busy_.exchange(true)) {
+    EncodableMap map;
+    map[EncodableValue("url")] = EncodableValue(snap.url);
+    map[EncodableValue("selectedText")] = EncodableValue(snap.selected_text);
+    map[EncodableValue("focusedText")] = EncodableValue(snap.focused_text);
+    map[EncodableValue("clipboardText")] = EncodableValue(snap.clipboard_text);
+    map[EncodableValue("ocrText")] = EncodableValue(std::string());
+    result->Success(EncodableValue(std::move(map)));
+    return;
+  }
+
+  const HWND foreground = GetForegroundWindow();
+  const HMONITOR monitor = MonitorFromWindow(
+      foreground ? foreground : window_, MONITOR_DEFAULTTOPRIMARY);
+  std::vector<uint8_t> bgra;
+  int w = 0;
+  int h = 0;
+  if (!CaptureMonitorBgra(monitor, true, &bgra, &w, &h)) {
+    work_ocr_busy_ = false;
+    EncodableMap map;
+    map[EncodableValue("url")] = EncodableValue(snap.url);
+    map[EncodableValue("selectedText")] = EncodableValue(snap.selected_text);
+    map[EncodableValue("focusedText")] = EncodableValue(snap.focused_text);
+    map[EncodableValue("clipboardText")] = EncodableValue(snap.clipboard_text);
+    map[EncodableValue("ocrText")] = EncodableValue(std::string());
+    result->Success(EncodableValue(std::move(map)));
+    return;
+  }
+
+  auto shared_result =
+      std::shared_ptr<flutter::MethodResult<EncodableValue>>(std::move(result));
+  auto alive = alive_;
+  auto shared_bgra = std::make_shared<std::vector<uint8_t>>(std::move(bgra));
+  perception_->PostWorkerTask([this, alive, shared_result, snap, shared_bgra, w,
+                               h]() mutable {
+    std::string ocr_text;
+    if (*alive && perception_) {
+      ocr_text = perception_->RunOcrBgraOnWorker(shared_bgra->data(), w, h,
+                                                 false, false);
+    }
+    work_ocr_busy_ = false;
+    if (!*alive) {
+      return;
+    }
+    EncodableMap map;
+    map[EncodableValue("url")] = EncodableValue(snap.url);
+    map[EncodableValue("selectedText")] = EncodableValue(snap.selected_text);
+    map[EncodableValue("focusedText")] = EncodableValue(snap.focused_text);
+    map[EncodableValue("clipboardText")] = EncodableValue(snap.clipboard_text);
+    map[EncodableValue("ocrText")] = EncodableValue(ocr_text);
+    EnqueueAsyncResult(shared_result, EncodableValue(std::move(map)));
+  });
+}
+
+void DesktopBridge::HandleCaptureApexHud(
+    const EncodableMap* args,
+    std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
+  if (!perception_ || apex_hud_busy_.exchange(true)) {
+    result->Success(EncodableValue());
+    return;
+  }
+  const bool run_tr_ocr = GetBool(args, "runTopRightOcr", true);
+  const bool run_ct_ocr = GetBool(args, "runCenterOcr", true);
+  const bool force_ocr = GetBool(args, "forceOcr", false);
+
+  const HWND foreground = GetForegroundWindow();
+  const HMONITOR monitor = MonitorFromWindow(
+      foreground ? foreground : window_, MONITOR_DEFAULTTOPRIMARY);
+  std::vector<uint8_t> bgra;
+  int w = 0;
+  int h = 0;
+  if (!CaptureMonitorBgra(monitor, false, &bgra, &w, &h)) {
+    apex_hud_busy_ = false;
+    result->Success(EncodableValue());
+    return;
+  }
+
+  const uint64_t prev_tr = force_ocr ? 0 : last_apex_tr_hash_;
+  const uint64_t prev_ct = force_ocr ? 0 : last_apex_ct_hash_;
+  auto shared_result =
+      std::shared_ptr<flutter::MethodResult<EncodableValue>>(std::move(result));
+  auto alive = alive_;
+  auto shared_bgra = std::make_shared<std::vector<uint8_t>>(std::move(bgra));
+  perception_->PostWorkerTask([this, alive, shared_result, shared_bgra, w, h,
+                               run_tr_ocr, run_ct_ocr, prev_tr,
+                               prev_ct]() mutable {
+    ApexHudAnalysis analysis;
+    if (*alive && perception_) {
+      analysis = perception_->AnalyzeApexHudOnWorker(
+          *shared_bgra, w, h, run_tr_ocr, run_ct_ocr, prev_tr, prev_ct);
+      if (analysis.top_right_hash != 0) {
+        last_apex_tr_hash_ = analysis.top_right_hash;
+      }
+      if (analysis.center_hash != 0) {
+        last_apex_ct_hash_ = analysis.center_hash;
+      }
+    }
+    apex_hud_busy_ = false;
+    if (!*alive) {
+      return;
+    }
+    EncodableMap map;
+    map[EncodableValue("hudDetected")] = EncodableValue(analysis.hud_detected);
+    map[EncodableValue("viewportWidth")] =
+        EncodableValue(analysis.viewport_width);
+    map[EncodableValue("viewportHeight")] =
+        EncodableValue(analysis.viewport_height);
+    map[EncodableValue("hpPercent")] = EncodableValue(analysis.hp_percent);
+    map[EncodableValue("shieldPercent")] =
+        EncodableValue(analysis.shield_percent);
+    map[EncodableValue("shieldTier")] = EncodableValue(analysis.shield_tier);
+    map[EncodableValue("knocked")] = EncodableValue(analysis.knocked);
+    map[EncodableValue("topRightOcr")] = EncodableValue(analysis.top_right_ocr);
+    map[EncodableValue("centerOcr")] = EncodableValue(analysis.center_ocr);
+    EnqueueAsyncResult(shared_result, EncodableValue(std::move(map)));
+  });
 }

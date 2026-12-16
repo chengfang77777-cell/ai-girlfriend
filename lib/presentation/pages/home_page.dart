@@ -918,6 +918,9 @@ class _HomePageState extends ConsumerState<HomePage>
       if (!mounted) return;
 
       Uint8List? finalImage = attachedImage ?? preparation.image;
+      List<Uint8List>? finalImages = attachedImage != null
+          ? null
+          : (preparation.images.isNotEmpty ? preparation.images : null);
       String? extraContext = preparation.context;
       if (attachedImage != null && !api.supportsVision) {
         final visionApi = ref.read(visionApiProvider);
@@ -931,6 +934,7 @@ class _HomePageState extends ConsumerState<HomePage>
           }
         }
         finalImage = null;
+        finalImages = null;
       }
       // 她想得久的时候才先应一声：超过 3.5 秒模型还没写出第一个字，才往语音前面送一段拖长的
       // 轻声缓冲音（避免正常首字稍慢时打断）。只在边写边读时有，且不会连着两句都应。
@@ -952,6 +956,7 @@ class _HomePageState extends ConsumerState<HomePage>
         userMessage,
         extraContext: extraContext,
         imageJpeg: finalImage,
+        images: finalImages,
         cancelToken: cancelToken,
         // 她还在生你的气时，不会下一句就笑着回你（你在道歉、哄她除外）
         emotionFilter: (emotion) =>

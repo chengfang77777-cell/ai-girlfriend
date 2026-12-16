@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants.dart';
 import '../../core/theme.dart';
@@ -24,6 +25,7 @@ import '../../domain/voice_provider.dart';
 import '../../domain/background_provider.dart';
 import '../../domain/companion/companion_controller.dart';
 import '../../domain/companion/companion_settings.dart';
+import '../../domain/companion/game_state/official_gsi_adapters.dart';
 import '../../domain/companion/world_context.dart';
 import '../../models/character.dart';
 import '../../models/character_names.dart';
@@ -697,6 +699,69 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             onChanged: (value) =>
                 update(settings.copyWith(watchShotSeconds: value)),
           ),
+          SwitchListTile(
+            secondary: const Icon(Icons.bolt_rounded),
+            title: const Text('陪玩 / 看剧极速单跳直看（2~3 帧因果连看）'),
+            subtitle: const Text(
+                '对话模型本身支持看图时，直接附带本地最近 2~3 帧画面一次开口，砍掉二次转述延迟且省去后台定时识图费'),
+            value: settings.directGameVision,
+            onChanged: (value) =>
+                update(settings.copyWith(directGameVision: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.article_outlined),
+            title: const Text('工作模式原生读原文 + 本地离线 OCR'),
+            subtitle: const Text(
+                '直接读取编辑器/网页/剪贴板清晰原文并用本机离线 OCR 兜底（<150ms、免模糊猜字、自动脱敏密码与密钥）；仅看图设计软件才发原图'),
+            value: settings.workNativeText,
+            onChanged: (value) =>
+                update(settings.copyWith(workNativeText: value)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.radar_rounded),
+            title: const Text('游戏实时状态感知（Apex HUD / LOL / CS2 / Dota 2）'),
+            subtitle: Text(
+                '100% 反作弊安全只读：Apex 用纯外置 DXGI 局部血量/护甲/英文 HUD 解析（适配 1920×1200 及 16:9），碎甲/残血/击杀/决赛圈即时提醒；LOL/CS2/Dota2 走官方只读本地接口\n当前状态：${companion.gameState.previewLabel}'),
+            value: settings.gameStateSense,
+            onChanged: (value) =>
+                update(settings.copyWith(gameStateSense: value)),
+          ),
+          if (settings.gameStateSense)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(56, 0, 16, 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('复制 CS2 官方 GSI 配置'),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(
+                          text: ValveGsiServer.cs2ConfigContent()));
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content: Text(
+                            '已复制 CS2 GSI 配置，保存为 game/csgo/cfg/gamestate_integration_aigirlfriend.cfg 即可'),
+                        behavior: SnackBarBehavior.floating,
+                      ));
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('复制 Dota 2 官方 GSI 配置'),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(
+                          text: ValveGsiServer.dota2ConfigContent()));
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content: Text(
+                            '已复制 Dota 2 GSI 配置，保存为 game/dota/cfg/gamestate_integration/gamestate_integration_aigirlfriend.cfg 即可'),
+                        behavior: SnackBarBehavior.floating,
+                      ));
+                    },
+                  ),
+                ],
+              ),
+            ),
           SwitchListTile(
             secondary: const Icon(Icons.chat_bubble_outline_rounded),
             title: const Text('主动搭话'),

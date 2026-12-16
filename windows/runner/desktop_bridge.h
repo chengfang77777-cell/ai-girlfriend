@@ -15,11 +15,16 @@
 #include <flutter/method_channel.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <queue>
 #include <string>
 #include <vector>
+
+#include "native_perception.h"
 
 // Desktop companion bridge ("ai_girlfriend/desktop").
 //
@@ -71,6 +76,21 @@ class DesktopBridge {
                           int target_width,
                           int target_height,
                           HBITMAP* out_bitmap);
+  bool CaptureMonitorBgra(HMONITOR monitor,
+                          bool mask_self,
+                          std::vector<uint8_t>* bgra,
+                          int* out_width,
+                          int* out_height);
+  void HandleReadWorkContext(
+      const flutter::EncodableMap* args,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+  void HandleCaptureApexHud(
+      const flutter::EncodableMap* args,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+  void EnqueueAsyncResult(
+      std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> result,
+      flutter::EncodableValue value);
+  void DrainAsyncResults();
 
   void SetPetMode(bool enabled, int width, int height, int x, int y,
                   bool has_position);
@@ -140,6 +160,23 @@ class DesktopBridge {
   HMONITOR dxgi_monitor_ = nullptr;
   int dxgi_width_ = 0;
   int dxgi_height_ = 0;
+  bool dxgi_has_frame_ = false;
+
+  // Native text perception (UIA / WinRT OCR / Apex HUD).
+  struct PendingAsyncResult {
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> result;
+    flutter::EncodableValue value;
+  };
+  std::shared_ptr<std::atomic<bool>> alive_ =
+      std::make_shared<std::atomic<bool>>(true);
+  std::atomic<bool> work_ocr_busy_{false};
+  std::atomic<bool> apex_hud_busy_{false};
+  std::mutex async_mutex_;
+  std::queue<PendingAsyncResult> async_results_;
+  uint32_t last_clipboard_seq_ = 0;
+  uint64_t last_apex_tr_hash_ = 0;
+  uint64_t last_apex_ct_hash_ = 0;
+  std::unique_ptr<NativePerception> perception_;
 };
 
 #endif  // RUNNER_DESKTOP_BRIDGE_H_

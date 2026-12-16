@@ -29,6 +29,9 @@ class CompanionSettings {
     this.watchShotSeconds = defaultWatchShotSeconds,
     this.proactiveMinSeconds = defaultProactiveMinSeconds,
     this.proactiveMaxSeconds = defaultProactiveMaxSeconds,
+    this.directGameVision = true,
+    this.workNativeText = true,
+    this.gameStateSense = true,
   });
 
   /// 看屏幕：定时把截图发给视觉模型。涉及上传画面，默认关闭，由用户手动打开。
@@ -106,6 +109,15 @@ class CompanionSettings {
 
   /// 主动搭话间隔上限（秒）
   final int proactiveMaxSeconds;
+
+  /// 游戏/看剧极速单跳直看：当语言模型原生支持识图时直接连发最近 2~3 帧，省去二次转述延迟
+  final bool directGameVision;
+
+  /// 工作模式原生文本感知：优先用 Windows UI Automation + 离线 OCR + 剪贴板读正文与报错，少传模糊截图
+  final bool workNativeText;
+
+  /// 游戏实时状态感知：Apex 专属 HUD 局部解析 + LOL / CS2 / Dota 2 官方只读 GSI
+  final bool gameStateSense;
 
   static const int defaultWorkShotSeconds = 60;
   static const int defaultGameShotSeconds = 20;
@@ -251,6 +263,9 @@ class CompanionSettings {
           clampShotSeconds(read('watch_shot_seconds', defaultWatchShotSeconds)),
       proactiveMinSeconds: proactiveMin,
       proactiveMaxSeconds: proactiveMax,
+      directGameVision: read('direct_game_vision', true),
+      workNativeText: read('work_native_text', true),
+      gameStateSense: read('game_state_sense', true),
     );
   }
 
@@ -281,6 +296,10 @@ class CompanionSettings {
         '${_prefix}proactive_min_seconds', proactiveMinSeconds);
     await storage.setSetting(
         '${_prefix}proactive_max_seconds', proactiveMaxSeconds);
+    await storage.setSetting(
+        '${_prefix}direct_game_vision', directGameVision);
+    await storage.setSetting('${_prefix}work_native_text', workNativeText);
+    await storage.setSetting('${_prefix}game_state_sense', gameStateSense);
   }
 
   CompanionSettings copyWith({
@@ -309,6 +328,9 @@ class CompanionSettings {
     int? watchShotSeconds,
     int? proactiveMinSeconds,
     int? proactiveMaxSeconds,
+    bool? directGameVision,
+    bool? workNativeText,
+    bool? gameStateSense,
   }) {
     final (nextMin, nextMax) = clampProactiveRange(
       proactiveMinSeconds ?? this.proactiveMinSeconds,
@@ -343,6 +365,9 @@ class CompanionSettings {
           clampShotSeconds(watchShotSeconds ?? this.watchShotSeconds),
       proactiveMinSeconds: nextMin,
       proactiveMaxSeconds: nextMax,
+      directGameVision: directGameVision ?? this.directGameVision,
+      workNativeText: workNativeText ?? this.workNativeText,
+      gameStateSense: gameStateSense ?? this.gameStateSense,
     );
   }
 

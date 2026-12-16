@@ -51,6 +51,55 @@ class TrayItem {
   final bool checked;
 }
 
+/// 工作模式原生文本快照（UI Automation + 剪贴板 + Windows 本地离线 OCR）。
+class WorkContextSnapshot {
+  const WorkContextSnapshot({
+    this.url = '',
+    this.selectedText = '',
+    this.focusedText = '',
+    this.clipboardText = '',
+    this.ocrText = '',
+  });
+
+  final String url;
+  final String selectedText;
+  final String focusedText;
+  final String clipboardText;
+  final String ocrText;
+
+  bool get isEmpty =>
+      url.isEmpty &&
+      selectedText.isEmpty &&
+      focusedText.isEmpty &&
+      clipboardText.isEmpty &&
+      ocrText.isEmpty;
+}
+
+/// Apex Legends 专属 HUD 纯外置 DXGI 像素 + 本地离线 OCR 快照（100% EAC 安全）。
+class ApexHudSnapshot {
+  const ApexHudSnapshot({
+    this.hudDetected = false,
+    this.viewportWidth = 0,
+    this.viewportHeight = 0,
+    this.hpPercent = -1,
+    this.shieldPercent = -1,
+    this.shieldTier = 'none',
+    this.knocked = false,
+    this.topRightOcr = '',
+    this.centerOcr = '',
+  });
+
+  final bool hudDetected;
+  final int viewportWidth;
+  final int viewportHeight;
+  final int hpPercent;
+  final int shieldPercent;
+  final String shieldTier;
+  final bool knocked;
+  final String topRightOcr;
+  final String centerOcr;
+}
+
 /// 主窗口的位置（物理像素）与可见性。
 typedef WindowRect = ({int x, int y, int width, int height, bool visible});
 
@@ -98,6 +147,20 @@ abstract class DesktopBridge {
 
   /// 从系统剪贴板读取图片并压缩为 JPEG 字节（无图片时返回 null）。
   Future<Uint8List?> readClipboardImage({int maxWidth = 1920, int quality = 85});
+
+  /// 工作模式原生文本感知：读取前台窗口 UI Automation 文本、URL、剪贴板变更，必要时本地离线 OCR 兜底。
+  Future<WorkContextSnapshot?> readWorkContext({
+    String process = '',
+    bool ocrFallback = true,
+    int maxChars = 1400,
+  });
+
+  /// Apex Legends 专属外置 HUD 局部解析（纯 DXGI 像素 + 本地 en-US OCR，不碰游戏进程内存）。
+  Future<ApexHudSnapshot?> captureApexHud({
+    bool runTopRightOcr = true,
+    bool runCenterOcr = true,
+    bool forceOcr = false,
+  });
 
   /// 麦克风数据：16 kHz、单声道、16 位小端 PCM，每块约 100 毫秒。
   Stream<Uint8List> get micChunks;
@@ -166,6 +229,20 @@ class NoopDesktopBridge implements DesktopBridge {
   @override
   Future<Uint8List?> readClipboardImage(
           {int maxWidth = 1920, int quality = 85}) async =>
+      null;
+  @override
+  Future<WorkContextSnapshot?> readWorkContext({
+    String process = '',
+    bool ocrFallback = true,
+    int maxChars = 1400,
+  }) async =>
+      null;
+  @override
+  Future<ApexHudSnapshot?> captureApexHud({
+    bool runTopRightOcr = true,
+    bool runCenterOcr = true,
+    bool forceOcr = false,
+  }) async =>
       null;
   @override
   Stream<Uint8List> get micChunks => const Stream.empty();
@@ -352,6 +429,52 @@ class WindowsDesktopBridge implements DesktopBridge {
           {int maxWidth = 1920, int quality = 85}) =>
       _invoke<Uint8List>(
           'readClipboardImage', {'maxWidth': maxWidth, 'quality': quality});
+
+  @override
+  Future<WorkContextSnapshot?> readWorkContext({
+    String process = '',
+    bool ocrFallback = true,
+    int maxChars = 1400,
+  }) async {
+    final map = await _invoke<Map<Object?, Object?>>('readWorkContext', {
+      'process': process,
+      'ocrFallback': ocrFallback,
+      'maxChars': maxChars,
+    });
+    if (map == null) return null;
+    return WorkContextSnapshot(
+      url: map['url'] as String? ?? '',
+      selectedText: map['selectedText'] as String? ?? '',
+      focusedText: map['focusedText'] as String? ?? '',
+      clipboardText: map['clipboardText'] as String? ?? '',
+      ocrText: map['ocrText'] as String? ?? '',
+    );
+  }
+
+  @override
+  Future<ApexHudSnapshot?> captureApexHud({
+    bool runTopRightOcr = true,
+    bool runCenterOcr = true,
+    bool forceOcr = false,
+  }) async {
+    final map = await _invoke<Map<Object?, Object?>>('captureApexHud', {
+      'runTopRightOcr': runTopRightOcr,
+      'runCenterOcr': runCenterOcr,
+      'forceOcr': forceOcr,
+    });
+    if (map == null) return null;
+    return ApexHudSnapshot(
+      hudDetected: map['hudDetected'] as bool? ?? false,
+      viewportWidth: (map['viewportWidth'] as num?)?.toInt() ?? 0,
+      viewportHeight: (map['viewportHeight'] as num?)?.toInt() ?? 0,
+      hpPercent: (map['hpPercent'] as num?)?.toInt() ?? -1,
+      shieldPercent: (map['shieldPercent'] as num?)?.toInt() ?? -1,
+      shieldTier: map['shieldTier'] as String? ?? 'none',
+      knocked: map['knocked'] as bool? ?? false,
+      topRightOcr: map['topRightOcr'] as String? ?? '',
+      centerOcr: map['centerOcr'] as String? ?? '',
+    );
+  }
 
   @override
   Stream<Uint8List> get micChunks => _micChunks.stream;

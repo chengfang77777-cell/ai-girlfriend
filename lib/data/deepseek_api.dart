@@ -74,13 +74,14 @@ class DeepSeekApi {
 
   /// 发送消息到AI，返回结构化回复
   ///
-  /// [imageJpeg] 不为空且供应商支持看图时，会把这张截图和用户的话一起发给模型。
+  /// [imageJpeg] / [images] 不为空且供应商支持看图时，会把截图和用户的话一起发给模型。
   Future<Map<String, String>> sendMessage({
     required Character character,
     required List<Message> history,
     required String userMessage,
     String? additionalSystemPrompt,
     Uint8List? imageJpeg,
+    List<Uint8List>? images,
     void Function(String delta)? onReplyDelta,
     void Function(String? emotion, String? action)? onMeta,
     CancelToken? cancelToken,
@@ -91,7 +92,7 @@ class DeepSeekApi {
     final url = Uri.parse(_buildApiUrl());
     final messages = _buildMessages(
         character, history, userMessage, additionalSystemPrompt,
-        imageJpeg: imageJpeg);
+        imageJpeg: imageJpeg, images: images);
     final requestBody = _buildRequestBody(messages);
 
     Map<String, String> result;
@@ -281,6 +282,7 @@ class DeepSeekApi {
     required String reason,
     List<String> recentLines = const [],
     Uint8List? imageJpeg,
+    List<Uint8List>? images,
     bool seesScreen = true,
     bool insist = false,
     bool touch = false,
@@ -329,7 +331,7 @@ class DeepSeekApi {
         history.length > 12 ? history.sublist(history.length - 12) : history;
     final messages = _buildMessages(
         character, recent, proactiveUserTurn, prompt.toString(),
-        imageJpeg: imageJpeg);
+        imageJpeg: imageJpeg, images: images);
     final body = _buildRequestBody(messages, maxTokens: 400);
     final raw = await _postRaw(Uri.parse(_buildApiUrl()), body, 1);
     _requestCount++;
@@ -353,10 +355,9 @@ class DeepSeekApi {
     if (!provider.supportsVision) return null;
     final ask = detailed
         ? '用两三句话、总共不超过120字的中文说明我正在做什么，'
-            '并写出画面上关键的文字和数字（比如血量、比分、击杀提示、报错信息、标题）；'
+            '按「当前画面 + 关键数字/文字（血量护甲、剩余小队、击杀伤害、报错行号或对话标题）+ 刚发生的动作」客观写出；'
             '看不清的不要猜。'
-        : '用一句不超过40字的中文说明我正在做什么（什么应用、什么内容、'
-            '有没有值得注意的状态，比如游戏输赢、代码报错、视频主题）。';
+        : '用一句不超过50字的中文客观记录当前核心状态（应用/游戏、具体界面事件、明确可见的血量/比分/报错关键词），看不清的不要猜。';
     final text = await completeText(
       messages: [
         {
@@ -544,6 +545,7 @@ class DeepSeekApi {
     String userMessage,
     String? additionalSystemPrompt, {
     Uint8List? imageJpeg,
+    List<Uint8List>? images,
   }) {
     final messages = <Map<String, dynamic>>[];
 
@@ -598,14 +600,24 @@ class DeepSeekApi {
       messages.add({'role': 'system', 'content': modeContext});
     }
 
-    // 当前用户消息；带截图时改用内容块数组（仅支持看图的供应商）
-    final image = provider.supportsVision ? imageJpeg : null;
+    // 当前用户消息；带截图时改用内容块数组（仅支持看图的供应商），支持连续多帧按时间顺序输入
+    final frameList = <Uint8List>[
+      if (provider.supportsVision) ...[
+        if (images != null && images.isNotEmpty)
+          ...images.where((frame) => frame.isNotEmpty)
+        else if (imageJpeg != null && imageJpeg.isNotEmpty)
+          imageJpeg,
+      ],
+    ];
+    final userText = frameList.length > 1
+        ? '（附带按时间从早到晚的最近 ${frameList.length} 帧屏幕画面，最后一张是此刻最新画面，请结合前后变化判断刚刚发生了什么）\n$userMessage'
+        : userMessage;
     messages.add({
       'role': 'user',
-      'content': image != null && image.isNotEmpty
+      'content': frameList.isNotEmpty
           ? [
-              _imagePart(image),
-              {'type': 'text', 'text': userMessage},
+              for (final frame in frameList) _imagePart(frame),
+              {'type': 'text', 'text': userText},
             ]
           : userMessage,
     });

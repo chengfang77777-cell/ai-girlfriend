@@ -77,6 +77,10 @@ class FakeBridge extends NoopDesktopBridge {
   Uint8List thumb = Uint8List(256);
   int captures = 0;
   final captureRequests = <({int maxWidth, int? maxPixels})>[];
+  WorkContextSnapshot? workContext;
+  int workContextReads = 0;
+  ApexHudSnapshot? apexHud;
+  int apexHudReads = 0;
   bool micAvailable = true;
   final visibility = <bool>[];
   final petModes = <bool>[];
@@ -102,6 +106,26 @@ class FakeBridge extends NoopDesktopBridge {
         thumb: thumb,
         width: 1280,
         height: 720);
+  }
+
+  @override
+  Future<WorkContextSnapshot?> readWorkContext({
+    String process = '',
+    bool ocrFallback = true,
+    int maxChars = 1400,
+  }) async {
+    workContextReads++;
+    return workContext;
+  }
+
+  @override
+  Future<ApexHudSnapshot?> captureApexHud({
+    bool runTopRightOcr = true,
+    bool runCenterOcr = true,
+    bool forceOcr = false,
+  }) async {
+    apexHudReads++;
+    return apexHud;
   }
 
   @override
