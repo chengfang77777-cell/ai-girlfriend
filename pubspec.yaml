@@ -1,7 +1,7 @@
 name: ai_girlfriend
 description: AI女友应用 - 温柔可爱的虚拟伴侣
 publish_to: 'none'
-version: 1.0.0+1
+version: 4.12.0+27
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -38,8 +38,36 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/
-    - assets/images/characters/
+    - assets/images/portraits/
+    - assets/audio/
+    - assets/voices/
     - assets/models/
-    - assets/web/
-    - assets/web/js/
+    - assets/web/vrm_viewer.html
+    - assets/web/audio/
+    - assets/web/js/three.module.js
+    - assets/web/js/three-vrm.module.js
+    - assets/web/js/three-vrm-animation.module.js
+    - assets/web/js/GLTFLoader.js
+    - assets/web/js/OrbitControls.js
+    - assets/web/js/BufferGeometryUtils.js
+    - assets/web/js/lip-sync.js
+    - assets/web/js/emotion-driver.js
+    - assets/web/js/high-five.js
+    - assets/web/js/gesture-library.js
+    - assets/web/js/eye-life.js
+    - assets/web/js/presence.js
+    - assets/web/js/scene-light.js
+    - assets/web/js/room-weather.js
+    - assets/web/js/room-decor.js
+    - assets/web/js/room-scene.js
+    - assets/web/js/companion-background.js
+    - assets/web/js/ambient-noise.js
+    - assets/web/js/study-music-bridge.js
     - assets/animations/
+    - assets/scenes/suwan/
+    - assets/scenes/xiaoman/
+    - assets/scenes/xianing/
+    - assets/scenes/zhiyi/
+    - assets/scenes/wennian/
+    - assets/scenes/ram/
+    - assets/scenes/rem/

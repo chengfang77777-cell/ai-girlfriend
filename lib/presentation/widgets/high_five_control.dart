@@ -34,7 +34,7 @@ class _HighFiveControlState extends State<HighFiveControl> {
         setState(() => _starting = false);
         if (!accepted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('请等角色准备好再试')),
+            const SnackBar(content: Text('她现在腾不出手，等一下再试')),
           );
         }
       }
@@ -56,8 +56,9 @@ class _HighFiveControlState extends State<HighFiveControl> {
     final state =
         _starting && widget.state == 'idle' ? 'raising' : widget.state;
     final canStart = state == 'idle' && widget.enabled && !_starting;
-    final canCancel = state == 'raising' || state == 'waiting';
+    final canCancel = const {'preparing', 'raising', 'waiting'}.contains(state);
     final label = switch (state) {
+      'preparing' => '等她放下手里的事…',
       'raising' => '抬手中…',
       'waiting' => '点击人物掌心',
       'hit' => '击掌成功！',

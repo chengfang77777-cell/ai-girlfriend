@@ -1,86 +1,103 @@
 import 'package:flutter/material.dart';
 
 class AppTheme {
+  static bool _dark = false;
+
+  /// 现在是不是深色。颜色都是按它现取的（不是常量），切换后所有界面要重建一次，
+  /// 见 main.dart 里的 `_applyBrightness`。
+  static bool get isDark => _dark;
+  static set isDark(bool value) => _dark = value;
+
+  static Color _pick(int light, int dark) => Color(_dark ? dark : light);
+
   // Primary colors
-  static const Color primaryColor = Color(0xFF2C2C2E);
-  static const Color primaryLight = Color(0xFFE5E5EA);
-  static const Color primaryDark = Color(0xFF1C1C1E);
-  static const Color primarySoft = Color(0xFFECECF1);
+  static Color get primaryColor => _pick(0xFF2C2C2E, 0xFFF2F2F7);
+  static Color get primaryLight => _pick(0xFFE5E5EA, 0xFF3A3A3E);
+  static Color get primaryDark => _pick(0xFF1C1C1E, 0xFFF5F5F7);
+  static Color get primarySoft => _pick(0xFFECECF1, 0xFF323236);
 
   // Accent colors
-  static const Color accentPink = Color(0xFFE8627F);
-  static const Color accentRose = Color(0xFFE0506F);
+  static Color get accentPink => _pick(0xFFE8627F, 0xFFF0839B);
+  static Color get accentRose => _pick(0xFFD23F60, 0xFFF58BA3);
   static const Color accentPeach = Color(0xFFE6C8BE);
 
-  // Warm palette aliases
-  static const Color warmPink = Color(0xFF2C2C2E);
-  static const Color warmPeach = Color(0xFFECECF1);
-
   // Background colors
-  static const Color bgLight = Color(0xFFF2F2F7);
-  static const Color bgDark = Color(0xFF1C1C1E);
-  static const Color bgCardLight = Color(0xFFFFFFFF);
-  static const Color bgCardDark = Color(0xFF2C2C2E);
+  static Color get bgLight => _pick(0xFFF2F2F7, 0xFF131316);
+  static Color get bgCardLight => _pick(0xFFFFFFFF, 0xFF232327);
+
+  /// 普通页面上的卡片：半透明，透出底下的柔光
+  static Color get card => _pick(0xA8FFFFFF, 0xB3242429);
+  static Color get cardBorder => _pick(0xCCFFFFFF, 0x1AFFFFFF);
+
+  /// 浮在最上面的对话框、菜单
+  static Color get popup => _pick(0xF7FFFFFF, 0xF72A2A2E);
+
+  /// 输入框的底
+  static Color get field => _pick(0x99FFFFFF, 0x14FFFFFF);
 
   // Text colors
-  static const Color textPrimary = Color(0xFF1C1C1E);
-  static const Color textSecondary = Color(0xFF6E6E73);
-  static const Color textOnPrimary = Color(0xFFFFFFFF);
-  static const Color textHint = Color(0xFF8E8E93);
+  static Color get textPrimary => _pick(0xFF1C1C1E, 0xFFF5F5F7);
+  static Color get textSecondary => _pick(0xFF636368, 0xFFAEAEB4);
+  static Color get textOnPrimary => _pick(0xFFFFFFFF, 0xFF1C1C1E);
+  static Color get textHint => _pick(0xFF76767B, 0xFF8E8E94);
 
   // Chat bubble colors
-  static const Color bubbleUser = Color(0xFF2C2C2E);
-  static const Color bubbleAi = Color(0xFFFFFFFF);
+  static Color get bubbleUser => _pick(0xEB2C2C2E, 0xF25A5A62);
+  static Color get bubbleAi => _pick(0xBDFFFFFF, 0x24FFFFFF);
+  static Color get bubbleAiBorder => _pick(0xD9FFFFFF, 0x1FFFFFFF);
   static const Color bubbleUserText = Color(0xFFFFFFFF);
-  static const Color bubbleAiText = Color(0xFF1C1C1E);
+  static Color get bubbleAiText => textPrimary;
 
-  // Status / emotion indicator colors
-  static const Color happy = Color(0xFF75927C);
-  static const Color shy = Color(0xFFDCE6DB);
-  static const Color angry = Color(0xFFE5484D);
-  static const Color sad = Color(0xFF8191AC);
-  static const Color surprised = Color(0xFFC6A565);
-  static const Color neutral = Color(0xFF96A58F);
+  /// 出错、删除、清除
+  static Color get angry => _pick(0xFFD9363E, 0xFFFF7B7F);
 
   // Border and divider
-  static const Color border = Color(0x1F3C3C43);
-  static const Color divider = Color(0x143C3C43);
+  static Color get border => _pick(0x1F3C3C43, 0x24FFFFFF);
+  static Color get divider => _pick(0x143C3C43, 0x14FFFFFF);
 
   // Shadow
-  static const Color shadow = Color(0x14000000);
+  static Color get shadow => _pick(0x14000000, 0x52000000);
 
-  // Gradient colors for backgrounds
-  static const List<Color> gradientWarm = [
-    Color(0xFFF2F2F7),
-    Color(0xFFECECF1),
-    Color(0xFFF6F6FA),
+  static const String fontFamily = 'Microsoft YaHei UI';
+  static const List<String> fontFallback = [
+    'Microsoft YaHei',
+    'PingFang SC',
+    'Noto Sans CJK SC',
+    'sans-serif'
   ];
 
-  static const List<Color> gradientLove = [
-    Color(0xFF2C2C2E),
-    Color(0xFFE8627F),
-    Color(0xFFE5E5EA),
-  ];
+  /// 组件主题里单独写的文字样式不会继承全局字体，都从这里拿，字体才一致。
+  static TextStyle _text(double size, FontWeight weight,
+          {Color? color, double? height}) =>
+      TextStyle(
+          fontFamily: fontFamily,
+          fontFamilyFallback: fontFallback,
+          fontSize: size,
+          fontWeight: weight,
+          color: color,
+          height: height);
 
-  static ThemeData get lightTheme {
+  /// 测试和旧代码里用的名字；和 [current] 是同一套。
+  static ThemeData get lightTheme => current;
+
+  /// 按 [isDark] 生成整套主题。
+  static ThemeData get current {
     return ThemeData(
       useMaterial3: true,
-      fontFamily: 'Microsoft YaHei UI',
-      fontFamilyFallback: const [
-        'Microsoft YaHei',
-        'PingFang SC',
-        'Noto Sans CJK SC',
-        'sans-serif'
-      ],
-      brightness: Brightness.light,
-      colorScheme: const ColorScheme.light(
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFallback,
+      brightness: _dark ? Brightness.dark : Brightness.light,
+      colorScheme: (_dark
+              ? const ColorScheme.dark()
+              : const ColorScheme.light())
+          .copyWith(
         primary: primaryColor,
         onPrimary: textOnPrimary,
         primaryContainer: primaryLight,
         onPrimaryContainer: primaryDark,
         secondary: accentPink,
         onSecondary: textOnPrimary,
-        secondaryContainer: Color(0xFFE9E9EE),
+        secondaryContainer: _pick(0xFFE9E9EE, 0xFF3A3A3E),
         onSecondaryContainer: primaryDark,
         tertiary: accentPeach,
         onTertiary: textOnPrimary,
@@ -95,7 +112,7 @@ class AppTheme {
         outlineVariant: divider,
       ),
       scaffoldBackgroundColor: Colors.transparent,
-      appBarTheme: const AppBarTheme(
+      appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
         foregroundColor: textPrimary,
         surfaceTintColor: Colors.transparent,
@@ -103,25 +120,21 @@ class AppTheme {
         scrolledUnderElevation: 0,
         centerTitle: false,
         toolbarHeight: 64,
-        titleTextStyle: TextStyle(
-          color: textPrimary,
-          fontSize: 20,
-          fontWeight: FontWeight.w600,
-        ),
+        titleTextStyle: _text(20, FontWeight.w600, color: textPrimary),
       ),
       // 卡片：半透明白加一圈白边，透出页面底下的柔光（不投影，和 iOS 的分组卡片一样平）
       cardTheme: CardTheme(
-        color: const Color(0xA8FFFFFF),
+        color: card,
         surfaceTintColor: Colors.transparent,
         margin: EdgeInsets.zero,
         elevation: 0,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
-          side: const BorderSide(color: Color(0xCCFFFFFF)),
+          side: BorderSide(color: cardBorder),
         ),
       ),
-      bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+      bottomNavigationBarTheme: BottomNavigationBarThemeData(
         backgroundColor: bgCardLight,
         selectedItemColor: primaryColor,
         unselectedItemColor: textHint,
@@ -134,6 +147,7 @@ class AppTheme {
           foregroundColor: textOnPrimary,
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
           shape: const StadiumBorder(),
+          textStyle: _text(14, FontWeight.w600),
           elevation: 0,
           shadowColor: shadow,
         ),
@@ -141,7 +155,8 @@ class AppTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: primaryColor,
-          side: const BorderSide(color: Color(0x333C3C43)),
+          side: BorderSide(color: _pick(0x333C3C43, 0x3DFFFFFF)),
+          textStyle: _text(14, FontWeight.w600),
           padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
           shape: const StadiumBorder(),
         ),
@@ -150,59 +165,60 @@ class AppTheme {
         style: FilledButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
           shape: const StadiumBorder(),
-          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          textStyle: _text(14, FontWeight.w600),
         ),
       ),
-      iconTheme: const IconThemeData(color: Color(0xFF3A3A3C), size: 22),
-      listTileTheme: const ListTileThemeData(
+      iconTheme: IconThemeData(color: _pick(0xFF3A3A3C, 0xFFD8D8DE), size: 22),
+      listTileTheme: ListTileThemeData(
         contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 4),
         iconColor: primaryColor,
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: primaryColor,
+          textStyle: _text(14, FontWeight.w600),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: const Color(0x99FFFFFF),
+        fillColor: field,
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: border),
+          borderSide: BorderSide(color: border),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: border),
+          borderSide: BorderSide(color: border),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: primaryColor, width: 1.5),
+          borderSide: BorderSide(color: primaryColor, width: 1.5),
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(color: angry),
+          borderSide: BorderSide(color: angry),
         ),
-        hintStyle: const TextStyle(color: textHint, fontSize: 14),
+        hintStyle: _text(14, FontWeight.w400, color: textHint),
         prefixIconColor: textHint,
         suffixIconColor: primaryColor,
       ),
       chipTheme: ChipThemeData(
         backgroundColor: primarySoft,
         selectedColor: primaryColor,
-        labelStyle: const TextStyle(color: primaryDark, fontSize: 13),
+        labelStyle: _text(13, FontWeight.w400, color: primaryDark),
         secondaryLabelStyle:
-            const TextStyle(color: textOnPrimary, fontSize: 13),
+            _text(13, FontWeight.w400, color: textOnPrimary),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
-        side: const BorderSide(color: border),
+        side: BorderSide(color: border),
       ),
       dialogTheme: DialogTheme(
-        backgroundColor: const Color(0xF7FFFFFF),
+        backgroundColor: popup,
         surfaceTintColor: Colors.transparent,
         elevation: 12,
         shadowColor: const Color(0x29000000),
@@ -211,9 +227,10 @@ class AppTheme {
         ),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: const Color(0xE61C1C1E),
+        backgroundColor: _pick(0xE61C1C1E, 0xF23C3C42),
         contentTextStyle:
-            const TextStyle(color: textOnPrimary, fontSize: 13.5, height: 1.5),
+            _text(13.5, FontWeight.w400, color: Colors.white, height: 1.5),
+        actionTextColor: const Color(0xFFFFB3C2),
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
@@ -221,7 +238,7 @@ class AppTheme {
         behavior: SnackBarBehavior.floating,
       ),
       popupMenuTheme: PopupMenuThemeData(
-        color: const Color(0xF7FFFFFF),
+        color: popup,
         surfaceTintColor: Colors.transparent,
         elevation: 8,
         shadowColor: const Color(0x29000000),
@@ -232,23 +249,23 @@ class AppTheme {
       tooltipTheme: TooltipThemeData(
         waitDuration: const Duration(milliseconds: 400),
         decoration: BoxDecoration(
-          color: const Color(0xE61C1C1E),
+          color: _pick(0xE61C1C1E, 0xF23C3C42),
           borderRadius: BorderRadius.circular(10),
         ),
-        textStyle: const TextStyle(color: Colors.white, fontSize: 12),
+        textStyle: _text(12, FontWeight.w400, color: Colors.white),
       ),
-      floatingActionButtonTheme: const FloatingActionButtonThemeData(
+      floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: primaryColor,
         foregroundColor: textOnPrimary,
         elevation: 4,
         shape: CircleBorder(),
       ),
-      dividerTheme: const DividerThemeData(
+      dividerTheme: DividerThemeData(
         color: divider,
         thickness: 1,
         space: 1,
       ),
-      progressIndicatorTheme: const ProgressIndicatorThemeData(
+      progressIndicatorTheme: ProgressIndicatorThemeData(
         color: primaryColor,
         linearTrackColor: primarySoft,
       ),
@@ -256,7 +273,7 @@ class AppTheme {
         activeTrackColor: primaryColor,
         inactiveTrackColor: primarySoft,
         thumbColor: primaryColor,
-        overlayColor: primaryColor.withOpacity(0.2),
+        overlayColor: primaryColor.withOpacity(0.12),
         trackHeight: 4,
         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 10),
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 20),
@@ -266,13 +283,13 @@ class AppTheme {
         thumbColor: WidgetStateProperty.all(Colors.white),
         trackColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.disabled)) {
-            return const Color(0x143C3C43);
+            return _pick(0x143C3C43, 0x1AFFFFFF);
           }
           // 打开时是 iOS 的系统绿
           if (states.contains(WidgetState.selected)) {
             return const Color(0xFF34C759);
           }
-          return const Color(0x29787880);
+          return _pick(0x29787880, 0x52787880);
         }),
         trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
       ),
@@ -286,15 +303,14 @@ class AppTheme {
           borderRadius: BorderRadius.circular(4),
         ),
       ),
-      tabBarTheme: const TabBarTheme(
+      tabBarTheme: TabBarTheme(
         labelColor: primaryColor,
         unselectedLabelColor: textSecondary,
         indicatorColor: primaryColor,
-        labelStyle: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-        unselectedLabelStyle:
-            TextStyle(fontWeight: FontWeight.w400, fontSize: 14),
+        labelStyle: _text(14, FontWeight.w600),
+        unselectedLabelStyle: _text(14, FontWeight.w400),
       ),
-      textTheme: const TextTheme(
+      textTheme: TextTheme(
         headlineLarge: TextStyle(
           fontSize: 28,
           fontWeight: FontWeight.bold,

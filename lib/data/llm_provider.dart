@@ -1,4 +1,23 @@
 import '../core/constants.dart';
+import 'free_quota.dart';
+import 'storage_service.dart';
+
+/// 百炼账号开着“仅使用免费额度”、这个模型的免费额度又用完时的提示。
+const qwenFreeTierMessage =
+    '密钥没问题，但这个模型的免费额度用完了：换一个还有免费额度的，或到百炼控制台补全付款信息、关掉「免费额度用完即停」';
+
+/// 火山方舟账户欠费时的提示（服务端用 403 + AccountOverdueError 表示，密钥本身没错）。
+const arkOverdueMessage = '密钥没问题，但火山引擎的账户欠费了：到火山引擎控制台充值后就能用';
+
+/// 被拒绝、但不是密钥错的几种情况。
+const accountProblemMessages = [qwenFreeTierMessage, arkOverdueMessage];
+
+/// 服务端返回 401 / 403 时该怎么说：先看是不是账户的问题，都不是才说密钥不对。
+String authFailureMessage(String body) => body.contains('FreeTierOnly')
+    ? qwenFreeTierMessage
+    : body.contains('AccountOverdue')
+        ? arkOverdueMessage
+        : 'API认证失败，请检查API Key';
 
 /// 对话 / 识图模型的接入配置。
 ///
@@ -23,7 +42,7 @@ class LlmProvider {
   final String description;
 
   /// 密钥归属的平台（同一家平台的模型共用一把密钥）：
-  /// deepseek / ark（火山方舟）/ zhipu（智谱）/ mimo
+  /// deepseek / ark（火山方舟）/ dashscope（阿里云百炼）/ mimo
   final String vendor;
 
   /// 接口根地址（已包含版本号，如 https://api.deepseek.com/v1）
@@ -48,6 +67,19 @@ class LlmProvider {
   /// 这些模型默认开启深度思考，会拖慢日常闲聊并忽略 temperature，
   /// 陪聊和看屏幕都需要显式关闭（各家官方文档「深度思考」）。
   final bool disableThinking;
+
+  /// true → 关思考用百炼的写法 `enable_thinking: false`；
+  /// false → 用 `thinking: {type: disabled}`（DeepSeek、火山方舟、MiMo）。
+  final bool useEnableThinking;
+
+  /// 关掉深度思考要加进请求体的参数；不用关时是空的。
+  Map<String, dynamic> get thinkingOffBody => !disableThinking
+      ? const {}
+      : useEnableThinking
+          ? const {'enable_thinking': false}
+          : const {
+              'thinking': {'type': 'disabled'}
+            };
 
   /// 看一张 1280×720 截图、写一句记录大约花多少钱（元，按官方标价估算）；
   /// 没核过价的为 null。
@@ -80,6 +112,7 @@ class LlmProvider {
     this.supportsVision = false,
     this.supportsChat = true,
     this.disableThinking = false,
+    this.useEnableThinking = false,
     this.yuanPerScreenshot,
     this.maxImagePixels,
     this.fineImageDetail,
@@ -91,11 +124,26 @@ class LlmProvider {
   static const Map<String, String> vendorNames = {
     'deepseek': 'DeepSeek',
     'ark': '火山方舟',
-    'zhipu': '智谱',
     'mimo': '小米 MiMo',
     'dashscope': '阿里云百炼',
     'doubao_speech': '豆包语音',
+    'custom_chat': '自定义端点',
+    'custom_vision': '自定义识图端点',
   };
+
+  static const String customChatId = 'custom_chat';
+  static const String customVisionId = 'custom_vision';
+
+  /// 是否允许空 API Key（用于 Ollama / LM Studio 等本地地址，或显式无鉴权本地服务）。
+  bool get allowsEmptyKey {
+    final uri = Uri.tryParse(baseUrl);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    return host == 'localhost' ||
+        host == '127.0.0.1' ||
+        host == '::1' ||
+        host.endsWith('.local');
+  }
 
   /// DeepSeek V4.1 Flash（默认语言模型）。
   /// 官方现在的模型名是 `deepseek-flash`（旧名 `deepseek-chat` 也会被路由到它），
@@ -103,7 +151,7 @@ class LlmProvider {
   static const deepseek = LlmProvider(
     id: 'deepseek',
     name: 'DeepSeek V4.1 Flash',
-    description: '回话最快（首字约 1 秒），也能看图',
+    description: '回话最快（首字约 1 秒），也能看图；按量收费',
     vendor: 'deepseek',
     baseUrl: '${AppConstants.deepseekBaseUrl}/v1',
     model: AppConstants.deepseekModel,
@@ -123,7 +171,7 @@ class LlmProvider {
   static const mimo = LlmProvider(
     id: 'mimo',
     name: '小米 MiMo v2.6 Flash',
-    description: '能看图；偶尔连接慢',
+    description: '能看图；偶尔连接慢；按量收费',
     vendor: 'mimo',
     baseUrl: '${AppConstants.mimoBaseUrl}/v1',
     model: AppConstants.mimoChatModel,
@@ -135,20 +183,34 @@ class LlmProvider {
 
   static const _arkBase = 'https://ark.cn-beijing.volces.com/api/v3';
 
-  /// 火山方舟 Doubao-Seed-Evolving：识图和文本都能用。
-  static const arkEvolving = LlmProvider(
-    id: 'ark_evolving',
-    name: 'Doubao-Seed-Evolving',
-    description: '豆包最新的多模态模型，聊天和看图都行，价格最高',
+  /// 火山方舟 Doubao-Seed-2.2-turbo（2026-12-23 实测：首字约 2 秒，看图约 3 秒）。
+  static const arkTurbo22 = LlmProvider(
+    id: 'ark_turbo22',
+    name: 'Doubao-Seed-2.2-turbo',
+    description: '豆包新一代，首字约 2 秒，也能看图；免费额度用完会扣费',
     vendor: 'ark',
     baseUrl: _arkBase,
-    model: 'doubao-seed-evolving',
+    model: 'doubao-seed-2-2-turbo-261215',
     useApiKeyHeader: false,
     useMaxCompletionTokens: false,
     supportsVision: true,
     disableThinking: true,
-    yuanPerScreenshot: 0.0093,
     // 方舟《图片理解》默认 detail=high：单图 2257920 像素
+    maxImagePixels: 2257920,
+  );
+
+  /// 火山方舟 Doubao-Seed-2.1-turbo：只在「自动」里排在后面。
+  static const arkTurbo = LlmProvider(
+    id: 'ark_turbo',
+    name: 'Doubao-Seed-2.1-turbo',
+    description: '豆包上一代，聊天和看图都行；免费额度用完会扣费',
+    vendor: 'ark',
+    baseUrl: _arkBase,
+    model: 'doubao-seed-2-1-turbo-260628',
+    useApiKeyHeader: false,
+    useMaxCompletionTokens: false,
+    supportsVision: true,
+    disableThinking: true,
     maxImagePixels: 2257920,
   );
 
@@ -156,7 +218,7 @@ class LlmProvider {
   static const arkLite = LlmProvider(
     id: 'ark_lite',
     name: 'Doubao-Seed-2.1-lite',
-    description: '实测看得最细、最稳，约 3 秒一张，便宜（推荐）',
+    description: '实测看得最细、最稳，约 3 秒一张；免费额度用完会扣费',
     vendor: 'ark',
     baseUrl: _arkBase,
     model: 'doubao-seed-2-1-lite-260915',
@@ -172,60 +234,127 @@ class LlmProvider {
     fineImageDetail: (mode: 'xhigh', abovePixels: 2257920),
   );
 
-  /// 火山方舟 Doubao-Seed-2.1-turbo
-  static const arkTurbo = LlmProvider(
-    id: 'ark_turbo',
-    name: 'Doubao-Seed-2.1-turbo',
-    description: '和 2.1-lite 一样细，但更慢（约 4.6 秒一张）、更贵',
-    vendor: 'ark',
-    baseUrl: _arkBase,
-    model: 'doubao-seed-2-1-turbo-260628',
+  static const _bailianBase =
+      'https://dashscope.aliyuncs.com/compatible-mode/v1';
+
+  /// 阿里云百炼 Qwen4-Max：千问现在最强的模型。
+  static const qwenMax = LlmProvider(
+    id: 'qwen_max',
+    name: '千问 Qwen4-Max',
+    description: '千问最强的模型，首字约 2～3 秒；免费额度用完自动停',
+    vendor: 'dashscope',
+    baseUrl: _bailianBase,
+    model: 'qwen4-max',
     useApiKeyHeader: false,
     useMaxCompletionTokens: false,
     supportsVision: true,
-    supportsChat: false,
     disableThinking: true,
-    yuanPerScreenshot: 0.0047,
-    // 方舟《图片理解》（2026-11-13 核对）：doubao-seed-2.0 及以后默认 high 只看
-    // 2257920 像素，detail=xhigh 最多 9031680 像素
-    maxImagePixels: 9031680,
-    fineImageDetail: (mode: 'xhigh', abovePixels: 2257920),
+    useEnableThinking: true,
   );
 
-  /// 智谱 GLM-4.6V-Flash（免费）
-  static const glmFlash = LlmProvider(
-    id: 'glm_46v_flash',
-    name: 'GLM-4.6V-Flash',
-    description: '免费；细节最少，忙时会被限流、偶尔要等十几秒',
-    vendor: 'zhipu',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    model: 'glm-4.6v-flash',
+  /// 阿里云百炼上的 DeepSeek V4.1 Flash：和 [deepseek] 是同一个模型，用百炼的免费额度。
+  /// 必须用带日期的快照：不带日期的 `deepseek-v4.1-flash` 额度已过期，一用就扣费。
+  static const bailianDeepseek = LlmProvider(
+    id: 'bailian_deepseek',
+    name: 'DeepSeek V4.1 Flash（百炼）',
+    description: '和 DeepSeek 官方同一个模型，首字约 1～2 秒，能看图；免费额度用完自动停',
+    vendor: 'dashscope',
+    baseUrl: _bailianBase,
+    model: 'deepseek-v4.1-flash-1214',
     useApiKeyHeader: false,
     useMaxCompletionTokens: false,
     supportsVision: true,
-    supportsChat: false,
     disableThinking: true,
-    yuanPerScreenshot: 0,
+    useEnableThinking: true,
+    maxImagePixels: 1300 * 1300,
   );
+
+  /// 阿里云百炼 Qwen4-35B：小而快，看图也准（2026-12-23 实测）。
+  static const qwen35b = LlmProvider(
+    id: 'qwen4_35b',
+    name: '千问 Qwen4-35B',
+    description: '首字约 1.2 秒，看图约 1.8 秒；免费额度用完自动停',
+    vendor: 'dashscope',
+    baseUrl: _bailianBase,
+    model: 'qwen4-35b-a3b',
+    useApiKeyHeader: false,
+    useMaxCompletionTokens: false,
+    supportsVision: true,
+    disableThinking: true,
+    useEnableThinking: true,
+  );
+
+  /// 设置里选「自动（免费优先）」时存的值。
+  static const String autoId = 'auto';
 
   /// 可选的语言模型（设置页按此顺序展示）
-  static const List<LlmProvider> chatModels = [deepseek, arkEvolving, mimo];
+  static const List<LlmProvider> chatModels = [
+    bailianDeepseek,
+    arkTurbo22,
+    mimo,
+    deepseek,
+  ];
 
   /// 可选的识图模型（设置页按此顺序展示）
   static const List<LlmProvider> visionModels = [
     arkLite,
-    deepseek,
-    arkTurbo,
-    arkEvolving,
-    glmFlash,
+    bailianDeepseek,
     mimo,
   ];
+
+  /// 「自动」聊天时依次用的免费模型。百炼的额度到期早、用完自己会停，排在前面；
+  /// 火山方舟的能放到 2028 年，留在后面。
+  static const List<LlmProvider> autoChat = [
+    bailianDeepseek,
+    qwen35b,
+    qwenMax,
+    arkTurbo22,
+    arkTurbo,
+  ];
+
+  /// 「自动」看图时依次用的免费模型：看得细的在前。
+  static const List<LlmProvider> autoVision = [
+    arkLite,
+    bailianDeepseek,
+    qwen35b,
+    arkTurbo,
+    arkTurbo22,
+    qwenMax,
+  ];
+
+  /// 免费的都用完之后才用的。
+  static const List<LlmProvider> autoPaid = [mimo, deepseek];
+
+  /// 「自动」现在该用哪个；一把密钥都没有时返回 DeepSeek（界面会提示去填）。
+  static LlmProvider autoPick(
+    List<LlmProvider> free, {
+    required bool Function(String vendor) hasKey,
+    required bool Function(String id) isFree,
+  }) {
+    final byId = {
+      for (final provider in [...free, ...autoPaid]) provider.id: provider
+    };
+    final id = FreeQuota.pick(
+      free: [for (final provider in free) provider.id],
+      paid: [for (final provider in autoPaid) provider.id],
+      hasKey: (id) => hasKey(byId[id]!.vendor),
+      isFree: isFree,
+    );
+    return byId[id] ?? deepseek;
+  }
 
   /// 可选的语言模型（保留旧名字，等同于 [chatModels]）
   static const List<LlmProvider> all = chatModels;
 
-  /// 按 id 解析语言模型，未知值回退到 DeepSeek
-  static LlmProvider fromId(String? id) {
+  /// 按 id 解析语言模型，未知值回退到 DeepSeek。
+  /// 若 [id] 为 [customChatId] 且提供了 [storage]，则从本地配置读取自定义 OpenAI 兼容端点。
+  static LlmProvider fromId(String? id, {StorageService? storage}) {
+    if (id == customChatId) {
+      final cfg = storage == null
+          ? CustomLlmConfig.defaultChat()
+          : CustomLlmConfig.load(storage, forVision: false);
+      return cfg.toProvider(forVision: false);
+    }
     for (final provider in chatModels) {
       if (provider.id == id) return provider;
     }
@@ -233,19 +362,113 @@ class LlmProvider {
   }
 
   /// 按 id 解析识图模型；没存过或认不出时返回 null（由调用方决定默认值）。
-  static LlmProvider? visionFromId(String? id) {
+  static LlmProvider? visionFromId(String? id, {StorageService? storage}) {
+    if (id == customVisionId) {
+      final cfg = storage == null
+          ? CustomLlmConfig.defaultVision()
+          : CustomLlmConfig.load(storage, forVision: true);
+      return cfg.toProvider(forVision: true);
+    }
     for (final provider in visionModels) {
       if (provider.id == id) return provider;
     }
     return null;
   }
 
-  /// 用户还没选过识图模型时的默认值：按实测的推荐顺序（[visionModels] 的顺序），
-  /// 挑第一个已经有密钥的；都没有密钥时给推荐的那个（界面上会提示去填密钥）。
-  static LlmProvider defaultVision(bool Function(String vendor) hasKey) {
-    for (final provider in visionModels) {
-      if (hasKey(provider.vendor)) return provider;
+}
+
+/// 自定义 OpenAI 兼容端点配置（支持 Ollama / LM Studio / OpenRouter / Gemini / 中转服务）。
+class CustomLlmConfig {
+  const CustomLlmConfig({
+    required this.name,
+    required this.baseUrl,
+    required this.model,
+    this.supportsVision = false,
+    this.disableThinking = false,
+  });
+
+  final String name;
+  final String baseUrl;
+  final String model;
+  final bool supportsVision;
+  final bool disableThinking;
+
+  static const chatKey = 'custom_chat_llm_v1';
+  static const visionKey = 'custom_vision_llm_v1';
+
+  factory CustomLlmConfig.defaultChat() => const CustomLlmConfig(
+        name: '自定义（OpenAI / Ollama）',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        model: 'qwen2.5:7b',
+        supportsVision: false,
+        disableThinking: false,
+      );
+
+  factory CustomLlmConfig.defaultVision() => const CustomLlmConfig(
+        name: '自定义识图（OpenAI / Ollama）',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        model: 'qwen2.5vl:7b',
+        supportsVision: true,
+        disableThinking: false,
+      );
+
+  static String normalizeBaseUrl(String raw) {
+    var trimmed = raw.trim();
+    while (trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
     }
-    return arkLite;
+    if (trimmed.endsWith('/chat/completions')) {
+      trimmed = trimmed.substring(0, trimmed.length - '/chat/completions'.length);
+    }
+    return trimmed;
   }
+
+  factory CustomLlmConfig.load(StorageService storage,
+      {required bool forVision}) {
+    final fallback =
+        forVision ? CustomLlmConfig.defaultVision() : CustomLlmConfig.defaultChat();
+    final raw =
+        storage.getSetting<dynamic>(forVision ? visionKey : chatKey);
+    if (raw is! Map) return fallback;
+    String str(String k, String def) =>
+        raw[k] is String && (raw[k] as String).trim().isNotEmpty
+            ? (raw[k] as String).trim()
+            : def;
+    return CustomLlmConfig(
+      name: str('name', fallback.name),
+      baseUrl: normalizeBaseUrl(str('baseUrl', fallback.baseUrl)),
+      model: str('model', fallback.model),
+      supportsVision:
+          forVision ? true : (raw['supportsVision'] == true),
+      disableThinking: raw['disableThinking'] == true,
+    );
+  }
+
+  Future<void> save(StorageService storage, {required bool forVision}) =>
+      storage.setSetting(forVision ? visionKey : chatKey, {
+        'name': name.trim().isEmpty
+            ? (forVision ? '自定义识图端点' : '自定义对话端点')
+            : name.trim(),
+        'baseUrl': normalizeBaseUrl(baseUrl),
+        'model': model.trim(),
+        'supportsVision': forVision ? true : supportsVision,
+        'disableThinking': disableThinking,
+      });
+
+  LlmProvider toProvider({required bool forVision}) => LlmProvider(
+        id: forVision ? LlmProvider.customVisionId : LlmProvider.customChatId,
+        name: name.trim().isEmpty
+            ? (forVision ? '自定义识图（OpenAI / Ollama）' : '自定义（OpenAI / Ollama）')
+            : name.trim(),
+        description: 'OpenAI 兼容接口（${normalizeBaseUrl(baseUrl)} · $model）'
+            '${baseUrl.contains('127.0.0.1') || baseUrl.contains('localhost') ? '；本地端点可不填密钥' : ''}',
+        vendor: forVision ? 'custom_vision' : 'custom_chat',
+        baseUrl: normalizeBaseUrl(baseUrl),
+        model: model.trim(),
+        useApiKeyHeader: false,
+        useMaxCompletionTokens: false,
+        supportsVision: forVision ? true : supportsVision,
+        supportsChat: !forVision,
+        disableThinking: disableThinking,
+      );
 }

@@ -200,7 +200,7 @@ void main() {
           .color;
     }
 
-    expect(borderColor(), AppTheme.primaryColor);
+    expect(borderColor(), AppTheme.primaryColor.withOpacity(.45));
     otherFocus.requestFocus();
     await tester.pump();
     expect(borderColor(), Colors.transparent);

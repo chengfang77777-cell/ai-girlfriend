@@ -60,7 +60,10 @@ void main() {
     callbackOrder = [];
     actions = [];
   });
-  Future<void> mount(WidgetTester tester, {DeepSeekApi? api}) async {
+  Future<void> mount(WidgetTester tester,
+      {DeepSeekApi? api,
+      StudyPanelLink? link,
+      void Function(String?, String?)? onReplyMeta}) async {
     await tester.binding.setSurfaceSize(const Size(1000, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(ProviderScope(
@@ -77,6 +80,8 @@ void main() {
               width: 380,
               height: 950,
               child: StudyPanel(
+                link: link,
+                onReplyMeta: onReplyMeta,
                 onClose: () {},
                 onMessageStart: () => callbackOrder.add('message-start'),
                 onQuietChanged: (value) {
@@ -132,6 +137,79 @@ void main() {
     expect(actions, ['thankful', 'thankful']);
     expect(quiet.last, isTrue);
     expect(storage.values['study_session:study']['phase'], 'focusing');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('陪学时能用嘴说；开始、休息都由她自己说一句', (tester) async {
+    // 流式响应有一部分走真实的事件循环
+    Future<void> settle() async {
+      for (var i = 0; i < 12; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    final link = StudyPanelLink();
+    final bodies = <Map<String, dynamic>>[];
+    final api = DeepSeekApi(
+        apiKey: 'test',
+        maxRetries: 1,
+        client: MockClient((request) async {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          bodies.add(body);
+          final text = '第${bodies.length}句';
+          if (body['stream'] != true) return reply(text);
+          return http.Response.bytes(
+              utf8.encode('data: ${jsonEncode({
+                    'choices': [
+                      {
+                        'delta': {
+                          'content': jsonEncode({
+                            'emotion': 'neutral',
+                            'action': 'talk',
+                            'reply': text
+                          })
+                        }
+                      }
+                    ]
+                  })}\n\ndata: [DONE]\n\n'),
+              200);
+        }));
+    await mount(tester, api: api, link: link, onReplyMeta: (_, __) {});
+    await tester.enterText(find.byKey(const Key('study-goal')), '高数习题');
+    await tester.tap(find.text('开始陪学'));
+    await settle();
+    expect(find.text('第1句'), findsOneWidget);
+    expect(jsonEncode(bodies.first), contains('高数习题'));
+    expect(spoken, ['第1句']);
+
+    unawaited(link.send!('这题好难'));
+    await settle();
+    expect(find.text('这题好难'), findsOneWidget);
+    expect(find.text('第2句'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('想休息一下'));
+    await tester.pump();
+    await tester.tap(find.text('想休息一下'));
+    await settle();
+    expect(find.text('第3句'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    expect(link.send, isNull, reason: '面板收起后不再接语音');
+  });
+
+  testWidgets('她没回上来时，休息用准备好的话', (tester) async {
+    final api = DeepSeekApi(
+        apiKey: 'test',
+        maxRetries: 1,
+        client: MockClient((_) async => http.Response('{}', 401)));
+    await mount(tester, api: api, onReplyMeta: (_, __) {});
+    await tester.tap(find.text('开始陪学'));
+    await tester.pumpAndSettle();
+    expect(spoken, isEmpty, reason: '开始时没话就安静');
+    await tester.tap(find.text('想休息一下'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('先歇一会儿'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 

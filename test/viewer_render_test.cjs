@@ -11,6 +11,7 @@ function loadingHarness() {
   const added = [], removed = [], disposed = [], messages = [];
   const pending = new Map();
   const context = vm.createContext({
+    _roomActive: false, _roomSettled: () => Promise.resolve(),
     console: {warn() {}, log() {}, error() {}},
     _bodyRequest: 0, _fades: [], _clipCache: {}, highFive: {cancel() {}},
     currentVrm: null, _animationMixer: null, _currentAction: null,
@@ -41,9 +42,11 @@ function loadingHarness() {
       }),
     },
     loadClip: async () => ({name: 'greeting'}),
+    _tuneModel() {}, _hangTail() {}, _placeChair() {}, _roomActive: false,
   });
   vm.runInContext(
     html.slice(html.indexOf('async function loadModel('), html.indexOf('function _applyPose(')), context);
+  context._warmUp = async () => {};
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
   return {context, added, removed, disposed, messages, finish: url => pending.get(url)(), settle};
 }
@@ -99,6 +102,7 @@ test('被顶掉的那次加载失败了不报错；当前这次失败才报', as
 function renderHarness() {
   let renders = 0;
   const context = vm.createContext({
+    _roomActive: false, _roomSettled: () => Promise.resolve(),
     performance: {now: () => 0},
     requestAnimationFrame() {},
     clock: {getDelta: () => 0.016},
@@ -107,7 +111,7 @@ function renderHarness() {
     currentVrm: null,
     renderer: {render() { renders++; }},
     scene: {}, camera: {},
-    updateSceneLight() {},
+    updateSceneLight() {}, _keepCameraInRoom() {}, _tellRoom() {}, _serveHighFive() {}, _holdStudioPose() {},
   });
   const start = html.indexOf('const MIN_FRAME_MS');
   const end = html.indexOf('\nanimate();', start);
@@ -184,4 +188,203 @@ test('坏掉的随机姿势代码拿掉了：页面里不再有引用未定义�
   for (const name of ['randomPose', '_buildPoseLibrary', '_applyRandomPoseImmediate', '_allPoses', '_poseFromQ']) {
     assert.ok(!html.includes(name), name);
   }
+});
+
+test('部件各带一套骨架的模型合成一套，没设重力的长发补上重力，其余不动', () => {
+  const combined = [];
+  const context = vm.createContext({VRMUtils: {combineSkeletons: o => combined.push(o)}, tuckSkin() {}, repaint() {}, guardHair() {}, markDeskParts() {}, limitBend: (joint, degrees) => limited.push([joint, degrees])}), limited = [];
+  const start = html.indexOf('function _tuneModel(');
+  vm.runInContext(html.slice(start, html.indexOf('\n}', start) + 2), context);
+  const model = (count, joints) => {
+    const meshes = Array.from({length: count}, () => ({isSkinnedMesh: true, skeleton: {}}));
+    return {scene: {traverse: f => meshes.forEach(f)}, springBoneManager: {joints}};
+  };
+  const joint = (name, gravityPower) => ({bone: {name, position: {y: .15}}, settings: {gravityPower}});
+  const loose = joint('HairJoint-1', 0), kept = joint('HairJoint-2', .5), bust = joint('J_Sec_L_Bust1', 0);
+  // 一根辫子：几节骨头串起来，够长才加重力
+  const strand = (name, steps, z = 0, prefix = 'J_Sec_Hair', top = .15) => {
+    const bones = Array.from({length: steps + 1}, (_, i) => ({name: `${prefix}${i + 1}_${name}`, position: {length: () => .1, y: i ? -.1 : top, z}, children: []}));
+    bones[0].parent = {name: 'J_Bip_C_Head'};
+    bones.forEach((b, i) => { if (i) { b.parent = bones[i - 1]; bones[i - 1].children.push(b); } });
+    return bones.map(bone => ({bone, settings: {gravityPower: 0, stiffness: .5}}));
+  };
+  const tail = strand('10', 4), fringe = strand('01', 1), sideburn = strand('07', 1, 0, 'J_Sec_Hair', .08);
+  const back = strand('02', 4, .06, 'HairJoint'), lock = strand('03', 4, -.08, 'HairJoint');
+  const normal = model(3, [loose, kept, bust, ...tail, ...fringe, ...sideburn, ...back, ...lock]), heavy = model(155);
+  context._tuneModel(normal); context._tuneModel(heavy);
+  assert.deepEqual(combined, [heavy.scene]);
+  assert.equal(loose.settings.gravityPower, 0, '短的不动');
+  assert.equal(kept.settings.gravityPower, .5);
+  assert.equal(bust.settings.gravityPower, 0);
+  assert.ok(tail.every(j => j.settings.gravityPower === .5), '长发垂下来');
+  assert.ok(fringe.every(j => j.settings.gravityPower === 0), '刘海不动');
+  assert.deepEqual(limited, lock.map(j => [j, 16]), '脸前的长发不会被手顶得横过脸');
+  assert.ok(sideburn.every(j => j.settings.gravityPower === .5), '垂过下巴的鬓发也往下垂');
+  assert.ok(back.every(j => j.settings.gravityPower === .5), '脑后的长发垂下来');
+  assert.ok(lock.every(j => j.settings.gravityPower > 0 && j.settings.gravityPower < .1), '脸前的长发不滑到眼睛前面');
+});
+
+test('坐下时裙子换成坐着的形状，离开房间还原', () => {
+  class Turn { constructor(v = 0) { this.v = v; } setFromAxisAngle(axis, angle) { this.v = angle * (axis.x + axis.z); return this; } copy(q) { this.v = q.v; return this; } multiply(q) { this.v += q.v; return this; } clone() { return new Turn(this.v); } }
+  class Axis { set(x, y, z) { Object.assign(this, {x, y, z}); return this; } }
+  const context = vm.createContext({THREE: {Quaternion: Turn, Vector3: Axis}});
+  const start = html.indexOf('function _sitSkirt(');
+  vm.runInContext(html.slice(start, html.indexOf('\n}', start) + 2), context);
+  let resets = 0;
+  const bone = (name, parent) => ({name, parent, quaternion: new Turn(.1), userData: {}, updateMatrix() {}});
+  const leg = bone('J_Bip_L_UpperLeg'), front = bone('J_Sec_L_SkirtFront1_01', bone('J_Sec_L_SkirtFront0_01', leg)), hem = bone('J_Sec_L_SkirtFront2_01', front), side = bone('J_Sec_R_SkirtSide1_01', leg), hair = bone('J_Sec_Hair1_01', leg);
+  const vrm = {scene: {updateMatrixWorld() {}}, springBoneManager: {joints: new Set([front, hem, side, hair].map(b => ({bone: b, setInitState: () => resets++})))}};
+  const deg = b => Math.round((b.quaternion.v - .1) * 180 / Math.PI);
+  context._sitSkirt(vrm, [[30, 20], [10], [40]]);
+  assert.deepEqual([front, hem, side, hair].map(deg), [-30, -20, -10, 0], '前片往腿上收，头发不管');
+  context._sitSkirt(vrm, [[30, 20], [10], [40]]);
+  assert.deepEqual([front, hem, side].map(deg), [-30, -20, -10], '再来一次不会越转越多');
+  context._sitSkirt(vrm, null);
+  assert.deepEqual([front, hem, side].map(deg), [0, 0, 0]);
+  assert.equal(resets, 9);
+});
+
+test('衣服盖着的皮肤往里收，露在外面的、靠近袖口的不动', () => {
+  const context = vm.createContext({});
+  vm.runInContext(html.slice(html.indexOf('// BEGIN SKIN_TUCK'), html.indexOf('// END SKIN_TUCK')), context);
+  const attr = (rows, size) => ({rows, getX: i => rows[i][0], getY: i => rows[i][1], getZ: i => rows[i][2], getComponent: (i, k) => rows[i][k] ?? 0, setXYZ(i, ...v) { rows[i] = v; }});
+  const mesh = (name, points, faces, bone = 0) => ({isSkinnedMesh: true, material: {name}, skeleton: {bones: [{name: 'J_Bip_L_LowerArm'}, {name: 'J_Bip_C_Head'}]}, geometry: {index: {array: faces.flat()}, attributes: {
+    position: attr(points), normal: attr(points.map(() => [0, 1, 0])), skinIndex: attr(points.map(() => [bone])), skinWeight: attr(points.map(() => [1]))}}});
+  // 沿 x 伸出去的一条皮肤，每隔 1 厘米一个点；袖子只盖到 x = .1
+  const row = () => Array.from({length: 21}, (_, i) => [i * .01, 0, 0]), faces = Array.from({length: 19}, (_, i) => [i, i + 1, i + 2]);
+  const arm = mesh('N00_000_00_Body_00_SKIN', row(), faces), head = mesh('N00_000_00_Body_00_SKIN', row(), faces, 1);
+  const sleeve = mesh('N00_002_01_Tops_01_CLOTH', [[-.1, .002, -.1], [.1, .002, -.1], [.1, .002, .1], [-.1, .002, .1]], [[0, 1, 2], [0, 2, 3]]);
+  const model = (...m) => ({scene: {traverse: f => m.forEach(f)}});
+  const moved = context.tuckSkin(model(arm, head, sleeve)), y = arm.geometry.attributes.position.rows.map(p => p[1]);
+  assert.ok(moved > 0);
+  assert.ok(Math.abs(y[0] + .009) < 1e-9, '袖子深处收满');
+  assert.ok(y[7] < 0 && y[7] > y[4], '越靠近袖口收得越少');
+  assert.ok(y.slice(11).every(v => v === 0) && y[10] === 0, '露在外面的、袖口边上的不动');
+  assert.ok(head.geometry.attributes.position.rows.every(p => p[1] === 0), '脖子和头不动');
+  assert.equal(context.tuckSkin(model(mesh('N00_000_00_Body_00_SKIN', row(), faces))), 0, '没有衣服就什么都不做');
+});
+
+test('桌面只托住胳膊和上身，袖子底下的皮肤跟着布走，肘窝不描边', () => {
+  const attr = rows => ({count: rows.length, getComponent: (i, k) => rows[i][k] ?? 0, getZ: i => rows[i][2]});
+  const context = vm.createContext({Float32Array, WeakMap, Map, THREE: {BufferAttribute: class { constructor(array, size) { Object.assign(this, {array, size}); } }}});
+  const tuck = html.slice(html.indexOf('const underCloth'), html.indexOf('\n', html.indexOf('const underCloth')));
+  vm.runInContext(tuck.replace('const ', 'var ') + html.slice(html.indexOf('// BEGIN DESK_PARTS'), html.indexOf('// END DESK_PARTS')), context);
+  const names = ['J_Bip_L_UpperArm', 'J_Bip_L_LowerArm', 'J_Bip_L_Index1', 'J_Bip_C_Chest', 'J_Bip_L_UpperLeg'], position = {};
+  const mesh = {isSkinnedMesh: true, skeleton: {bones: names.map(name => ({name}))}, geometry: {attributes: {position,
+    normal: attr([[0, 0, -1], [0, 0, 1], [0, 0, 0], [0, 0, 0], [0, 0, 0]]), skinIndex: attr([[0, 1], [0, 1], [2], [3], [4]]), skinWeight: attr([[.5, .5], [.5, .5], [1], [1], [1]])},
+    setAttribute(name, value) { this.attributes[name] = value; }}};
+  context.underCloth.set(position, new Map([[1, 1]]));
+  context.markDeskParts({scene: {traverse: f => f(mesh)}});
+  const {array, size} = mesh.geometry.attributes.deskPart, row = i => [...array.slice(i * 4, i * 4 + 4)];
+  assert.equal(size, 4);
+  assert.deepEqual([0, 1, 2, 3, 4].map(row), [[1, 1, 0, 0], [0, 1, 0, 1], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 0]], '肘窝、肘尖、手指、胸口、大腿');
+});
+
+test('长发弯腰低头时留在背后，鬓角不陷进脸里', async () => {
+  const THREE = await import('../assets/web/js/three.module.js');
+  class Collider extends THREE.Object3D { constructor(shape) { super(); this.shape = shape; } }
+  const context = vm.createContext({THREE, VRMSpringBoneCollider: Collider, limitBend: (j, d) => limited.push([j.bone.name, d]), Float32Array}), limited = [];
+  vm.runInContext(html.slice(html.indexOf('// BEGIN HAIR_GUARD'), html.indexOf('// END HAIR_GUARD')) + ';this.HairLimit = HairLimit;', context);
+  const add = (parent, name, x, y, z) => { const b = new THREE.Bone(); b.name = name; b.position.set(x, y, z); parent.add(b); return b; };
+  const scene = new THREE.Group(), chest = add(scene, 'chest', 0, 1.2, 0), neck = add(chest, 'neck', 0, .12, 0), head = add(neck, 'head', 0, .08, 0), joints = [];
+  const strand = (name, n, x, y, z, step) => { let b = add(head, 'J_Sec_Hair1_' + name, x, y, z); for (let i = 0; i < n; i++) { const child = add(b, `J_Sec_Hair${i + 2}_${name}`, 0, -step, 0); joints.push({bone: b, child, colliderGroups: [], update() {}}); b = child; } };
+  strand('long', 4, 0, .1, .1, .1); strand('side', 1, .09, .06, -.04, .08); strand('bang', 1, 0, .1, -.1, .05);
+  // 后背：z = .07 的一块板，中间空着一大段没有点
+  const back = new THREE.BufferGeometry(); back.setAttribute('position', new THREE.Float32BufferAttribute([0, 1.4, .07, 0, .6, .07, .05, .6, .07], 3)); back.setIndex([0, 1, 2]);
+  const body = new THREE.Mesh(back, {name: 'Body_00_SKIN'}); body.isSkinnedMesh = true; body.skeleton = {update() {}}; body.getVertexPosition = (i, v) => v.fromBufferAttribute(back.attributes.position, i); scene.add(body);
+  let updates = 0;
+  const vrm = {scene, springBoneManager: {joints, update: () => updates++}, humanoid: {getRawBoneNode: n => ({head, neck, chest})[n] || null}};
+  assert.equal(context.guardHair(vrm, b => /Hair/.test(b?.name || '')), 5, '四节长发加一片鬓角');
+  assert.deepEqual(limited, [['J_Sec_Hair1_side', 4]]);
+  // 弯腰 40 度后，把发梢放到胸前：要被推回背后去
+  chest.rotation.x = -40 * Math.PI / 180; scene.updateMatrixWorld(true); vrm.springBoneManager.update(.016);
+  assert.equal(updates, 1);
+  const {colliders: [c]} = joints[1].colliderGroups.at(-1), front = new THREE.Vector3(0, -.05, -.1).applyMatrix4(chest.matrixWorld), away = new THREE.Vector3();
+  const gap = c.shape.calculateCollision(c.matrixWorld, front, .02, away);
+  assert.ok(gap < -.04, '在身体前面算穿过去了');
+  for (let i = 0; i < 40; i++) front.addScaledVector(away, -Math.min(0, c.shape.calculateCollision(c.matrixWorld, front, .02, away)));
+  assert.ok(chest.worldToLocal(front.clone()).z > .07, '几帧之内推到后背外面');
+  assert.ok(c.shape.calculateCollision(c.matrixWorld, new THREE.Vector3(0, -.05, .2).applyMatrix4(chest.matrixWorld), .02, away) > 0, '本来就在背后的不管');
+});
+
+test('桌椅的碰撞体按 updateWorldMatrix 摆好，桌面也挡头发', () => {
+  const updates = [];
+  class Shape { constructor(o) { Object.assign(this, o); } }
+  const context = vm.createContext({
+    THREE: {Vector3: class { constructor(x, y, z) { Object.assign(this, {x, y, z}); } }},
+    VRMSpringBoneCollider: class { constructor(shape) { this.shape = shape; } }, VRMSpringBoneColliderShapeCapsule: Shape,
+    _chairRoot: {clear() {}, add() {}, updateMatrixWorld() { updates.push('没用的'); }, updateWorldMatrix: (...a) => updates.push(a)},
+    _chairGroup: {name: 'chair', colliders: []}, _chairFor: null, _sitSkirt() {},
+    roomScene: {id: 'a', info: {desk: .7, deskEdge: .2, chair: {seat: .46, half: .2, front: .17, back: -.21, slope: .1, top: .9}}},
+    currentVrm: {scene: {userData: {}}, springBoneManager: {joints: [{bone: {name: 'J_Sec_Hair1_01'}, colliderGroups: []}, {bone: {name: 'J_Sec_L_Bust1'}, colliderGroups: []}]}},
+  });
+  const start = html.indexOf('function _placeChair(');
+  vm.runInContext(html.slice(start, html.indexOf('\n}', start) + 2), context);
+  context._placeChair(true);
+  const {colliders} = context._chairGroup, [hair, bust] = context.currentVrm.springBoneManager.joints;
+  assert.deepEqual(updates.map(a => [...a]), [[true, true]], 'updateMatrixWorld 不会更新碰撞体自己的位置');
+  assert.ok(colliders.some(c => Math.abs(c.shape.offset.y + c.shape.radius - .7) < 1e-9 && c.shape.offset.z > .3), '桌面有碰撞体');
+  assert.equal(hair.colliderGroups.length, 1); assert.equal(bust.colliderGroups.length, 0);
+  context._placeChair(false);
+  assert.equal(hair.colliderGroups.length, 0);
+});
+
+test('手上的碰撞体每次摆动前都更新位置，五根手指都有', () => {
+  const code = fs.readFileSync(path.join(__dirname, '../assets/web/js/gesture-library.js'), 'utf8'), calls = [];
+  const vec = () => ({clone: vec, multiplyScalar: vec, set: vec, x: 0, y: 0, z: 0});
+  const THREE = new Proxy({MathUtils: {degToRad: v => v}}, {get: (t, k) => t[k] || class { constructor() { return vec(); } }});
+  const window = {}, context = vm.createContext({window, console}); vm.runInContext(code, context);
+  const names = ['head'];
+  for (const p of ['left', 'right']) for (const n of ['LowerArm', 'Hand', 'ThumbMetacarpal', 'ThumbProximal', 'ThumbDistal', ...['Index', 'Middle', 'Ring', 'Little'].flatMap(f => [f + 'Proximal', f + 'Intermediate', f + 'Distal'])]) names.push(p + n);
+  const bones = Object.fromEntries(names.map(name => [name, {name, position: vec(), kids: [], add(c) { this.kids.push(c); }, updateWorldMatrix: (...a) => calls.push([name, ...a])}]));
+  const hair = {bone: {parent: bones.head}, colliderGroups: []}, mgr = {joints: [hair], update: d => calls.push(['摆动', d])};
+  const Shape = class {}, Collider = class {};
+  const count = window.GestureLibrary.create(THREE).addHandColliders({springBoneManager: mgr, humanoid: {humanBones: bones, getRawBoneNode: n => bones[n]}},
+    {VRMSpringBoneCollider: Collider, VRMSpringBoneColliderShapeSphere: Shape, VRMSpringBoneColliderShapeCapsule: Shape});
+  assert.equal(count, 1);
+  for (const f of ['ThumbMetacarpal', 'IndexProximal', 'RingIntermediate', 'LittleProximal']) assert.ok(bones['left' + f].kids.length, f);
+  mgr.update(.03);
+  assert.deepEqual(calls, [['leftLowerArm', true, true], ['rightLowerArm', true, true], ['摆动', .03]]);
+});
+
+test('摆动骨骼的弯曲有上限，没超过的不管', () => {
+  class Turn { constructor(v) { this.v = v; } clone() { return new Turn(this.v); } angleTo(q) { return Math.abs(this.v - q.v); } slerp(q, k) { this.v += (q.v - this.v) * k; } }
+  const context = vm.createContext({}), start = html.indexOf('function limitBend(');
+  vm.runInContext(html.slice(start, html.indexOf('\n}', start) + 2), context);
+  let swing = 0; const bone = {quaternion: new Turn(0), parent: {matrixWorld: 1}, matrixWorld: {multiplyMatrices() {}}, updateMatrix() {}};
+  const joint = {bone, update() { bone.quaternion.v = swing; }};
+  context.limitBend(joint, 18);
+  swing = .1; joint.update(.03); assert.equal(bone.quaternion.v, .1);
+  swing = 1; joint.update(.03); assert.ok(Math.abs(bone.quaternion.v - Math.PI / 10) < 1e-9);
+});
+
+test('进场前先在遮罩后面试画一帧：盖掉、等显卡干完，才报加载好', async () => {
+  const h = loadingHarness(), log = [];
+  const block = html.slice(html.indexOf('async function _warmUp('), html.indexOf('// 让加载好的模型进场'));
+  let ready = false, signaled = false;
+  const mesh = {isMesh: true, isSkinnedMesh: true, frustumCulled: true, boundingSphere: null, computeBoundingSphere() { this.boundingSphere = 'now'; }, material: {isMToonMaterial: true}}, inScene = new Set();
+  Object.assign(h.context, {
+    setTimeout, performance, camera: {}, layClothOnDesk: () => log.push('cloth'),
+    scene: {add: o => { inScene.add(o); h.added.push(o.name); }, remove: o => inScene.delete(o)},
+    renderer: {
+      info: {programs: [{isReady: () => ready}]}, compile: () => log.push('compile'),
+      render: () => { if (inScene.size) mesh.boundingSphere = 'standing'; log.push(inScene.size ? `draw her ${mesh.frustumCulled}` : 'cover'); },
+      getContext: () => ({fenceSync: () => ({}), flush() {}, getSyncParameter: () => signaled ? 1 : 0, SIGNALED: 1, deleteSync: () => log.push('done')}),
+    },
+  });
+  h.context.loader.parseAsync = async name => ({userData: {vrm: {scene: {name, rotation: {}, traverse: f => f(mesh)}, update() {}}}});
+  vm.runInContext(block, h.context);
+  const loading = h.context.loadModel('/a.vrm');
+  h.finish('/a.vrm');
+  await new Promise(r => setTimeout(r, 40));
+  assert.deepEqual(log, ['cloth', 'compile'], '着色器没编译完不画');
+  ready = true;
+  await new Promise(r => setTimeout(r, 40));
+  assert.deepEqual(log.slice(2), ['draw her false', 'cover'], '最后留在画面上的是没有她的那一帧');
+  assert.equal(mesh.frustumCulled, false, '脸和身体不会被当成在画面外而不画');
+  assert.deepEqual(h.messages, [], '显卡还没干完，不揭开遮罩');
+  signaled = true;
+  await loading;
+  assert.equal(mesh.boundingSphere, 'now', '试画时站着记下的位置，进场时重记');
+  assert.deepEqual(h.messages, ['vrm_loaded']);
 });

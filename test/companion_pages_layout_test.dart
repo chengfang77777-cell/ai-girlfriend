@@ -2,6 +2,7 @@ import 'package:ai_girlfriend/core/theme.dart';
 import 'package:ai_girlfriend/data/storage_service.dart';
 import 'package:ai_girlfriend/domain/character_provider.dart';
 import 'package:ai_girlfriend/models/character.dart';
+import 'package:ai_girlfriend/models/message.dart';
 import 'package:ai_girlfriend/presentation/pages/character_create_page.dart';
 import 'package:ai_girlfriend/presentation/pages/character_list_page.dart';
 import 'package:ai_girlfriend/presentation/pages/settings_page.dart';
@@ -19,18 +20,21 @@ class _MemoryStorage implements StorageService {
   @override
   T? getSetting<T>(String key, {T? defaultValue}) => defaultValue;
   @override
+  List<Message> getMessages(String characterId) => const [];
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
   for (final width in [390.0, 1440.0]) {
     for (final page in <Widget>[
-      const SettingsPage(),
+      for (final section in SettingsSection.values)
+        SettingsPage(initial: section),
       const CharacterListPage(),
       const CharacterCreatePage(),
     ]) {
       testWidgets(
-          '${page.runtimeType} fits $width and scrolls through all content',
+          '${page.runtimeType}${page is SettingsPage ? ' ${page.initial!.name}' : ''} fits $width and scrolls through all content',
           (tester) async {
         tester.view.physicalSize = Size(width, 900);
         tester.view.devicePixelRatio = 1;
@@ -64,8 +68,13 @@ void main() {
         ));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+        // 设置页的列表是右边那块内容，不是左边的导航
+        final body = page is SettingsPage || page is CharacterCreatePage
+            ? find.byType(SingleChildScrollView).last
+            : find.byType(ListView).first;
         for (var i = 0; i < 12; i++) {
-          await tester.drag(find.byType(ListView).first, const Offset(0, -550));
+          await tester.drag(body, const Offset(0, -550),
+              warnIfMissed: false);
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
         }

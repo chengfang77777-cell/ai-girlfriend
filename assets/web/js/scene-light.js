@@ -49,6 +49,38 @@
       rim: [0x80ffca, 0.80, [-1, 1.2, -1]], edge: [0x98ffcc, 0.40],
     },
   });
+  // 3D 房间里她身上的光，和贴图里烘好的光同一个方向、同一种颜色：
+  // 白天窗在她身后偏左，傍晚夕阳从窗口斜进来、台灯刚开，夜里靠台灯，深夜只剩灯串和月光。
+  const ROOM_PRESETS = Object.freeze({
+    room_day: {
+      ambient: [0xfff4e8, 0.90], key: [0xfff6ea, 1.72, [-0.7, 1.7, 2.8]],
+      rim: [0xfff0d0, 0.75, [-1.1, 1.0, -1.8]], edge: [0xfff2d8, 0.20],
+    },
+    room_dusk: {
+      ambient: [0xf0cdb8, 0.80], key: [0xffd9b4, 1.80, [-1.5, 1.1, 2.4]],
+      rim: [0xffb482, 0.75, [-1.1, 0.8, -1.7]], edge: [0xffbc8c, 0.24],
+    },
+    room_night: {
+      ambient: [0xc9b0b4, 0.62], key: [0xffd2a0, 1.75, [-2.0, 0.9, 2.0]],
+      rim: [0x8fa4e8, 0.80, [-0.9, 1.2, -1.5]], edge: [0xffc890, 0.18],
+    },
+    room_late: {
+      ambient: [0xb3a6bc, 0.64], key: [0xeed2bc, 1.12, [1.4, 1.5, 2.0]],
+      rim: [0x9db6ff, 0.95, [-1.0, 1.2, -1.6]], edge: [0xa8bcff, 0.24],
+    },
+  });
+  const linear = c => c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  /**
+   * 材质颜色要乘多少，才能抵掉一部分环境光的影响。
+   * hue 抵掉几成颜色（0 不管，1 完全还原成白光下的颜色），lum 抵掉几成明暗。
+   */
+  function balance(v, hue, lum) {
+    // 三盏灯真正落到亮面上的份量，是量页面上的皮肤像素拟合出来的；白光那套加起来正好是 1
+    const got = ['r', 'g', 'b'].map(c => 0.32 * linear(v.ambient[c]) * v.ambient.intensity + 0.27 * linear(v.key[c]) * v.key.intensity + 0.20 * linear(v.rim[c]) * v.rim.intensity);
+    const mean = got[0] * 0.2126 + got[1] * 0.7152 + got[2] * 0.0722, white = 1;
+    return got.map(c => Math.pow(mean / Math.max(c, 1e-3), hue) * Math.pow(white / Math.max(mean, 1e-3), lum));
+  }
+
   const DEFAULT_ID = 'gradient_glow';
   const TRANSITION = 1.2;
 
@@ -74,11 +106,25 @@
     };
   }
 
-  const resolve = id => Object.prototype.hasOwnProperty.call(PRESETS, id) ? id : DEFAULT_ID;
+  const ALL = {...PRESETS, ...ROOM_PRESETS};
+  const resolve = id => Object.prototype.hasOwnProperty.call(ALL, id) ? id : DEFAULT_ID;
+
+  /**
+   * 某间房自己的光（窗在右边、壁炉在左边……）：在同一时段的通用房间光上改，返回预设名。
+   * extra 来自 scene.json，颜色写成 '#rrggbb'；没有要改的就用通用那套。
+   */
+  function defineRoom(room, mode, extra) {
+    const common = 'room_' + mode;
+    if (!extra || !ALL[common]) return common;
+    const id = common + '_' + room, preset = {...ALL[common]};
+    for (const [key, [color, ...rest]] of Object.entries(extra)) preset[key] = [typeof color === 'string' ? parseInt(color.slice(1), 16) : color, ...rest];
+    ALL[id] = preset;
+    return id;
+  }
 
   function create(options = {}) {
     let id = resolve(options.theme);
-    let from = flatten(PRESETS[id]), to = from, current = from.slice();
+    let from = flatten(ALL[id]), to = from, current = from.slice();
     let elapsed = TRANSITION;
     return {
       get id() { return id; },
@@ -88,7 +134,7 @@
         if (next === id && elapsed >= TRANSITION) return id;
         id = next;
         from = current.slice();
-        to = flatten(PRESETS[id]);
+        to = flatten(ALL[id]);
         elapsed = immediate ? TRANSITION : 0;
         if (immediate) current = to.slice();
         return id;
@@ -107,5 +153,5 @@
     };
   }
 
-  return {create, PRESETS, DEFAULT_ID, TRANSITION};
+  return {create, balance, defineRoom, PRESETS, ROOM_PRESETS, DEFAULT_ID, TRANSITION};
 });

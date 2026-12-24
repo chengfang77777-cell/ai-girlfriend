@@ -1,7 +1,7 @@
 // Opt-in real-machine probe for how much the avatar page renders (Windows).
 //
-// Runs the real app on the real store with the companion OFF (nothing is sent,
-// nothing is written to the chat history), waits for the model and for the
+// Runs the real app on its own empty store in a temporary folder, with the
+// companion OFF (nothing is sent, the real chat history is not opened), waits for the model and for the
 // background gesture pre-build to finish, then holds a few states for several
 // seconds each and reports for every one of them:
 //   * how often the page is called (requestAnimationFrame) and how many frames
@@ -20,6 +20,10 @@
 //
 //   flutter run --profile -d windows -t tool/windows_render_probe.dart
 //
+// With PROBE_SOAK=<minutes> in the environment it then keeps running: she is
+// patted, and every character is loaded in turn, while the memory of the process
+// tree is logged; memory that keeps growing round after round is a leak.
+//
 // Result: <Documents>/windows-render-probe.log, exit code 0 on PASS.
 // A line "SHOT name x y w h" means: an outside script may screenshot now.
 import 'dart:async';
@@ -28,8 +32,9 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:hive_flutter/hive_flutter.dart';
+import 'package:hive/hive.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:ai_girlfriend/core/constants.dart';
 import 'package:ai_girlfriend/data/desktop_bridge.dart';
 import 'package:ai_girlfriend/data/storage_service.dart';
 import 'package:ai_girlfriend/domain/character_provider.dart';
@@ -160,6 +165,23 @@ $nvp = if ($nvN -gt 0) { [math]::Round($nvP / $nvN, 1) } else { 'nan' }
 Write-Output "cpu=$cpu gpu=$gpu nvutil=$nvu nvpower=$nvp"
 ''';
 
+// Private memory of the process tree, in MB.
+const _memoryScript = r'''
+param([int]$RootPid)
+$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name
+$ids = New-Object System.Collections.Generic.HashSet[int]
+[void]$ids.Add($RootPid)
+do {
+  $added = $false
+  foreach ($p in $all) {
+    if ($p.Name -ne 'powershell.exe' -and $p.Name -ne 'conhost.exe' -and $ids.Contains([int]$p.ParentProcessId) -and $ids.Add([int]$p.ProcessId)) { $added = $true }
+  }
+} while ($added)
+$sum = 0
+foreach ($id in $ids) { $q = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($q) { $sum += $q.PrivateMemorySize64 } }
+Write-Output ([math]::Round($sum / 1MB))
+''';
+
 // Minimizes (6) or restores (9) the main window of a process.
 const _windowScript = r'''
 param([int]$TargetPid, [int]$Command)
@@ -182,6 +204,7 @@ Future<void> main() async {
       output.writeAsString('$value\n', mode: FileMode.append, flush: true);
   var exitCode = 0;
   final bridge = createDesktopBridge();
+  final store = Directory.systemTemp.createTempSync('ai_gf_render_store_');
   final stamp = DateTime.now().millisecondsSinceEpoch;
   final loadScript =
       File('${Directory.systemTemp.path}/ai_girlfriend_load_$stamp.ps1');
@@ -190,9 +213,10 @@ Future<void> main() async {
   try {
     await loadScript.writeAsString(_loadScript);
     await windowScript.writeAsString(_windowScript);
-    await Hive.initFlutter();
+    Hive.init(store.path);
     final storage = StorageService();
-    await storage.init();
+    await storage.init(keyDirectoryProvider: () async => store);
+    await storage.setSetting(AppConstants.onboardedKey, true);
     app.globalStorageService = storage;
     // The companion stays off: this probe runs on the real chat history, and
     // she must not start talking on her own (and write to it) while it runs.
@@ -237,7 +261,7 @@ Future<void> main() async {
         'sceneLight: typeof window.SceneLight === "object",'
         'touch: typeof window.touchHer === "function",'
         'lights: currentVrm.scene.parent.children.filter(c => c.isLight).map(l => l.intensity),'
-        'models: currentVrm.scene.parent.children.filter(c => c.type === "Group").length,'
+        'models: currentVrm.scene.parent.children.filter(c => { let skinned = false; c.traverse(o => { skinned ||= o.isSkinnedMesh; }); return skinned; }).length,'
         'gl: (() => { const c = document.querySelector("body>canvas:not(#bg-canvas)");'
         ' const g = c.getContext("webgl2") || c.getContext("webgl");'
         ' const e = g && g.getExtension("WEBGL_debug_renderer_info");'
@@ -369,11 +393,52 @@ Future<void> main() async {
       if (!on) throw StateError('Drawing did not resume when she came back');
     }
 
+    final soak = double.tryParse(Platform.environment['PROBE_SOAK'] ?? '') ?? 0;
+    if (soak > 0) {
+      final memoryScript = File('${store.path}/memory.ps1');
+      await memoryScript.writeAsString(_memoryScript);
+      final container = ProviderScope.containerOf(
+          findElement((e) => e.widget is HomePage)!,
+          listen: false);
+      final everyone = container.read(allCharactersProvider);
+      final watch = Stopwatch()..start();
+      final rounds = <double>[];
+      while (watch.elapsed.inSeconds < soak * 60) {
+        for (final character in everyone) {
+          container.read(currentCharacterIdProvider.notifier).state =
+              character.id;
+          await Future<void>.delayed(const Duration(seconds: 1));
+          await until(() async {
+            try {
+              return await js('!!currentVrm?.expressionManager') == true;
+            } catch (_) {
+              return false;
+            }
+          });
+          await Future<void>.delayed(const Duration(seconds: 5));
+          await js('window.touchHer("pat", 1)');
+          await Future<void>.delayed(const Duration(seconds: 2));
+        }
+        final memory =
+            double.parse(await powershell(memoryScript.path, ['-RootPid', '$pid']));
+        rounds.add(memory);
+        final heap = await js('performance.memory.usedJSHeapSize') as num;
+        await log('soak ${watch.elapsed.inSeconds} s, '
+            '${rounds.length * everyone.length} character changes: '
+            '${memory.toStringAsFixed(0)} MB private, page heap '
+            '${(heap / 1048576).toStringAsFixed(0)} MB');
+      }
+    }
+
     await log('PASS');
   } catch (error, stack) {
     exitCode = 1;
     await log('FAIL: $error\n$stack');
   } finally {
+    await Hive.close();
+    try {
+      store.deleteSync(recursive: true);
+    } catch (_) {}
     for (final file in [loadScript, windowScript]) {
       try {
         if (await file.exists()) await file.delete();

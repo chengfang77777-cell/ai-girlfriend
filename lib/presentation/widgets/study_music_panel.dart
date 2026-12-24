@@ -359,7 +359,7 @@ class _StudyMusicPanelState extends State<StudyMusicPanel> {
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
-        side: const BorderSide(color: AppTheme.border),
+        side: BorderSide(color: AppTheme.border),
       ),
       child: Column(
         children: [
@@ -367,10 +367,10 @@ class _StudyMusicPanelState extends State<StudyMusicPanel> {
             padding: const EdgeInsets.fromLTRB(18, 10, 8, 8),
             child: Row(
               children: [
-                const Icon(Icons.headphones_rounded,
+                Icon(Icons.headphones_rounded,
                     color: AppTheme.primaryColor),
                 const SizedBox(width: 10),
-                const Expanded(
+                Expanded(
                   child: Text('学习音乐',
                       style: TextStyle(
                         fontSize: 16,
@@ -421,7 +421,7 @@ class _StudyMusicPanelState extends State<StudyMusicPanel> {
                     host?.isNotEmpty == true ? host! : '网易云音乐',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 12, color: AppTheme.textSecondary),
                   ),
                 ),
@@ -460,12 +460,12 @@ class _StudyMusicPanelState extends State<StudyMusicPanel> {
                                   child:
                                       CircularProgressIndicator(strokeWidth: 2))
                             else
-                              const Icon(Icons.wifi_off_rounded,
+                              Icon(Icons.wifi_off_rounded,
                                   size: 30, color: AppTheme.textSecondary),
                             const SizedBox(height: 14),
                             Text(_error ?? '正在连接网易云音乐…',
                                 textAlign: TextAlign.center,
-                                style: const TextStyle(
+                                style: TextStyle(
                                     color: AppTheme.textSecondary)),
                             if (_error != null &&
                                 !kIsWeb &&
@@ -486,7 +486,7 @@ class _StudyMusicPanelState extends State<StudyMusicPanel> {
               ],
             ),
           ),
-          const Padding(
+          Padding(
             padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             child: Text(
               '网易云官方网页 · 登录及可播放曲目以官方页面为准 · 关闭面板会停止音乐',

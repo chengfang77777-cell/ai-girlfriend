@@ -8,10 +8,12 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "desktop_bridge.cpp"
+  "native_perception.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
   "win32_window.cpp"
+  "window_state.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
   "runner.exe.manifest"
@@ -35,9 +37,24 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
-# Desktop companion bridge: JPEG encoding (GDI+) and microphone capture (waveIn).
-target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib" "winmm.lib")
-target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+# Desktop companion bridge: JPEG encoding (GDI+), microphone capture (waveIn),
+# DPAPI encryption (Crypt32), DXGI desktop duplication (D3D11/DXGI), file dialogs (Comdlg32),
+# UI Automation, and WinRT Windows.Media.Ocr (RuntimeObject/Ole32/OleAut32).
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "gdiplus.lib"
+  "winmm.lib"
+  "crypt32.lib"
+  "d3d11.lib"
+  "dxgi.lib"
+  "comdlg32.lib"
+  "uiautomationcore.lib"
+  "runtimeobject.lib"
+  "ole32.lib"
+  "oleaut32.lib"
+)
+target_include_directories(${BINARY_NAME} PRIVATE
+  "${CMAKE_SOURCE_DIR}"
+)
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

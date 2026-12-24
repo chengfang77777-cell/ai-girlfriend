@@ -227,6 +227,36 @@ void main() {
     client.close();
   });
 
+  test('重新生成音色：之后都用新的；生成失败时原来的还在', () async {
+    var marker = 1;
+    var broken = false;
+    final cloned = <String>[];
+    final client = MockClient((request) async {
+      final body = jsonDecode(request.body);
+      if (body['model'] == 'mimo-v2.5-tts-voicedesign') {
+        return broken
+            ? audioResponse(Uint8List.fromList([1, 2, 3]))
+            : audioResponse(sampleWav(marker++));
+      }
+      cloned.add(jsonEncode(body));
+      return audioResponse(sampleWav(99));
+    });
+    final service = TtsService(client: client)..apiKeyOverride = 'test-key';
+    Future<void> regenerate() => service.regenerateReference('试听',
+        characterId: 'reset-role', voiceDescription: ' 温柔 ');
+    Future<void> say(String text) => service.speakWithStableVoice(text,
+        characterId: 'reset-role', voiceDescription: '温柔');
+    await say('第一句');
+    await regenerate();
+    await say('第二句');
+    expect(cloned.single, contains(base64Encode(sampleWav(2))));
+    broken = true;
+    await expectLater(regenerate(), throwsA(isA<TtsException>()));
+    await say('第三句');
+    expect(cloned.last, contains(base64Encode(sampleWav(2))));
+    client.close();
+  });
+
   test('concurrent first requests share one reference generation', () async {
     var designs = 0;
     final release = Completer<void>();

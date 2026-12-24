@@ -16,6 +16,13 @@ class UsageToday {
   /// 官方定价页 2026-10-21 更新）。没算缓存折扣，所以是上限。
   double get estimatedYuanOnMimoFlash =>
       promptTokens / 1e6 * 1.0 + completionTokens / 1e6 * 2.0;
+
+  /// 按当前对话供应商估算今日费用（自定义/本地端点返回 null）。
+  double? estimatedYuanFor(String providerId) => switch (providerId) {
+        'mimo' => estimatedYuanOnMimoFlash,
+        'deepseek' => promptTokens / 1e6 * 2.0 + completionTokens / 1e6 * 3.0,
+        _ => null,
+      };
 }
 
 /// 记录每天调用了多少次对话模型、用了多少 Token，让“看屏幕”的开销看得见。

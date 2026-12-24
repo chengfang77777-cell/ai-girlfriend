@@ -1,7 +1,7 @@
 class AppConstants {
   // App info
   static const String appName = 'AI 女友';
-  static const String appVersion = '1.0.0';
+  static const String appVersion = '4.12.0';
 
   // DeepSeek API configuration
   static const String deepseekBaseUrl = 'https://api.deepseek.com';
@@ -31,7 +31,6 @@ class AppConstants {
   static const String asrEngineKey = 'asr_engine';
 
   // Message limits
-  static const int maxMessagesPerCharacter = 5000;
   static const int contextWindowSize = 30;
   static const int maxMessageLength = 2000;
 
@@ -58,6 +57,19 @@ class AppConstants {
   static const String autoPlayKey = 'auto_play_voice';
   static const String backgroundKey = 'background_id';
   static const String backgroundMotionKey = 'background_motion';
+
+  /// 3D 房间的光线：auto（跟着时间走）或 RoomLight 的名字
+  static const String roomLightKey = 'room_light';
+  static const String roomWeatherKey = 'room_weather';
+
+  /// 有了 3D 房间以后，第一次打开时把以前选的 2D 背景清掉一次，让她先待在自己房间里
+  static const String roomIntroducedKey = 'rooms_introduced_7';
+
+  /// 外观：system / light / dark
+  static const String themeModeKey = 'theme_mode';
+
+  /// 首次引导走完了
+  static const String onboardedKey = 'onboarded_v1';
 
   // Default values
   static const String defaultGreeting = '你终于来啦～等你好久了呢！今天想聊什么呢？';

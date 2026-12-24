@@ -65,6 +65,10 @@ void main() {
         maxRetries: 1,
         client: MockClient.streaming((request, body) async {
           await body.drain<void>();
+          // 开始打字时的连接预热，不是聊天请求
+          if (request.method == 'GET') {
+            return http.StreamedResponse(const Stream.empty(), 200);
+          }
           requests++;
           return respond();
         }));

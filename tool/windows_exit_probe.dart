@@ -76,7 +76,7 @@ Future<void> main() async {
   try {
     await Hive.initFlutter();
     final storage = StorageService();
-    await storage.init();
+    await storage.init(bridge: bridge);
     app.globalStorageService = storage;
     // The companion stays off: this probe runs on the real chat history.
     app.companionAutoStart = false;

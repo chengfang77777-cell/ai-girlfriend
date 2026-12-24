@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../data/desktop_bridge.dart';
 import 'companion_settings.dart';
+import 'game_profile.dart';
 import 'screen_journal.dart';
 
 /// 她眼里你此刻的状态。
@@ -71,6 +72,16 @@ class ScreenSense {
   Uint8List? _lastThumb;
   bool _describing = false;
 
+  /// 本地内存 3 帧因果环形缓冲（不上传云端，零 API 费用）。
+  final List<({DateTime time, String process, Uint8List jpeg, Uint8List thumb})>
+      _recentFrames = [];
+  DateTime? _lastBufferedAt;
+
+  /// 环形缓冲参数：最多存 3 帧、间隔 >= 2 秒、超过 12 秒淘汰。
+  static const int maxBufferedFrames = 3;
+  static const Duration bufferSampleGap = Duration(seconds: 2);
+  static const Duration bufferMaxAge = Duration(seconds: 12);
+
   /// 判断当前属于哪种状态。纯函数，便于测试。
   ///
   /// [assumeGaming]：用户开了“游戏陪伴”，前台只要不是她自己的窗口、
@@ -115,7 +126,63 @@ class ScreenSense {
     _lastNoteApp = null;
     _lastThumb = null;
     lastSwitchAt = null;
+    _recentFrames.clear();
+    _lastBufferedAt = null;
+    _speechFrame = null;
   }
+
+  /// 在本地静默采集一帧低耗画面存入环形缓冲，用于后续多帧连看理解动作因果。
+  Future<void> sampleFrameForBuffer(
+    CompanionSettings settings, {
+    int maxWidth = 960,
+    int quality = 62,
+  }) async {
+    if (!_mayLook(settings)) return;
+    final snapshot = last!;
+    if (snapshot.foreground.isSelf || snapshot.foreground.process.isEmpty) {
+      return;
+    }
+    final now = _clock();
+    if (_lastBufferedAt != null &&
+        now.difference(_lastBufferedAt!) < bufferSampleGap) {
+      return;
+    }
+    _lastBufferedAt = now;
+    try {
+      final shot =
+          await bridge.captureScreen(maxWidth: maxWidth, quality: quality);
+      if (shot == null || shot.jpeg.isEmpty) return;
+      _pushBufferedFrame(now, snapshot.foreground.process, shot);
+    } catch (error) {
+      debugPrint('[ScreenSense] buffer frame failed: $error');
+    }
+  }
+
+  void _pushBufferedFrame(DateTime now, String process, ScreenShot shot) {
+    _recentFrames.removeWhere((f) => now.difference(f.time) > bufferMaxAge);
+    if (_recentFrames.isNotEmpty) {
+      final prev = _recentFrames.last;
+      if (prev.process == process &&
+          thumbDifference(prev.thumb, shot.thumb) < 4) {
+        return;
+      }
+      if (prev.process != process) {
+        _recentFrames.clear();
+      }
+    }
+    _recentFrames.add((
+      time: now,
+      process: process,
+      jpeg: shot.jpeg,
+      thumb: shot.thumb,
+    ));
+    while (_recentFrames.length > maxBufferedFrames) {
+      _recentFrames.removeAt(0);
+    }
+  }
+
+  /// 当前环形缓冲里的帧数（主要用于测试与状态诊断）。
+  int get bufferedFrameCount => _recentFrames.length;
 
   /// 读取一次前台状态并更新日志。[describe] 为 null 时只做本地感知。
   ///
@@ -291,6 +358,102 @@ class ScreenSense {
     if (!_mayLook(settings)) return null;
     final shot = await _capture(fine: fine, maxPixels: maxPixels);
     return shot?.jpeg;
+  }
+
+  /// 聊天或主动开口时取“前序缓冲帧 + 此刻最新帧”（按时间从早到晚，最多 [maxFrames] 帧），
+  /// 让多模态模型一眼看出动作因果；若无有效缓冲帧，则退化为单帧列表。
+  Future<List<Uint8List>> captureSequenceForChat(
+    CompanionSettings settings, {
+    bool fine = false,
+    int? maxPixels,
+    int maxFrames = 3,
+  }) async {
+    if (!_mayLook(settings)) return const [];
+    final shot = await _capture(fine: fine, maxPixels: maxPixels);
+    if (shot == null || shot.jpeg.isEmpty) return const [];
+    final now = _clock();
+    final snapshot = last!;
+    final process =
+        snapshot.foreground.isSelf ? (_lastNoteApp ?? '') : snapshot.foreground.process;
+    _recentFrames.removeWhere((f) => now.difference(f.time) > bufferMaxAge);
+    final prior = <Uint8List>[];
+    final keepPrior = (maxFrames - 1).clamp(0, maxBufferedFrames);
+    if (keepPrior > 0) {
+      final matching = _recentFrames.where((f) =>
+          (process.isEmpty || f.process == process) &&
+          thumbDifference(f.thumb, shot.thumb) >= 4).toList();
+      final tail = matching.length > keepPrior
+          ? matching.sublist(matching.length - keepPrior)
+          : matching;
+      prior.addAll(tail.map((f) => f.jpeg));
+    }
+    if (process.isNotEmpty) {
+      _pushBufferedFrame(now, process, shot);
+    }
+    return [...prior, shot.jpeg];
+  }
+
+  /// 你开口那一刻的游戏画面：说完话往往已经过了两三秒，你说的多半是那时候的事。
+  ({DateTime time, String process, Uint8List jpeg})? _speechFrame;
+
+  /// 你一开口就调用（游戏、看剧陪伴）。
+  Future<void> captureSpeechMoment(CompanionSettings settings) async {
+    if (!_mayLook(settings)) return;
+    final process = last!.foreground.process;
+    try {
+      final shot = await bridge.captureScreen(maxWidth: 960, quality: 68);
+      if (shot != null && shot.jpeg.isNotEmpty) {
+        _speechFrame = (time: _clock(), process: process, jpeg: shot.jpeg);
+      }
+    } catch (error) {
+      debugPrint('[ScreenSense] speech frame failed: $error');
+    }
+  }
+
+  /// 给她看的一组游戏画面：你开口那一刻的（有的话）、此刻的整张、此刻的小字放大图。
+  /// [note] 说明每张是什么，和图一起发给模型。不允许看、没截到时返回 null。
+  Future<({List<Uint8List> images, Uint8List current, String note})?>
+      captureGameView(
+      CompanionSettings settings, GameProfile profile,
+      {bool keepSpeechFrame = false}) async {
+    if (!_mayLook(settings)) return null;
+    final snapshot = last!;
+    final shot = profile.crops.isEmpty
+        ? await bridge.captureScreen(maxWidth: 1600, quality: 80)
+        : await bridge.captureGame(crops: profile.crops);
+    if (shot == null || shot.jpeg.isEmpty) return null;
+    final now = _clock();
+    final process = snapshot.foreground.isSelf
+        ? (_lastNoteApp ?? '')
+        : snapshot.foreground.process;
+    if (process.isNotEmpty) _pushBufferedFrame(now, process, shot);
+
+    final images = <Uint8List>[];
+    final notes = <String>[];
+    final spoke = _speechFrame;
+    if (!keepSpeechFrame) _speechFrame = null;
+    if (spoke != null &&
+        now.difference(spoke.time) <= bufferMaxAge &&
+        (process.isEmpty || spoke.process == process)) {
+      images.add(spoke.jpeg);
+      final ago = now.difference(spoke.time).inSeconds;
+      notes.add('我开口时的画面${ago > 0 ? '（$ago 秒前）' : ''}');
+    }
+    images.add(shot.jpeg);
+    notes.add('此刻的画面');
+    if (shot.detail case final detail?) {
+      images.add(detail);
+      notes.add('此刻画面里小字的放大图，从上到下是'
+          '${[for (final r in profile.regions) r.label].join('；')}');
+    }
+    return (
+      images: images,
+      current: shot.jpeg,
+      note: [
+        for (var i = 0; i < notes.length; i++)
+          images.length == 1 ? '附图是${notes[i]}' : '第 ${i + 1} 张：${notes[i]}'
+      ].join('。')
+    );
   }
 
   /// 你问到屏幕上的具体东西、而语言模型自己看不到截图时用：截一张高清图，

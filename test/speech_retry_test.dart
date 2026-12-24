@@ -51,7 +51,14 @@ class FakeSession implements SpeechSession {
 }
 
 class FakeEngine implements SpeechEngine {
-  FakeEngine(this.id, {this.failures = 0, this.tag = '', this.cached = 'v1'});
+  FakeEngine(this.id,
+      {this.failures = 0,
+      this.tag = '',
+      this.cached = 'v1',
+      this.reason = '连不上语音服务，请检查网络'});
+
+  /// 失败时的原因
+  final String reason;
 
   @override
   final String id;
@@ -93,7 +100,7 @@ class FakeEngine implements SpeechEngine {
       {required Character character, required String voice}) async {
     voices.add(voice);
     final session = FakeSession(
-        failure: failures-- > 0 ? const SpeechException('连不上语音服务，请检查网络') : null);
+        failure: failures-- > 0 ? SpeechException(reason) : null);
     sessions.add(session);
     return session;
   }
@@ -165,6 +172,18 @@ void main() {
     expect(played, 0);
     expect(errors, ['连不上语音服务，请检查网络']);
     expect(notifier.state, isFalse);
+  });
+
+  test('选中的和顶上的都失败：提示说选中的那个为什么不行', () async {
+    final engine = FakeEngine('qwen', failures: 5, reason: '免费额度用完了');
+    final other = FakeEngine('doubao', failures: 5, reason: '豆包密钥无效');
+    final notifier = notifierFor(engine, others: [other]);
+    final feed = notifier.beginSpeech(testCharacter)!
+      ..add('在呢。')
+      ..finish();
+    await feed.done;
+    expect(other.sessions, hasLength(1));
+    expect(errors, ['免费额度用完了']);
   });
 
   test('重试途中被新的一句顶掉：不再接着试，也不报错', () async {

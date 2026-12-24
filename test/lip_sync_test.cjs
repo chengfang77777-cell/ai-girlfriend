@@ -36,6 +36,7 @@ function playbackHarness({ failPlay = false, failResume = false, playGate } = {}
   const nodes = [];
   const applied = {};
   const events = [];
+  const gains = [];
   const analyser = {
     fftSize: 1024, frequencyBinCount: 512, disconnect() {}, connect() {},
     getFloatTimeDomainData(data) { data.set(pcm(0.1)); },
@@ -54,6 +55,7 @@ function playbackHarness({ failPlay = false, failResume = false, playGate } = {}
     constructor() { this.state = 'suspended'; this.sampleRate = 48000; this.destination = {}; }
     async resume() { if (failResume) throw new Error('resume rejected'); this.state = 'running'; }
     createAnalyser() { return analyser; }
+    createGain() { return gains[gains.push({ gain: { value: 1, setTargetAtTime(value) { this.value = value; } }, connect() {} }) - 1]; }
     createMediaElementSource() {
       const node = { disconnected: false, connect() {}, disconnect() { this.disconnected = true; } };
       nodes.push(node);
@@ -72,7 +74,7 @@ function playbackHarness({ failPlay = false, failResume = false, playGate } = {}
   context.window = context;
   vm.runInNewContext(code, context);
   return {
-    context, media, nodes, applied, intervals, events,
+    context, media, nodes, applied, intervals, events, gains,
     async play(name = 'test.wav') {
       context.__pendingAudioUrl = name;
       intervals.find(item => item.ms === 100).callback();
@@ -248,4 +250,41 @@ test('reply reaction waits for actual playback and ignores interrupted starts', 
   stale.context.stopCurrentAudio(); releaseOld();
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(reactions,['reply-1']);
+});
+
+test('formant bands distinguish /a/, /u/, and /i/ Mandarin vowel spectra accurately', () => {
+  const binOf = hz => Math.round(hz / (48000 / 1024));
+  const formantSpec = pairs => {
+    const data = new Float32Array(512).fill(-Infinity);
+    for (const [hz, db] of pairs) data[binOf(hz)] = db;
+    return data;
+  };
+  const driveVowel = pairs => {
+    const d = lipSync.createDriver();
+    let w;
+    const s = formantSpec(pairs);
+    for (let i = 0; i < 30; i++) w = d.update(pcm(0.11), s, 48000, 1 / 60);
+    return w;
+  };
+  const aVowel = driveVowel([[820, -18], [1350, -21]]);
+  const uVowel = driveVowel([[340, -18], [760, -24]]);
+  const iVowel = driveVowel([[310, -24], [2500, -18], [3200, -22]]);
+  assert.ok(aVowel.aa > aVowel.ou && aVowel.aa > aVowel.ih, JSON.stringify(aVowel));
+  assert.ok(uVowel.ou > uVowel.aa && uVowel.ou > uVowel.ih, JSON.stringify(uVowel));
+  assert.ok(iVowel.ih > iVowel.aa && iVowel.ih > iVowel.ou, JSON.stringify(iVowel));
+});
+
+test('quieter speech lowers only the speaker volume, before and during playback', async () => {
+  const h = playbackHarness();
+  h.context.setSpeechVolume(0.7);
+  await h.play();
+  assert.equal(h.gains[0].gain.value, 0.7);
+  for (let i = 0; i < 20; i++) h.context.updateLipSync(1 / 60);
+  const quiet = total(h.applied);
+  h.context.setSpeechVolume(1);
+  assert.equal(h.gains[0].gain.value, 1);
+  const loud = playbackHarness();
+  await loud.play();
+  for (let i = 0; i < 20; i++) loud.context.updateLipSync(1 / 60);
+  assert.equal(quiet, total(loud.applied));
 });

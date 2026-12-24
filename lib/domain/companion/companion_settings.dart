@@ -16,6 +16,7 @@ class CompanionSettings {
     this.talkativeness = 1,
     this.hideInFullscreen = true,
     this.petMode = false,
+    this.petSeeThrough = true,
     this.pushToTalkKey = defaultPushToTalkKey,
     this.openMic = false,
     this.headphones = false,
@@ -26,6 +27,12 @@ class CompanionSettings {
     this.quietApps = defaultQuietApps,
     this.workShotSeconds = defaultWorkShotSeconds,
     this.gameShotSeconds = defaultGameShotSeconds,
+    this.watchShotSeconds = defaultWatchShotSeconds,
+    this.proactiveMinSeconds = defaultProactiveMinSeconds,
+    this.proactiveMaxSeconds = defaultProactiveMaxSeconds,
+    this.directGameVision = true,
+    this.workNativeText = true,
+    this.gameStateSense = true,
   });
 
   /// 看屏幕：定时把截图发给视觉模型。涉及上传画面，默认关闭，由用户手动打开。
@@ -65,6 +72,9 @@ class CompanionSettings {
   /// 桌宠小窗：无边框、置顶的小窗口
   final bool petMode;
 
+  /// 桌宠去掉背景，只留她站在桌面上
+  final bool petSeeThrough;
+
   /// 按键说话的 Windows 虚拟键码，0 为关闭
   final int pushToTalkKey;
 
@@ -95,8 +105,45 @@ class CompanionSettings {
   /// 游戏陪伴时，隔多少秒截一张图发给识图模型
   final int gameShotSeconds;
 
+  /// 看剧陪伴时，隔多少秒截一张图发给识图模型
+  final int watchShotSeconds;
+
+  /// 主动搭话间隔下限（秒）
+  final int proactiveMinSeconds;
+
+  /// 主动搭话间隔上限（秒）
+  final int proactiveMaxSeconds;
+
+  /// 游戏/看剧极速单跳直看：当语言模型原生支持识图时直接连发最近 2~3 帧，省去二次转述延迟
+  final bool directGameVision;
+
+  /// 工作模式原生文本感知：优先用 Windows UI Automation + 离线 OCR + 剪贴板读正文与报错，少传模糊截图
+  final bool workNativeText;
+
+  /// 游戏实时状态感知：Apex 专属 HUD 局部解析 + LOL / CS2 / Dota 2 官方只读 GSI
+  final bool gameStateSense;
+
   static const int defaultWorkShotSeconds = 60;
   static const int defaultGameShotSeconds = 20;
+  static const int defaultWatchShotSeconds = 20;
+
+  static const int defaultProactiveMinSeconds = 15;
+  static const int defaultProactiveMaxSeconds = 30;
+  static const int minProactiveSeconds = 10;
+  static const int maxProactiveSeconds = 600;
+  static const int uiMaxProactiveSeconds = 300;
+
+  static (int, int) clampProactiveRange(int minSec, int maxSec) {
+    final low = minSec.clamp(minProactiveSeconds, maxProactiveSeconds);
+    final high = maxSec.clamp(low, maxProactiveSeconds);
+    return (low, high);
+  }
+
+  static (int, int) presetRangeForTalkativeness(int level) => switch (level) {
+        0 => (90, 180),
+        2 => (15, 30),
+        _ => (30, 60),
+      };
 
   /// 截图间隔的可调范围（秒）。识图模型看一张图要 2~5 秒，再短没有意义。
   static const int minShotSeconds = 3;
@@ -180,6 +227,11 @@ class CompanionSettings {
       return value is T ? value : fallback;
     }
 
+    final (proactiveMin, proactiveMax) = clampProactiveRange(
+      read('proactive_min_seconds', defaultProactiveMinSeconds),
+      read('proactive_max_seconds', defaultProactiveMaxSeconds),
+    );
+
     return CompanionSettings(
       screenSense: read('screen_sense', false),
       proactive: read('proactive', true),
@@ -193,6 +245,7 @@ class CompanionSettings {
       talkativeness: read('talkativeness', 1).clamp(0, 2),
       hideInFullscreen: read('hide_in_fullscreen', true),
       petMode: read('pet_mode', false),
+      petSeeThrough: read('pet_see_through', true),
       pushToTalkKey: read('ptt_key', defaultPushToTalkKey),
       openMic: read('open_mic', false),
       headphones: read('headphones', false),
@@ -211,6 +264,13 @@ class CompanionSettings {
           clampShotSeconds(read('work_shot_seconds', defaultWorkShotSeconds)),
       gameShotSeconds:
           clampShotSeconds(read('game_shot_seconds', defaultGameShotSeconds)),
+      watchShotSeconds:
+          clampShotSeconds(read('watch_shot_seconds', defaultWatchShotSeconds)),
+      proactiveMinSeconds: proactiveMin,
+      proactiveMaxSeconds: proactiveMax,
+      directGameVision: read('direct_game_vision', true),
+      workNativeText: read('work_native_text', true),
+      gameStateSense: read('game_state_sense', true),
     );
   }
 
@@ -227,6 +287,7 @@ class CompanionSettings {
     await storage.setSetting('${_prefix}talkativeness', talkativeness);
     await storage.setSetting('${_prefix}hide_in_fullscreen', hideInFullscreen);
     await storage.setSetting('${_prefix}pet_mode', petMode);
+    await storage.setSetting('${_prefix}pet_see_through', petSeeThrough);
     await storage.setSetting('${_prefix}ptt_key', pushToTalkKey);
     await storage.setSetting('${_prefix}open_mic', openMic);
     await storage.setSetting('${_prefix}headphones', headphones);
@@ -236,6 +297,15 @@ class CompanionSettings {
     await storage.setSetting('${_prefix}quiet_apps', quietApps);
     await storage.setSetting('${_prefix}work_shot_seconds', workShotSeconds);
     await storage.setSetting('${_prefix}game_shot_seconds', gameShotSeconds);
+    await storage.setSetting('${_prefix}watch_shot_seconds', watchShotSeconds);
+    await storage.setSetting(
+        '${_prefix}proactive_min_seconds', proactiveMinSeconds);
+    await storage.setSetting(
+        '${_prefix}proactive_max_seconds', proactiveMaxSeconds);
+    await storage.setSetting(
+        '${_prefix}direct_game_vision', directGameVision);
+    await storage.setSetting('${_prefix}work_native_text', workNativeText);
+    await storage.setSetting('${_prefix}game_state_sense', gameStateSense);
   }
 
   CompanionSettings copyWith({
@@ -251,6 +321,7 @@ class CompanionSettings {
     int? talkativeness,
     bool? hideInFullscreen,
     bool? petMode,
+    bool? petSeeThrough,
     int? pushToTalkKey,
     bool? openMic,
     bool? headphones,
@@ -261,7 +332,17 @@ class CompanionSettings {
     List<String>? quietApps,
     int? workShotSeconds,
     int? gameShotSeconds,
+    int? watchShotSeconds,
+    int? proactiveMinSeconds,
+    int? proactiveMaxSeconds,
+    bool? directGameVision,
+    bool? workNativeText,
+    bool? gameStateSense,
   }) {
+    final (nextMin, nextMax) = clampProactiveRange(
+      proactiveMinSeconds ?? this.proactiveMinSeconds,
+      proactiveMaxSeconds ?? this.proactiveMaxSeconds,
+    );
     return CompanionSettings(
       screenSense: screenSense ?? this.screenSense,
       proactive: proactive ?? this.proactive,
@@ -275,6 +356,7 @@ class CompanionSettings {
       talkativeness: talkativeness ?? this.talkativeness,
       hideInFullscreen: hideInFullscreen ?? this.hideInFullscreen,
       petMode: petMode ?? this.petMode,
+      petSeeThrough: petSeeThrough ?? this.petSeeThrough,
       pushToTalkKey: pushToTalkKey ?? this.pushToTalkKey,
       openMic: openMic ?? this.openMic,
       headphones: headphones ?? this.headphones,
@@ -287,6 +369,13 @@ class CompanionSettings {
           clampShotSeconds(workShotSeconds ?? this.workShotSeconds),
       gameShotSeconds:
           clampShotSeconds(gameShotSeconds ?? this.gameShotSeconds),
+      watchShotSeconds:
+          clampShotSeconds(watchShotSeconds ?? this.watchShotSeconds),
+      proactiveMinSeconds: nextMin,
+      proactiveMaxSeconds: nextMax,
+      directGameVision: directGameVision ?? this.directGameVision,
+      workNativeText: workNativeText ?? this.workNativeText,
+      gameStateSense: gameStateSense ?? this.gameStateSense,
     );
   }
 

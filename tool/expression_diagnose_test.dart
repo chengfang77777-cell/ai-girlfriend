@@ -48,7 +48,7 @@ void main() {
     Hive.init(temp.path);
     try {
       final storage = StorageService();
-      await storage.init();
+      await storage.init(keyDirectoryProvider: () async => temp);
       final role = storage.getCharacter(storage.currentCharacterId!)!;
       final history = storage.getMessages(role.id);
       final provider = LlmProvider.fromId(

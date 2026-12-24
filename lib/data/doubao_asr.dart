@@ -94,7 +94,7 @@ class DoubaoAsr implements SpeechRecognizer {
     final words = <String>{
       for (final word in _hotwords?.call() ?? const <String>[])
         if (word.trim().isNotEmpty) word.trim(),
-    }.take(10).toList();
+    }.take(20).toList();
     if (words.isEmpty) return null;
     return jsonEncode({
       'hotwords': [for (final word in words) {'word': word}],

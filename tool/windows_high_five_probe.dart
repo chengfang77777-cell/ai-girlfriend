@@ -75,7 +75,7 @@ Future<void> main() async {
       }));
   var exitCode = 0;
   try {
-    await storage.init();
+    await storage.init(keyDirectoryProvider: () async => temp);
     await storage.setSetting(AppConstants.autoPlayKey, false);
     runApp(ProviderScope(
         overrides: [

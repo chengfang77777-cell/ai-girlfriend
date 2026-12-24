@@ -30,7 +30,7 @@ Future<void> runReleaseTtsProbe() async {
     }
     Hive.init(temporary.path);
     final storage = StorageService();
-    await storage.init();
+    await storage.init(keyDirectoryProvider: () async => temporary);
     final id = storage.currentCharacterId;
     final role = id == null ? null : storage.getCharacter(id);
     if (role == null) {

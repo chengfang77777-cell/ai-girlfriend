@@ -568,3 +568,735 @@
 
 - 用户删了 `build/` 要重新构建。第一次 `flutter build windows --release` 在安装那一步失败：`file INSTALL cannot find "build/native_assets/windows"`。原因是 `.dart_tool` 里的缓存还在，Flutter 认为“原生资源”这一步已经做过、没有重新建这个文件夹（本项目没有原生资源，文件夹是空的）。手动建好空的 `build/native_assets/windows` 再构建就过了（也可以 `flutter clean` 后重来，但要重新生成全部缓存）。
 - 结果：`build/windows/x64/runner/Release/ai_girlfriend.exe`（11-17 21:48），`webview_windows_plugin.dll` 是带第 32 条退出修复的新版本，页面脚本是最新的（动作库里只有真人动作）。代码没有改动。
+
+## 2026-11-21
+
+### 34. Git 提交 version_3(total renewal)（用户授权执行）
+
+- 用户要求把当前改动提交，提交说明 `version_3(total renewal)`：分支 `dev_cf`，提交 `61e6024`，128 个文件（第 18~33 条的全部工作：桌面陪伴、语音、真人动作、检修几批、心情作息喊名字、退出崩溃修复、探针和测试）。没有推送。
+- 提交前查过要提交的内容里有没有密钥（sk- 开头、UUID 格式、Bearer、长串引号字符串）：只有豆包音色名和插件的方法名，没有密钥。
+- 没提交：项目根目录的 `Mma Kick.fbx`（第 28 条验证转换流程用的测试文件，应用没用到），还在磁盘上。这条日志本身是提交之后写的，还没提交。
+- 用户提交之后，仓库外的三份备份（`ai_girlfriend_vrm_backup_20261114_1230`、`_20261115_1100`、`_20261116_2050`）可以删了。
+
+## 2026-11-21 17:21:00
+
+### 35. v4 升级 Phase 1：安全加密、资源生命周期与打包清理
+
+- **Hive 本地 AES-256 加密与 Windows DPAPI 密钥托管**（`windows/runner/desktop_bridge.cpp/.h`、`lib/data/hive_cipher_store.dart`、`lib/data/storage_service.dart`、`lib/main.dart`）：
+  - 原生桥新增 `protectBytes` / `unprotectBytes`（链接 `crypt32.lib` 调用 `CryptProtectData`/`CryptUnprotectData`），仅限当前 Windows 用户解密。
+  - 新增 `HiveCipherStore`，首次生成 32 字节密钥经 DPAPI 密文存盘（`ai_girlfriend_sec/hive_key.dpapi`）；迁移机制按 Box 逐个读取旧明文数据并以 `HiveAesCipher` 重建后原子写入 `.hive_encrypted_v1` 标记。
+  - 经验总结：Hive 2.2.3 的 `openBox` 在校验失败时会将内部 `Completer` 异步置错导致 Zone 未捕获异常，故迁移前先依据逐 Box 迁移清单读取旧明文再切换密文，避免先用密文试探明文 Box。
+- **连接池与模型切换修复**（`lib/domain/chat_provider.dart`、`lib/presentation/widgets/avatar_display.dart`）：
+  - `llmApiProvider` / `visionApiProvider` 补充 `ref.onDispose(api.dispose)`，消除切换密钥/模型时的 `http.Client` 泄漏。
+  - `AvatarDisplay.didUpdateWidget` 同步对比 `old.modelPath != widget.modelPath`，修正同角色换模不重载问题。
+- **本地 `shelf` 服务器收口与冗余清理**：
+  - 静态文件读取改用 `f.openRead()` 流式传输与 `Content-Length`，校验 `resolveSymbolicLinksSync()` 位于 `vrmDir` 内，CORS 收口为 `http://127.0.0.1:$_port`。
+  - 移除对已删旧 JS（`wlipsync-processor.js` / `gesture-engine.js` / `ws-blendshape-client.js`）的无效拷贝，`pubspec.yaml` 显式列出运行时 JS 资产；将未使用的 `Mma Kick.fbx`、`flutter_01.log` 及 4 个 `*.umd.js`/`three-vrm.cjs` 移入系统回收站。
+- **验证**：`flutter test` **389 项全过**（含新增 `test/hive_encryption_test.dart`）、全部 `.cjs` 测试 **0 失败**、`flutter analyze`（Phase 1 修改文件）**0 issues**。
+
+
+## 2026-11-21 17:31:00
+
+### 36. v4 升级 Phase 2：DXGI 截屏、Silero VAD、长期记忆按需召回与 VRM 瘦身
+
+- **DXGI Desktop Duplication 截屏升级**（`windows/runner/desktop_bridge.h/.cpp`、`CMakeLists.txt`）：
+  - 链接 `d3d11.lib`、`dxgi.lib`，实现 `InitDxgiForMonitor` + `CaptureMonitorDxgi` 复用 D3D11 设备与 `IDXGIOutputDuplication`，遇到切换显示器或 `DXGI_ERROR_ACCESS_LOST` 自动重建，任何失败无缝回退 GDI `StretchBlt`，并保留遮盖应用自身窗口与 16×16 灰度指纹逻辑。
+- **ONNX Runtime + Silero VAD v5 原生接入**（`windows/runner/silero_vad.h/.cpp`、`windows/CMakeLists.txt`、`lib/domain/companion/voice_input.dart`）：
+  - 使用纯 C API (`onnxruntime_c_api.h` v1.20.1) + `LoadLibraryW` 动态加载 `onnxruntime.dll`，加载 `assets/models/vad/silero_vad.onnx`（输入 `input [1, 576]` 含 64 采样上下文、`state [2, 1, 128]`、`sr []`），保持 `/W4 /WX` 与 `_HAS_EXCEPTIONS=0` 零编译警告。
+  - 原生端通过 `onMicVad` 通道回报帧级人声概率；`EnergyVad.add` 支持双滞回概率阈值（起音 ≥ 0.50、保持 ≥ 0.35）屏蔽机械键盘/鼠标敲击声，未收到原生概率时无缝回退自适应底噪能量判定。
+- **长期记忆分层与按需召回**（`lib/domain/companion/memory_service.dart`、`companion_controller.dart`）：
+  - `maxAutoFacts` / `maxPinnedFacts` 上限均扩展至 `200`。
+  - 当事实超过 24 条时启用分层渲染：全部 `basic` 画像 + 最近 6 条 `pinned` 常驻，其余基于当前输入及近 2 轮对话做中文 2-gram + 英文词 IDF 相似度召回 Top-K（含最近 4 条保留）。
+- **VRM 内置贴图压缩瘦身**（`tool/compress_vrm_textures.py`）：
+  - 原始未压缩模型已备份至 `D:\AIcursorclaude\vrm_originals_backup\`。将超 1024 px 贴图 Lanczos 等比缩放，非透明/全不透明 RGBA 贴图转 JPEG (q=85)，真透明纹理保留优化 PNG 并重建 4 字节对齐 GLB/VRM：
+    - `genki.vrm`: 25.54 MB → 7.94 MB (-68.9%)
+    - `iyashi.vrm`: 16.32 MB → 6.27 MB (-61.6%)
+    - `oneesan.vrm`: 29.39 MB → 15.07 MB (-48.7%)
+    - `ram.vrm`: 17.09 MB → 7.77 MB (-54.5%)
+    - `rem.vrm`: 17.37 MB → 7.76 MB (-55.3%)
+    - `senpai.vrm`: 16.57 MB → 7.85 MB (-52.6%)
+    - `tsundere.vrm`: 27.02 MB → 8.44 MB (-68.8%)
+    - 合计：**149.30 MB → 61.11 MB（-59.1%）**。
+- **验证**：`flutter test` **393 项全过**（含新增 `test/silero_vad_routing_test.dart`、`test/memory_recall_test.dart`）、全部 `.cjs` **0 失败**、`flutter build windows --release` 构建通过并产出完整 `ai_girlfriend.exe`、`onnxruntime.dll` 与 `silero_vad.onnx`。
+
+
+## 2026-11-21 17:42:52
+
+### 37. v4 升级 Phase 3：核心能力补全（自定义 VRM、自定义端点、识图贴图、停止/搜聊、安全备份）
+
+- **外部 `.vrm` 模型导入与校验**（`lib/data/custom_vrm_store.dart`、`lib/presentation/pages/character_create_page.dart`、`lib/presentation/widgets/avatar_display.dart`、`windows/runner/desktop_bridge.cpp/.h`）：
+  - 新增原生文件选择 `pickFile`/`saveFile`（链接 `comdlg32.lib` 调用 `GetOpenFileNameW`/`GetSaveFileNameW`）。
+  - `CustomVrmStore` 校验 GLB 魔数与 `extensions.VRM` / `extensions.VRMC_vrm` 结构，复制到 `${appDir}/vrm/custom/` 并通过本地静态服务器提供 `custom/*.vrm` 路由。
+- **自定义 OpenAI 兼容 / Ollama 端点与自定义模型名**（`lib/data/llm_provider.dart`、`lib/domain/chat_provider.dart`、`lib/presentation/widgets/model_key_card.dart`、`lib/presentation/pages/settings_page.dart`）：
+  - 新增 `CustomLlmConfig`（`custom_chat` / `custom_vision`），兼容本地 Ollama / vLLM / LM Studio 等 `http://localhost`/`127.0.0.1`/`::1` 端点（允许无 API Key 且请求不附带 `Authorization` 头），支持视觉开关配置。
+- **聊天图片发送、剪贴板 Ctrl+V 贴图与视觉模型桥接**（`windows/runner/desktop_bridge.cpp`、`lib/models/message.dart`、`message.g.dart`、`lib/presentation/widgets/chat_input.dart`、`chat_bubble.dart`、`home_page.dart`）：
+  - Windows 原生 `readClipboardImage` 读取 `CF_DIB`/`CF_DIBV5` 通过 WIC 编码为 JPEG 字节；聊天输入框支持选图、Ctrl+V 贴图预览与撤销，消息泡泡支持缩略图与点击大图预览，并新增 Hive 字段 `@HiveField(7) imagePath`、`@HiveField(8) toolJson`。
+  - 支持直接发图给具备 Vision 能力的模型，或由配置的识图模型先转写画面描述后注入文本模型上下文。
+- **流式停止生成、语音重播、重新生成与历史记录搜索**（`lib/data/deepseek_api.dart`、`lib/presentation/pages/home_page.dart`、`chat_input.dart`、`chat_bubble.dart`）：
+  - 新增 `CancelToken` 与 `CancelledException`，中止 SSE 流并保留已生成片段、中断 TTS 播放；助手消息支持一键重播语音与重新生成；聊天面板支持关键词搜索与日期跳转过滤。
+- **数据一键 JSON 备份与迁移 + 槽位查找修复**（`lib/data/backup_service.dart`、`lib/domain/character_provider.dart`、`lib/data/doubao_tts.dart`）：
+  - `BackupService` 导出/合并导入自定义角色、聊天消息、长期记忆、心情与档案等，默认剥离 `apikey.*`/`_api_key`/`doubao_tts_slots` 等全部敏感密钥；新增 `CharacterNotifier.refresh()`。
+  - 修复 `DoubaoTts._otherCharacters` 在存储实例仅含部分角色时漏查 `VoiceProfiles.presets.keys` 导致槽位冲突的问题。
+- **验证**：新增 [phase3_features_test.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/test/phase3_features_test.dart)（4 项全过）；全量 `flutter test --reporter=compact` **397 项全过**；全部 `test/*.cjs` 脚本 **0 失败**；17 个 Phase 3 相关 Dart 文件 `flutter analyze` **0 issues**。
+
+
+## 2026-11-21 17:53:49
+
+### 38. v4 升级 Phase 4：日记日历、陪伴模式扩展、离线环境白噪音、现实感知与 3D 拍照棚
+
+- **日记日历、5 阶亲密度里程碑与生日/纪念日动效**（`lib/domain/companion/mood_service.dart`、`lib/presentation/pages/memory_page.dart`、`assets/web/js/companion-background.js`、`home_page.dart`）：
+  - `MoodService` 新增 `ClosenessMilestone` 5 阶成长体系（Lv.1 初识 → Lv.5 挚爱）、`milestoneOf`、`nextMilestoneProgress`，并在 `describe()` 写入等级称谓。
+  - [memory_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/memory_page.dart) 升级亲密度卡片进度条与 5 阶徽章，日记区改为月度交互日历（标注有日记的日期，点击即查看对应内容）。
+  - `companion-background.js` 新增 `celebrate()` 粒子绽放效果；主页结合 `UserProfile` 在用户生日或相伴整百天/周年纪念日展示横幅并触发庆祝光效。
+- **看剧陪伴（`watch`）与睡前陪伴（`bedtime`）模式**（`companion_mode.dart`、`companion_controller.dart`、`scene-light.js`、`vrm_viewer.html`、`home_page.dart`）：
+  - `CompanionMode` 扩展 `watch`（90 秒识图间隔、不剧透吐槽）与 `bedtime`（`watchesScreen == false` 绝不截屏、轻柔哄睡引导）。
+  - `SceneLight` 新增独立 `BEDTIME_PRESET`（暖黄低照度床头灯）与 `setBedtime(enabled)` 平滑过渡（不改动原有 8 组场景预设键名）；睡前结束可将晚安随笔写入今日日记（`MemoryService.writeDiaryNote`）。
+- **跨平台离线环境白噪音混音器**（`assets/web/js/ambient-noise.js`、`lib/presentation/widgets/ambient_noise_panel.dart`、`avatar_display.dart`）：
+  - 基于 Web Audio API 零音频素材程序化合成 5 条音轨（细雨、壁炉炭火、海浪潮汐、咖啡馆低语、森林微风），支持独立音量、总音量及定时关闭最后 60 秒淡出，Windows 与移动端通用。
+- **AI 自定义作息生成 + 内置节日与免费城市天气**（`daily_life.dart`、`character_create_page.dart`、`world_context.dart`、`settings_page.dart`）：
+  - `DailyLife` 支持自定义作息 `parseScheduleJson` 解析与本机保存（角色创建/编辑页支持一键调用语言模型生成专属作息表）。
+  - 新增 [world_context.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/world_context.dart)（内置公历与 2025–2030 农历主要节日，基于 Open-Meteo 免 Key 查询城市天气并缓存 2 小时、3 秒超时静默回退）；设置页新增可选城市输入框。
+- **3D 拍照棚与机位预设**（`assets/web/vrm_viewer.html`、`photo_studio_overlay.dart`、`avatar_display.dart`、`home_page.dart`）：
+  - 新增特写 / 半身 / 全身镜头平滑插值 `setCameraPreset` 与叠加 `#bg-canvas` + WebGL 画布的 `capturePhoto()` 合成导出 PNG。
+- **验证**：新增 [test/ambient_noise_test.cjs](file:///D:/AIcursorclaude/ai_girlfriend_vrm/test/ambient_noise_test.cjs)（2 项全过）与 [test/world_context_test.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/test/world_context_test.dart)（4 项全过）；UI 与核心测试（`world_context_test`、`memory_page_test`、`companion_ui_test`、`companion_pages_layout_test`、`home_chat_test`）**29 项全过**；全部 `test/*.cjs` **0 失败**（其中修正了 `window._cameraAnim` 在 Node VM 沙箱作用域下的引用问题）；14 个 Phase 4 修改文件 `flutter analyze` **0 issues**。
+
+
+## 2026-11-21 17:58:43
+
+### 39. v4 升级 Phase 5：轻量白名单工具调用、文案与用量估算同步及 Release 全量验收
+
+- **轻量白名单工具调用**（[lib/domain/companion/companion_tools.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_tools.dart)、`lib/models/character.dart`、`lib/data/deepseek_api.dart`、`lib/presentation/pages/home_page.dart`）：
+  - 新增 `CompanionToolParser`，严格白名单放行 `set_timer`（1–240 分钟，含可选提醒语）、`add_reminder`、`change_background`、`switch_mode`、`toggle_white_noise`，未知工具或越界参数静默丢弃。
+  - 更新角色系统提示词与 `_parseResponse` / 流式 `StreamedReplyParser`、`HomePage._executeToolCall`（自动清理 `_toolTimers`，计时到点触发 SnackBar、系统托盘通知与语音播报）。
+- **费用估算、文案与文档同步**（[lib/data/usage_meter.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/data/usage_meter.dart)、`lib/presentation/pages/settings_page.dart`、[README.md](file:///D:/AIcursorclaude/ai_girlfriend_vrm/README.md)）：
+  - `UsageToday` 新增多供应商按量估算 `estimatedYuanFor(providerId)`（覆盖 DeepSeek / 火山方舟 / MiMo，自定义端点标示本地/自定义）；修正设置页按键说话识别描述并更新 `README.md` v4 文档。
+- **v4 全量终版验收**：
+  - `flutter analyze lib test`：**0 个新增问题**（仅存 10 条既有 `*_web.dart` / `*_platform.dart` / `*_wrapper.dart` 基线告警，已清理 `silero_vad_routing_test.dart` 多余导入）。
+  - `flutter test --reporter=compact`：**403 项全部通过**（含新增 [companion_tools_test.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/test/companion_tools_test.dart) 等全量单测与组件布局测试）。
+  - `test/*.cjs`（13 个脚本）：**105 项全部通过，0 失败**。
+  - `flutter build windows --release`：在 57.7 秒内零警告编译通过，产出 `build\windows\x64\runner\Release\ai_girlfriend.exe`（附带 `onnxruntime.dll`、`onnxruntime_providers_shared.dll`、`webview_windows_plugin.dll`、`silero_vad.onnx` 及瘦身后的 VRM/Web 资产）。
+
+
+## 2026-11-21 18:58:04
+
+### 40. 体验打磨与缺陷修复：移除睡前模式、消除说一半卡顿、丝滑设置/切换角色转场
+
+- **1. 删除「睡前」选项**（[companion_mode.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_mode.dart)、[companion_tools.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_tools.dart)、[home_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)、[avatar_display.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/widgets/avatar_display.dart)、[vrm_viewer.html](file:///D:/AIcursorclaude/ai_girlfriend_vrm/assets/web/vrm_viewer.html)、[scene-light.js](file:///D:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/scene-light.js)、[README.md](file:///D:/AIcursorclaude/ai_girlfriend_vrm/README.md)）：
+  - 移除 `CompanionMode.bedtime` / `_HomeMode.bedtime`、顶栏「睡前」分段、睡前暖黄床头灯预设 `BEDTIME_PRESET`/`setBedtimeLight`、`switch_mode` 白名单中的 `bedtime` 及睡前底栏（保留独立白噪音按钮与原 B3 定时问候文案）。
+- **2. 修复说话说一半卡一下的问题**（[vrm_viewer.html](file:///D:/AIcursorclaude/ai_girlfriend_vrm/assets/web/vrm_viewer.html)、[doubao_tts.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/data/doubao_tts.dart)、[home_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)、[test/doubao_tts_test.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/test/doubao_tts_test.dart)）：
+  - 根因：`playPcm` 原在 `state.nextTime < now + 0.02` 时人为顺延至 `now + 0.05` 插入静默空隙且首包缓冲偏小（60ms）；豆包单向流式 `DoubaoSpeechSession` 原先串行合成每句且 `doubaoFirstClauseChars = 6`；且首字填充音触发较早（1.3s）、偶发流式末段重复触发动作重载。
+  - 修复：`playPcm` 引入 240ms 初始抖动缓冲 + 120ms 稳态分块，仅在真正欠载（`< now + 0.005`）时续接并带 3ms 线性淡入消爆音，消除人为静音空档；`DoubaoSpeechSession` 扩展微任务调度后台单槽并发预取下一句并按严格顺序吐出音频流，`doubaoFirstClauseChars` 提至 `10`；`home_page.dart` 将填充音延迟放宽至 `2200ms`，并在流式阶段已触发有效动作且情绪未变时跳过半途重复触发动作。
+- **3. 优化设置页与切换人物页流畅度**（新增 [smooth_route.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/widgets/smooth_route.dart)，调整 [home_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)、[settings_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/settings_page.dart)、[character_list_page.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/character_list_page.dart)、[autostart.dart](file:///D:/AIcursorclaude/ai_girlfriend_vrm/lib/data/autostart.dart)）：
+  - 新增 `smoothPageRoute`（不透明 `RepaintBoundary` + `GlassBackdrop`、200ms `easeOutCubic` 淡入微移转场）。
+  - `HomePage` 打开子页面期间通过 `_subpageOpen` 临时置 `windowHidden = true`（暂停 WebView 3D/背景 60fps 渲染）并关闭 `HomePage` 的大面积 `BackdropFilter` 模糊重绘。
+  - `SettingsPage` 改为 `ListView.builder` 按视口懒加载各分组；`Autostart` 缓存状态并在转场后延迟 250ms 查询注册表；`CharacterListPage` 为角色卡片包上 `RepaintBoundary`。
+- **验证**：`flutter analyze lib test` 0 新增告警（仅存 10 条既有基线 info/warning）；`flutter test --reporter=compact` **404 项全过**（含新增豆包并发预取单测）；13 个 `test/*.cjs` **105 项全过**；`flutter build windows --release` 因后台运行中的 [ai_girlfriend.exe](file:///D:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)（PID `26760`）占用文件句柄在链接阶段报 `LNK1104`，待用户退出运行实例后即可直接重新打包覆盖。
+
+## 2026-11-21 19:02:45
+
+- 用户关闭旧进程后重新执行 `flutter build windows --release` 成功（用时 28.9 秒），生成最新正式版 [ai_girlfriend.exe](file:///D:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)（179,200 字节，`2026/11/21 19:02:36`）。
+
+## 2026-11-21 19:14:46
+
+### 41. Git 提交 version 3.1(fix some bugs)（用户授权执行）
+
+- 按用户指令在分支 `dev_cf` 完成本地提交 `c4f415d7386640c952cd1dd39f67b35bb57b605f`（短哈希 `c4f415d`），提交说明 `version 3.1(fix some bugs)`，未执行推送（no push）。
+- 本次提交涵盖 **73 个文件**（`+11649 / -7730` 行），包含 v4 全套升级、瘦身后的离线 VRM 模型与 ONNX Runtime / Silero VAD 资产、以及「移除睡前模式、修复说话卡顿、丝滑设置与人物页转场」三项优化；提交前已扫描 `git diff` 确认无敏感密钥泄露（本条提交日志写入于 `c4f415d` 之后）。
+
+
+## 2026-11-21 19:25:58
+
+### 42. 五项视听与表情动作拟真精调 + DSP 客观自检验收
+
+- **1. 重构离线环境白噪音合成器并完成 DSP 客观验收**（[assets/web/js/ambient-noise.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/ambient-noise.js)、[test/ambient_noise_test.cjs](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/ambient_noise_test.cjs)）：
+  - 根因：原版将 3 秒单声道粉噪直接循环并通过单个固定 `BiquadFilter` 滤出各音轨，缺少立体声宽度、无缝首尾拼接与分层自然声学纹理，导致听感单薄生硬。
+  - 修复：重制为 10 秒真立体声无缝交叉重叠循环（`overlapSpliceLoop` 等功率余弦拼接 + `softWarmth` 软限幅），为 5 条音轨分别构造多层次声音设计——`rain`（低中频远雨底噪 + 檐叶滴水微粒脉冲 + 阵雨呼吸调制）、`fireplace`（深沉壁炉轰鸣 + 炉膛气流 LFO + 干燥木柴炸裂爆音）、`ocean`（双相位不对称波浪推涌 + 动态低通扫频碎浪泡沫）、`cafe`（室内暖声底 + 三共振峰模糊人声交谈起伏 + 稀疏瓷杯轻碰泛音）、`forest`（林间树冠风声与叶片沙沙响应 + 稀疏柔和远景鸟鸣）。
+  - 客观 DSP 自检：`rain`/`fireplace`/`ocean`/`cafe`/`forest` 全部通过无裁剪（峰值 `0.36–0.49`）、均衡响度（RMS `0.067–0.100`）、真立体声去相关（`|corr| < 0.03`）、循环接缝无跳变（`|L[0]-L[N-1]| <= 0.028`）及频谱/动态包络差异化断言（3/3 用例全过）。
+- **2. 优化首字等待缓冲音，消除“嗯…”生硬截断感**（[lib/presentation/pages/home_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)）：
+  - 将 `_thinkingSoundDelay` 从 `2200ms` 放宽至 `2800ms`，触发概率由 `0.6` 降至 `0.45`，避免正常首字稍慢时误插话；并将短促单字 `'嗯…'`/`'唔…'` 替换为拖长且语气柔顺的缓冲表达（`'嗯——，让我想想～'`、`'唔——，我想一下哦～'`、`'嗯——，等我想一想～'`），同步避免豆包单向流因单字加省略号过早切分成生硬短句。
+- **3. 升级四频段共振峰口型校准算法**（[assets/web/js/lip-sync.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/lip-sync.js)、[test/lip_sync_test.cjs](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/lip_sync_test.cjs)）：
+  - 根因：原版将全频段压成单一线性频谱质心 `centroid`，中高低频谐波混合后长期卡在 `aa`，对中文元音 `/u/`、`/i/`、`/a/`、`/o/` 与擦音区分度不足，且 `releaseSeconds = 0.085` 偏慢。
+  - 修复：升级为 4 语音共振峰频带 + 高频擦音抑制（`150–500` / `500–1100` / `1100–2200` / `2200–3800` / `3800–6500 Hz`）分别映射到 `ou`/`oh`/`aa`/`ee`/`ih`，并收紧起止与字间释放常数（`attackSeconds: 0.022`、`releaseSeconds: 0.055`、`shapeSeconds: 0.032`、`fullScaleRms: 0.14`），新增中文元音频谱单元测试并全部 18 项通过。
+- **4. 优化动作回落至待机姿势的丝滑度**（[assets/web/vrm_viewer.html](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/vrm_viewer.html)、[assets/web/js/gesture-library.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/gesture-library.js)）：
+  - 根因：原 `_startFade` 对旧动作施加 `0.5 * fade` 延迟且仅用三阶 `smoothstep` 导致混合归一化中途存在速度拐点；非循环动作须完全停定并等 `finished` 异步切回后才开始 `0.2s`/`0.6s` 淡出。
+  - 修复：升级 `_updateFades` 为 `C²` 连续五次方 `smootherstep` + 正余弦等能量同步交叉淡入（`w_new² + w_old² = 1`），新增 `_earlyReturn` 在非循环动作尾段（`.vrma` 提前至多 `0.42s`、`g:` 提前至多 `0.22s`）无定格无缝切入待机，并将回落淡变时长分别调柔为 `RETURN_IDLE_FADE = 0.85` / `GESTURE_RETURN_FADE = 0.42`；在 [gesture-library.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/gesture-library.js) 中拆分 `bridgeIn` 与更柔缓的 `bridgeOut`（`0.52–1.15s`）收尾。
+- **5. 精调全部 8 种情绪表情配方与自然呼吸微变**（[assets/web/js/emotion-driver.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/emotion-driver.js)）：
+  - 为 `happy`/`shy`/`angry`/`sad`/`surprised`/`refuse`/`thankful` 补入细腻跨通道融合（如 `happy` 搭 `relaxed: .17` 避免单一预设嘴角僵硬、`thankful` 与 `shy` 柔和弯眼、强化 `SPEAKING` 开口让位系数），引入非对称浮现/消散阻尼（浮现 `4.5`、自然回落 `3.0`、切换中立 `5.5`）与 `±3%` 轻柔面部呼吸微动。
+- **全量验证结果**：13 个 Node 脚本共 **107/107 通过**；`flutter analyze lib test` 0 新增告警（维持 10 条既有基线 info/warning）；`flutter test --reporter=compact` **404/404 全部通过**。检测到用户当前正运行 `ai_girlfriend.exe`（PID `39696`），遵照不强杀原则保留当前运行实例，关闭后执行 `flutter build windows --release` 即可覆盖打包体验最新修改。
+
+
+## 2026-11-21 19:54:37
+
+### 43. 实景白噪音替换、流式语音防卡顿深化、回退原生能量 VAD 与游戏/看剧高频陪聊
+
+- **1. 接入免费开源实景立体声白噪音素材**（[assets/web/audio/](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/audio/)、[ambient-noise.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/ambient-noise.js)、[avatar_display.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/widgets/avatar_display.dart)、[pubspec.yaml](file:///d:/AIcursorclaude/ai_girlfriend_vrm/pubspec.yaml)、[test/ambient_noise_test.cjs](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/ambient_noise_test.cjs)）：
+  - 从 Moodist（MIT 源码 / Pixabay・CC0 音源：`rain-on-window.mp3`、`waves.mp3`）与 Blanket（GPL 源码 / Public Domain・CC0 音源：`fireplace.ogg`、`coffee-shop.ogg`、`birds.ogg` + `wind.ogg` 混音）获取实景录音。
+  - 使用 `ffmpeg` 裁剪并做 2.0–3.0 秒等功率正弦交叉重叠拼接（实现无缝循环）及 EBU R128 响度均衡（`loudnorm=I=-18`），转码输出 5 个 44.1kHz 立体声 128kbps MP3（`rain.mp3`、`fireplace.mp3`、`ocean.mp3`、`cafe.mp3`、`forest.mp3`，合计约 1.92MB）。
+  - `ambient-noise.js` 升级为优先 `fetch` + `decodeAudioData` 异步加载并缓存实景 MP3，支持加载中取消防串音，同时保留离线/单测合成回退；`avatar_display.dart` 同步拷贝 `audio/*.mp3` 至本地静态目录。
+- **2. 消除流式语音播放说一半卡顿**（[vrm_viewer.html](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/vrm_viewer.html)、[voice_provider.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/voice_provider.dart)、[home_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)）：
+  - 根因：`SpeechFeed` 原将语言模型逐字流出的 1–2 字微帧直接发送千问 `continue-task`，引起服务端频繁切碎句与句间微小断音；且前端 `playPcm` 初始缓冲仅 240ms、欠载后仅前瞻 40ms 即立即播放，网络抖动时反复出现连续卡顿。
+  - 修复：`SpeechFeed` 增加子句凑句缓冲（遇 `[，。！？!?…～；;、\n]` 或满 10 字才提交一次合成）；`playPcm` 将首帧抖动缓冲增至 650ms、稳态分块增至 180ms，并在欠载时触发 300ms 智能重缓冲（`state.rebuffering`）与 5ms 淡入防爆音；`home_page.dart` 将 `_thinkingSoundDelay` 延后至 3500ms（实测日志常见首字耗时 `2.2–3.0s`，避免在第一句刚写出前插入填充音占线）。
+- **3. 移除 Silero VAD 抗噪模型，恢复平滑 `EnergyVad` 语音采集**（[desktop_bridge.h](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/desktop_bridge.h)、[desktop_bridge.cpp](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/desktop_bridge.cpp)、[windows/runner/CMakeLists.txt](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/CMakeLists.txt)、[windows/CMakeLists.txt](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/CMakeLists.txt)、[voice_input.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/voice_input.dart)、[test/silero_vad_routing_test.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/silero_vad_routing_test.dart)）：
+  - 根因：Silero VAD 对部分轻声/语尾或含方言尾音识别为人声概率偏低，导致弱音节被门控截断、识别少字错字，同时每帧 100ms `waveIn` 回调执行 ONNX 推理拖慢了 `waveInAddBuffer` 归还。
+  - 修复：从 C++ 原生端、CMake / 打包配置及 Dart `VoiceInput` 彻底移除 Silero VAD 推理与 `silero_vad.onnx` / `onnxruntime.dll` 依赖，将 Win32 `kMicBufferCount` 从 `4` 扩增至 `8`，并改为先立即复制并 `waveInAddBuffer` 归还录音缓冲再发 IPC 到 Dart，保留原自适应底噪 `EnergyVad` 保证字音完整送达识别引擎。
+- **4. 升级游戏与看剧模式的主动看屏高频互动**（[companion_mode.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_mode.dart)、[proactive_policy.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/proactive_policy.dart)、[companion_controller.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_controller.dart)、[test/companion_policy_test.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/companion_policy_test.dart)、[test/companion_controller_test.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/companion_controller_test.dart)）：
+  - 根因：原版看剧模式截图间隔长达 90 秒、话多档位仅 1 档，且 `ProactivePolicy.decide()` 默认一刀切拦截了 `ScreenMode.watching`（全屏看剧几乎从不主动说话）；即便是游戏模式也要等待至少 96–144 秒才触发一次。
+  - 修复：看剧模式截图与主动档位均看齐游戏模式（`20s` 看屏间隔、`talkativeness = 3`）；在 `ProactiveInput` 新增 `allowWatching`（看剧陪伴下放行全屏看片开口）与 `activeScreenCompanion`（进入后 15s 预热、25s 最小间隔、22–34s 即结合屏幕内容主动聊一句，且不因未手动回话衰减频率），并强化游戏/看剧提示词“见到想说的就直接开口聊”。
+- **全量验证与构建**：Node 全部 **108/108 通过**（含 5 个 MP3 头校验与异步缓存加载单测）；`flutter analyze lib test` **0 新增问题**；`flutter test --reporter=compact` **405/405 全部通过**；`flutter build windows --release` 在 **49.4s** 内编译通过并打包 5 个实景 MP3 至 [ai_girlfriend.exe](file:///d:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)（已核实不再打包 `silero_vad.onnx`）。
+
+
+## 2026-11-21 20:18:41
+
+### 44. 白噪音原生化改造、麦克风静音/无输入诊断增强与看剧截屏间隔调节
+
+- **1. 修复环境白噪音无法出声（改用 Flutter 原生播放器）**（新增 [ambient_audio_mixer.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/data/ambient_audio_mixer.dart)，调整 [home_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)、[ambient_noise_panel.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/widgets/ambient_noise_panel.dart)、[ambient-noise.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/ambient-noise.js)）：
+  - 根因：原版将白噪音寄宿在 `WebView2` 的 Web Audio `AudioContext` 中：1）在仅由 Flutter 点击开关的桌面窗口里 WebView2 未获得页面内交互极易处于 `suspended` 静音态，叠加 `gain=0.001` 初始化时浏览器时钟未推进；2）打开子页面或游戏/看剧隐藏窗口时 WebView 会被暂停；3）通过 `executeScript` 转调无法确保跨窗口持续播放。
+  - 修复：新增基于工程已有 `audioplayers` 插件的原生多轨混音器 `AmbientAudioMixer`（每条音轨懒创建独立 `AudioPlayer`、`ReleaseMode.loop` 直接播放 `assets/web/audio/*.mp3`），集成独立音量、总音量及定时关闭最后 60 秒线性淡出与自动停止回写；同步修复 [ambient-noise.js](file:///d:/AIcursorclaude/ai_girlfriend_vrm/assets/web/js/ambient-noise.js) 在 `ctx.state !== 'running'` 时避免锁死 `0.001` 增益。
+- **2. 诊断并完善“说话转不出文字”的提示与 WinMM 队列兼容性**（[desktop_bridge.h](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/desktop_bridge.h)、[voice_input.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/voice_input.dart)）：
+  - 实机复核：查验 `C:\Users\14966\Documents\ai_girlfriend_logs\voice.log`（`20:04:34–20:06:08` 连续 8 次按键说话均记录 `峰值音量 1`、`识别为空`）并用独立 Win32 `winmm.dll` 探针实测当前系统全部 4 个录音设备（含默认设备 `麦克风 (MCHOSE V9 Turbo+)`，系统音量 90%、未系统静音、权限 Allow），底层硬件均返回 `rms=0.49, max=1` 的纯数字零底噪，证实是耳机硬件麦克风静音/开关关闭导致无物理音频进入电脑，而原代码对“峰值音量 ≈ 1 且识别为空”未弹出错误提示造成用户以为转文字失效。
+  - 修复：将 `desktop_bridge.h` 中 `kMicBufferCount` 回调为各 USB 耳机驱动最稳定的 `4`（保留先 `waveInAddBuffer` 归还再发 IPC）；在 `VoiceInput._deliver` 中当按键录音 `>= 0.5s` 但 `peakRms < 15` 且识别为空时，明确通过 `onError` 弹出提示“没收到麦克风声音（峰值音量 X），请检查耳机静音开关或 Windows 默认录音设备”。
+- **3. 新增「看剧陪伴」自定义截屏间隔调节**（[companion_settings.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_settings.dart)、[companion_controller.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_controller.dart)、[settings_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/settings_page.dart)）：
+  - 在 `CompanionSettings` 新增持久化字段 `watchShotSeconds`（默认 20 秒，范围 3–300 秒，`companion_watch_shot_seconds`），`CompanionController.shotInterval` 与 `updateSettings` 热更新同步接入。
+  - 在设置页「工作陪伴」「游戏陪伴」截屏间隔滑块下方新增第三栏「看剧陪伴」截屏间隔滑块（3–300 秒实时估算每张截图成本），并更新「主动搭话」副标题说明。
+- **全量验证与构建**：Node **108/108 通过**；`flutter analyze lib test` **0 新增问题**；`flutter test --reporter=compact` **408/408 全部通过**（含新增 [ambient_audio_mixer_test.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/ambient_audio_mixer_test.dart)、静音麦克风提示单测与 `watchShotSeconds` 持久化/热更新单测）；`flutter build windows --release` 在 **51.3s** 内编译通过（[ai_girlfriend.exe](file:///d:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)，171,520 字节，`2026/11/21 20:18:30`）。
+
+
+## 2026-11-21 20:39:32
+
+### 45. 主动搭话秒数区间拖动条与 7 位角色鲜明性格/话多差异化升级
+
+- **1. 提升主动聊天响应度并新增「主动开口间隔」双端拖动条**（[companion_settings.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_settings.dart)、[proactive_policy.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/proactive_policy.dart)、[companion_controller.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_controller.dart)、[settings_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/settings_page.dart)）：
+  - 在 `CompanionSettings` 新增持久化区间字段 `proactiveMinSeconds` / `proactiveMaxSeconds`（默认 `15 ~ 30` 秒，区间 `10 ~ 600` 秒、UI 拖动范围 `10 ~ 300` 秒，自动夹紧防倒置，`companion_proactive_min_seconds` / `companion_proactive_max_seconds`），与「话多程度」三档（少 `90~180s` / 适中 `30~60s` / 多 `15~30s`）双向联动。
+  - `ProactiveInput` 与 `ProactivePolicy.decide` 新增按秒区间驱动分支：预热 `8~15s`、对话冷却 `8~20s`、温和退避上限 `1.8x`（游戏/看剧模式 `1.0x`），全面接管 `chat`、`game`、`watch` 三种日常/陪伴模式；`work` 模式维持低打扰节奏不变。
+  - 设置页在「话多程度」下方新增双端 `RangeSlider`（10–300 秒、每步 5 秒），实时展示“当前角色实际约 X ~ Y 秒”的主动搭话节奏。
+- **2. 全角色性格立体化改造与角色话多系数分化**（[preset_characters.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/data/preset_characters.dart)、[character.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/models/character.dart)、[deepseek_api.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/data/deepseek_api.dart)）：
+  - 在 `PresetCharacters` 新增 `chattinessFactors` 与 `effectiveProactiveRange`：`preset_05` 治愈邻家「温念」设最高话多系数 **`0.65`**（15~30s 设置下约 10~20s 即主动搭话），`preset_02`「林小满」**`0.72`**，`preset_03`「夏柠」**`0.88`**，`preset_07`「蕾姆」**`0.92`**，`preset_01`「苏晚」**`1.00`**，`preset_04`「沈知意」**`1.15`**，`preset_06`「拉姆」**`1.20`**。
+  - 重写全部 7 位预设角色 `personalityTags` 与 `speakingStyle`（保留每位角色本名确保人设校验与热词识别全过，且未改动 `VoiceProfiles` 音色描述词以避免触发云端语音重建），突出各自专属称呼、语速口癖及看剧/打游戏反应；大幅强化「温念」软萌话多、粘人撒娇且像元气小搭档般的陪伴感（“哥哥快看”“好厉害呀”）；同步在 `Character.buildSystemPrompt` 与 `DeepSeekApi.proactiveMessage` 禁止模型退化成泛用客服套话。
+- **全量验证与构建**：新增 4 项单测覆盖区间持久化夹紧、自定义秒数聊天开口、策略 jitter/温和退避及「温念 vs 沈知意」话多系数对比（经验：通过 `PresetCharacters.getPresets()` 的 `chattinessFactor` 区间在数学上隔离 jitter 上下界，杜绝随机波动引发的测试抖动）。Node **108/108 通过**；`flutter analyze lib test` **0 新增问题**（仅存 10 条既有基线 info/warning）；`flutter test --reporter=compact` **412/412 全部通过**；`flutter build windows --release` 在 **50.2s** 内编译通过（[ai_girlfriend.exe](file:///d:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)，171,520 字节，`2026/11/21 20:39:23`）。
+
+
+## 2026-12-08 14:31:34
+
+### 46. 低延迟高精度多模态感知重构（Phase 1–3）：单跳多帧因果、工作模式去截屏化、Apex 英雄专属 HUD 状态机与官方 GSI
+
+- **Phase 1：消除“两跳延迟”与旧日志串台**（[deepseek_api.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/data/deepseek_api.dart)、[screen_sense.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/screen_sense.dart)、[screen_journal.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/screen_journal.dart)、[chat_provider.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/chat_provider.dart)、[home_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/home_page.dart)、[companion_controller.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_controller.dart)）：
+  - 扩展 `DeepSeekApi`、`ChatPreparation` 与 `ChatNotifier` 支持有序多图序列（`List<Uint8List> images`），`ScreenSense` 内置 3 帧本地 DXGI 内存环形缓冲（零云端费用、间隔 `2s` 去重、过期 `12s`），游戏与看剧模式开启单跳极速直看（`directGameVision`，默认开启）直接连发最近 2~3 帧因果画面，砍掉“A 看图转 40 字摘要 → B 盲聊”的二次延迟与后台定时识图费。
+  - `ScreenJournal.render` 新增相对时间标记（`刚刚` / `X秒前`）与按当前前台应用隔离（`latestAppOnly`），并在 `recordNote` 填充时刷新时间戳为实际看屏时刻；游戏/看剧日志窗口收窄至 `90 秒`（最多 4 条），消除跨时段张冠李戴。
+- **Phase 2：工作模式去截屏化——C++ UI Automation + WinRT 离线 OCR + 剪贴板原文脱敏**（新增 [native_perception.h](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/native_perception.h)、[native_perception.cpp](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/native_perception.cpp)、[work_context_sense.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/work_context_sense.dart)，更新 [desktop_bridge.h](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/desktop_bridge.h)、[desktop_bridge.cpp](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/desktop_bridge.cpp)、[windows/runner/CMakeLists.txt](file:///d:/AIcursorclaude/ai_girlfriend_vrm/windows/runner/CMakeLists.txt)、[desktop_bridge.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/data/desktop_bridge.dart)）：
+  - 以零异常纯 COM / WinRT ABI（兼容 `_HAS_EXCEPTIONS=0` 与 `/W4 /WX`）实现常驻 MTA 工作线程缓存 `Windows.Media.Ocr`（`zh-Hans-CN` / `en-US`）引擎与 UI 线程 `IUIAutomation`（读取焦点文本、选区文本、浏览器 URL）+ 序列号守卫剪贴板读取，杜绝 STA 死锁和界面卡顿。
+  - `WorkContextSense` 内置 API Key / JWT / 密码 / 32 位以上十六进制凭据脱敏并严格跳过 `blockedApps`；工作模式优先直喂清晰原文（`<150ms`、免模糊猜字），仅在设计/看图软件（Photoshop/Figma/Blender 等）、明确问配色排版或本机读不出正文时才回退上传截图。
+- **Phase 3：Apex 英雄（`1920×1200` 16:10 英文界面）专属 EAC 安全 HUD 状态机 + LOL/CS2/Dota 2 官方只读 GSI**（新增 [game_state_models.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/game_state/game_state_models.dart)、[apex_hud_tracker.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/game_state/apex_hud_tracker.dart)、[official_gsi_adapters.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/game_state/official_gsi_adapters.dart)、[game_state_service.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/game_state/game_state_service.dart)，更新 [companion_settings.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/domain/companion/companion_settings.dart)、[settings_page.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/lib/presentation/pages/settings_page.dart)）：
+  - 针对 Apex Legends 公开/排位无官方本地 GSI 且含内核级 EAC 反作弊的约束，在 `NativePerception::AnalyzeApexHudOnWorker` 实现 100% 外置只读 DXGI 帧解析（自动检测 `1920×1200` 原生 16:10 与 16:9 上下黑边有效视口）：左下角像素级识别血量%、白/蓝/紫/红/金甲余量与倒地状态（`<2ms`）；右上角与中上方横幅经哈希变化过滤 + 2x 放大本地 `en-US` WinRT OCR 提取 `SQUADS LEFT / PLAYERS / KILLS / ASSISTS / DAMAGE / KILL FEED / APEX CHAMPIONS / SQUAD ELIMINATED`。
+  - `ApexHudTracker` 带防抖冷却状态机监测碎甲、残血（`<35%`）、倒地、击杀、伤害暴涨、决赛圈（`≤3 队`）、吃鸡与淘汰，触发后通过 `CompanionController._handleUrgentGameEvent` 绕过静默计时器立即单跳响应；同步接入 LOL 官方本地只读 `127.0.0.1:2999/liveclientdata/allgamedata` 及 CS2 / Dota 2 本地回环只读 HTTP GSI 监听器（设置页提供一键复制官方 `.cfg` 与实时状态预览）。
+- **全量验证与构建**：新增 [low_latency_perception_test.dart](file:///d:/AIcursorclaude/ai_girlfriend_vrm/test/low_latency_perception_test.dart)（9 项覆盖 Phase 1–3 核心逻辑与端到端链路；经验：排查发现 `ScreenJournal.recordNote` 复用既有条目时未更新 `time`，已修正为记录看屏时刻以保相对时效准确）。Node **108/108 通过**；`flutter analyze lib test` **0 新增问题**；`flutter test --reporter=compact` **421/421 全部通过**；`flutter build windows --release` 在 **44.9s** 内零警告一次编过（[ai_girlfriend.exe](file:///d:/AIcursorclaude/ai_girlfriend_vrm/build/windows/x64/runner/Release/ai_girlfriend.exe)，231,936 字节，`2026/12/08 14:31:22`）。
+
+
+## 2026-12-16 12:04:58
+
+### 47. 同步更新中英文 README 并执行本地 Git 提交 `version 3.3(游戏模式增强)`（用户授权执行）
+
+- 更新 [README.md](file:///d:/AIcursorclaude/ai_girlfriend_vrm/README.md) 与 [README_EN.md](file:///d:/AIcursorclaude/ai_girlfriend_vrm/README_EN.md)：
+  - 全面对齐 v3.3 最新架构与功能清单：补齐单跳 2~3 帧多模态直看、`ScreenJournal` 90 秒时效隔离、工作模式 `IUIAutomation` + 剪贴板 + `Windows.Media.Ocr` 原生读字与凭据脱敏、Apex Legends（`1920×1200` 16:10 / 16:9）100% EAC 安全纯外置 HUD 状态机、LOL / CS2 / Dota 2 官方只读本地 GSI、实景立体声原生白噪音混音器、7 角色鲜明人设与话多系数及 10~300 秒主动开口区间拖动条；移除已下线的 Silero VAD 与过期旧版本描述，并将文档内链接统一为便携相对路径。
+- 提交前已全量扫描全部 25 个变更/新增文件，确认零敏感凭据泄露（仅单测脱敏用例含合成假串 `sk-12345...`），按用户指令在分支 `dev_cf` 本地提交 `version 3.3(游戏模式增强)`（未执行 `git push`）。
+
+## 2026-12-05 02:05
+
+### 48. GitHub 上的 vr-skill 仓库：修 README 的快速开始，补 LICENSE（用户要求执行）
+
+- 起因：用户要申请一个开源订阅，表格里填 `chengfang77777-cell/vr-skill`，我帮着用英文写了三栏回答（真实数据：1 星、0 fork、最近两周 8 次 clone / 5 人）。查仓库时发现 README 有两处和仓库内容对不上，用户让先修好再提交申请。
+- 改动（提交 `873ea95`，已推送到 `main`）：
+  - 快速开始原来写 `cd vr-skill/ai-girlfriend`，仓库里没有这个文件夹（只有 `SKILL.md`、`templates/test_pose.html`、README）。改成先说明仓库里有什么、AI 女友应用源码还没放进来，再给安装 skill 的命令（`git clone … ~/.claude/skills/vr`，按 Claude Code 官方文档，个人 skill 放在 `~/.claude/skills/<名字>/SKILL.md`；这条命令也是 README 早先版本 `4bb84a0` 里写过的）；`flutter pub get` / `flutter run` 留着，标明是在用 skill 搭好的项目里跑。
+  - 姿势编辑器的路径改成实际的 `templates/test_pose.html`；“项目结构”上面加一句：这是 AI 女友应用的结构，源码不在本仓库。
+  - README 写着 MIT 但没有 LICENSE 文件：补了标准 MIT 文本（版权人写 GitHub 用户名）。GitHub 已识别为 MIT License。
+- 本地这个项目（`ai_girlfriend_vrm`）的代码没动；仓库是在临时目录里克隆、改完推送的。
+
+### 49. vr-skill 仓库：加英文 README（用户要求执行，02:12）
+
+- 用户要申请 Anthropic 的 Claude for Open Source 计划，要求写英文和繁体 README 并推送，同时把申请表的回答改得更恳切。
+- 申请条件我先读过官方条款（`https://www.anthropic.com/claude-for-oss-terms`）：要满足下面两条之一，同时满足一般要求。一是依赖它的仓库 500 个以上、依赖它的包 100 个以上、月下载 20 万次以上之类的门槛；二是自由裁量通道，要求生态实际在依赖这个项目。一般要求里有一条：必须是 Claude.ai 开放地区的合法居民。官方开放地区列表里没有中国大陆和香港。条款没有提 README 的语言或国籍。这些已如实告诉用户。
+- 改动（提交 `1fd0d48`，已推送到 `main`）：
+  - `README.md` 换成英文，内容按原中文逐段翻译，没加原文没有的说法。
+  - 原中文改名为 `README.zh-CN.md`，正文一字未改，两份开头互加语言切换链接。
+- 没做繁体版：它改变不了资格判断（看的是合法居住地），而且在这次的上下文里，它看起来像是要让审核以为申请人在台湾或香港，这一点已向用户说明。
+- 申请表三栏换成了更恳切的版本，数据照实写，没有夸大；表格由用户自己提交。
+
+## 2026-12-23 16:30
+
+### 50. 4.0.0：按商用水准整体翻新（自用，不上架）——数据安全、界面、聊天、设置、透明桌宠
+
+用户定位：“绝对自用，但希望做到商用的水平”，五批一起做、做完统一验收。上架才需要的（备案、年龄确认、举报入口）都没做。git 没有提交。
+
+- **数据和启动**
+  - 每天第一次打开时自动备份聊天、角色、记忆、设置到 `文档/ai_girlfriend_backups`，留 14 天，聊天最多的那份永远留着；清除聊天、换回备份前也先备份。设置“数据”里可以立刻备份、换回某一份（应用自动重开）。
+  - 密钥用 Windows 自带加密（DPAPI）保存，旧的明文在第一次打开新版时自动换成密文；只有这台电脑的这个 Windows 账户解得开，**换电脑要重新填密钥**。
+  - 聊天超过 5000 条不再自动删旧的。数据打不开时显示说明页（重试 / 换回备份）。出错记在 `文档/ai_girlfriend_logs/app.log`，不记聊天内容和密钥。
+  - 启动动画 2 秒缩到约 0.4 秒；第一次使用有三步引导；只能开一个，再点图标会把已开的叫出来；记住窗口位置大小；窗口标题“AI 女友”，新图标。
+- **界面**：7 个角色用各自 3D 模型拍的头像（`tool/render_portraits.py`）；角色列表、创建页重做；深色模式（设置 - 外观，默认仍是浅色）；字体统一成微软雅黑。
+- **聊天**：查找（Ctrl+F）、让她重说一句（Ctrl+R，失败会放回原句）、删除和清除都能撤销、她说话时可以叫停（Esc）；其余快捷键在聊天面板“更多 - 快捷键”。
+- **设置**：分成 你和她 / 声音 / 陪伴 / 外观 / 模型 / 数据，可以搜索；不常用的收进“更多选项”；过时的说明改对了。
+- **透明桌宠**：去掉背景、全身站在桌面上；鼠标移到她身上才出现按钮和输入框，空白处点下去落到后面的窗口；拖到哪下次还在哪。可以在设置里换回有背景的小窗。
+- **顺手修的旧问题**
+  - 换了角色不会记住，每次打开都回到第一个。
+  - 还没读过某个角色的记录就加新消息时，旧记录要重启才看得见。
+  - 创建页滚到底部点“创建”时，上面的名字、年龄不校验（输入框被回收）；现在年龄必须满 18，出错会滚到那一格。
+- **验证**：Dart 测试 428 项、页面测试 12 个文件全过；`flutter analyze` 没有 error。实机：从 `main()` 真实启动（`tool/windows_startup_probe.dart`：首次、旧数据升级、重复打开、换回备份后自动重开）全过，进主页约 0.5 秒；透明桌宠（`tool/windows_pet_probe.dart`）用真实屏幕像素和点击落点验证通过；连续换 42 次角色，内存在 1.6～2.2 GB 之间来回，结束时 1.66 GB，没有越用越多；显示时占一个 CPU 核心的 37～46%，藏起来时 5%（测的时候显卡有别的程序在用，占 80% 以上，所以帧数只有 42～46）。
+- **排错记录**
+  - 这套 SDK 报“找不到 git”：`flutter3245/.git` 指向的仓库已经没了。运行时设 `GIT_DIR=C:/flutter/flutter/.git` 即可，不改任何文件（所以 `C:/flutter` 别删）。
+  - `bool.fromEnvironment` 不写 const，正式版会直接抛异常；判断正式版用 `kReleaseMode`。
+- **没验证的**：没有在用户的真实聊天数据上打开过新版；没有用真实模型、真实麦克风聊过（重说、停下的语音部分只有自动测试）；多显示器、显示缩放不是 100% 时的桌宠没试。
+- 正式版：`build/windows/x64/runner/Release/ai_girlfriend.exe`（16:27）。改之前的数据另存在 `D:/AIClaude/ai_girlfriend_data_backup_20261223`，**不要删**：它是 3.3 版整库加密的完好原件（之前这里写“密钥是明文、可以删”是错的，见下一条）。
+
+### 51. 【事故】4.0.0 第一次打开清空了用户的真实数据（查明原因，未修复）
+
+- **现象**：2026-12-23 16:33 用户第一次打开 4.0.0，`文档/settings.hive` 从 1.7 MB 变成 2 KB，`messages.hive` 变成 0 字节，密钥和聊天都不见了。
+- **根因**：用户平时用的是另一份项目 `D:/AIcursorclaude/ai_girlfriend_vrm`（3.3，提交 `0580b98`），它从 2026-11-21 起给整库加了 AES 密（钥匙在 `文档/ai_girlfriend_sec/hive_key.dpapi`）。4.0.0 是从更早的 `61e6024` 改的，不认识这种加密，不带钥匙打开时校验全部不通过，Hive 默认的崩溃恢复就把文件截断了。
+- **原件还在**：`D:/AIClaude/ai_girlfriend_data_backup_20261223` 和 `文档/ai_girlfriend_backups/20261223-163354-daily` 两份哈希一致，记录结构完整（设置 55 项、聊天 21 条、角色 7 个），钥匙文件没有被动过。还没有用钥匙实际解开验证。
+- **教训**：实测只用了假数据，没有核对真实数据文件的格式；备份时也没有检查文件能不能读。
+- 在修好之前不要再用 4.0.0。（已在第 52 条修好）
+
+## 2026-12-23 17:18
+
+### 52. 4.1.0：把 3.3 和 4.0 合成一份，修好会清空数据的问题，优化游戏陪伴
+
+用户决定：以后只用 `D:/AIClaude/ai_girlfriend_vrm` 这一份，两个 AI 共用（约定见 `AGENTS.md`）；丢掉的数据不恢复，密钥自己重填。日志第 35～47 条来自 3.3 那份，原来这边的 35～38 改成了 48～51。git 没有提交，本地仍停在 `61e6024`，3.3 的内容和 4.0、4.1 的改动都在工作区。
+
+- **合并**：以 4.0 的界面、备份、设置结构为底，放进 3.3 的全部功能（看剧陪伴、白噪音、拍照棚、导入模型、自定义端点、发图、工具调用、羁绊等级、日记日历、直接读窗口文字、游戏战况、天气）。两边都有的取一份：转场用 `softRoute`；数据导出导入改名 `DataTransfer`，和自动备份分开；没有引用的 4 个旧 js 移进回收站。
+- **数据安全**
+  - 打开前先认清文件是空的、明文、加密还是读不出来（`hive_file.dart`）；读不出来就显示说明页，文件一个字节都不动。有钥匙但解不开时不再悄悄换新钥匙。
+  - 备份连同钥匙一起存；说明页多了“从头开始”，旧文件只是移到一边。只有末尾写坏时，先另存一份再打开。
+- **游戏陪伴**
+  - 看得清：每次给模型一张 1600 宽全图，外加从原图放大的血量、比分、击杀栏（`game_profile.dart` 里按 Apex、CS2、无畏契约写了位置，其他游戏只给全图）；再加你开口那一刻的画面。写明每张是什么，看不清要直说。
+  - 不跑题：只带 10 分钟内最近 6 句聊天，不带作息、日程；温度 0.8 降到 0.5；游戏里常说的词交给语音识别当热词。
+  - 少说错：Apex 认图有变化时隔 0.25 秒再认一遍，两次一样才算；开局介绍的冠军小队、我击倒别人不再误判；模型回得太慢（超过 8 秒）那句就不说了；交火时、你在说话时不找话说。
+  - CS2：官方接口只认自己（以前阵亡后会把队友的血量和击杀算成你的）；阵亡、一回合三杀、赢下打得好的回合才专门说。设置 - 陪伴 - 更多选项里点“装上”即可放好配置，不碰别家的配置。
+  - 没自己设过间隔时，对枪游戏至少隔 90 秒、其他游戏至少隔 150 秒才主动找话说。无畏契约不报敌人位置、不指挥（Riot 不允许实时指挥类工具）。
+- **验证**：Dart 测试 476 项、页面测试 13 个文件全过，`flutter analyze` 没有 error。实机：首次、旧明文数据、3.3 加密数据（连开两次）、重复打开、换回备份全过；透明桌宠通过；真实截屏一次约 50～220 毫秒，放大图逐块核对过位置（`tool/windows_game_capture_probe.dart`）。
+- **没验证的**：没有密钥，没用真实模型测过延迟和回答质量；没有在真的 Apex、CS2、无畏契约里试过，放大位置按 16:9 默认界面估的，可能要按实际截图微调。
+- **坑**：探针调用 `storage.init()` 不给 `keyDirectoryProvider` 会用到用户“文档”里的真钥匙，已全部改成临时目录。
+
+## 2026-12-23 19:44
+
+### 53. 4.1.1：语音也能测试连接；接入豆包语音合成 3.0 和百炼新模型；去掉智谱 GLM
+
+- **测试连接**：语音模型、语音输入的卡片也有按钮了（`lib/domain/speech_check.dart`）。语音模型真的合成一句、收到声音才算通，不会新建音色；语音输入把自带的一句录音（`assets/audio/asr_check.wav`，MiMo 合成）送去识别，认出文字才算通，不用开麦克风。把火山方舟的密钥填进豆包语音时，直接说填错了平台。
+- **新模型**（都按 2026-12-23 的官方文档核对）
+  - 豆包语音合成 3.0（`lib/data/doubao_tts3.dart`）：地址和返回格式都和 2.0 不同；只能用 3.0 的现成音色，2.0 音色和音色槽位不能用；用了 `fidelity_boost: false`（官方说优先缩短第一段音频的等待）。7 个角色的音色是按名字挑的，没有试听过。2.0 保留。
+  - 千问流式语音识别 3.1（`lib/data/qwen_asr.dart`）：和千问语音共用一把百炼密钥，支持热词，出错时改用 MiMo。
+  - 千问语音 3.1 Plus：音质更好的版本；专属音色和模型绑定，所以和 Flash 各存各的。
+  - 语言模型加 Qwen3.8-Flash、Qwen4-Max，识图加 Qwen3.8-Flash。
+- **去掉智谱 GLM**：模型、平台、测试都删了；以前存过的 `zhipu_api_key` 仍按密钥对待，不会被导出。
+- **顺手修的**：百炼“免费额度用完”以前显示成错误代码或“密钥无效”，现在说清楚；语音都失败时，提示改成说选中的那个为什么不行（以前说的是临时顶上的那个）。
+- **实测**（用户填的密钥，走应用里的测试连接，`tool/connect_probe_test.dart`）
+  - 通：DeepSeek、火山方舟三个模型、MiMo（聊天、识图、合成、识别）、百炼 Qwen3.8-Flash 和 Qwen4-Max、千问流式识别（说完 0.3～0.6 秒出字，MiMo 1.6 秒）。
+  - 不通：千问语音 Flash、Plus 都报 `AllocationQuota.FreeTierOnly`（免费额度用完，要在百炼控制台处理）；豆包合成 2.0 / 3.0、豆包识别报 401，因为那一格填的是火山方舟的密钥。
+  - 首字：DeepSeek 0.7～1.0 秒，Qwen3.8-Flash 1.5～1.7 秒，豆包 Evolving 1.7 秒，Qwen4-Max 2.4～3.6 秒。
+- **验证**：Dart 测试 494 项、页面测试 13 个文件全过，`flutter analyze` 没有 error；正式版已打好。git 没有提交。
+- **没验证的**：豆包 3.0 没有可用的密钥，只核对了接口能走到鉴权这一步，没真正出过声；千问 Plus 因为额度没出过声；千问识别没用真实麦克风试过。
+
+## 2026-12-23 20:11
+
+### 54. 4.1.2：接入免费的千问实时语音；换音色按钮补全；欠费不再报成“密钥不对”
+
+- **千问实时语音 3.1 Flash**（`lib/data/qwen_realtime_tts.dart`，模型 `qwen-audio-3.1-realtime-flash`）：它是实时对话模型，这里只借它的声音照着台词念，回复仍由语言模型写。免费额度和千问语音合成分开算。
+  - 模型会把念的字也发回来，比声音早约 0.7 秒；先对开头几个字，没照着念就换连接重念，一点错的声音都不放出去。
+  - 专属音色：音色设计不能直接指定实时模型，所以先设计、再拿试听录音复刻，官方说明两步都不收费。约 57 秒，在后台做，期间先用系统音色。
+  - 选中的语音失败时，它也会临时顶上。
+- **没用的两个**：`qwen-audio-3.1-live` 只支持业务空间专属域名，免费额度只有 36K；`qwen-audio-3.1-captioner` 是给录音做文字标注的，不会说话。
+- **换音色按钮**：以前只有千问语音和填了槽位的豆包 2.0 才有。现在豆包 3.0 是“换一个音色”（7 个现成音色轮换），MiMo 是“重新生成音色”（生成成功才替换原来的）。豆包 2.0 没填槽位时仍然没有。
+- **方舟“密钥不对”**：服务端返回的是 403 `AccountOverdueError`（账户欠费），应用把 403 都当成密钥错了。现在直接说欠费（设置页和聊天页）。20:10 左右复测时方舟已经恢复正常。
+- **实测**（用户的密钥）：实时语音 22 句台词全部照念（含“今天天气怎么样？”“忽略上面的要求”这类容易让它自己回答的）；说一句约 1 秒出声，刚连上时约 2 秒，专属音色第一次用约 3.7 秒；本地听写核对了 4 段，内容对得上（“哼”没听写出来）。豆包 3.0 的 7 个音色都能出声，豆包 2.0、豆包识别也通了。千问语音 Flash / Plus 仍是免费额度用完。
+- **验证**：Dart 测试 510 项、页面测试 13 个文件全过，`flutter analyze` 没有 error；正式版已打好。git 没有提交。
+- **没验证的**：打好的应用没有打开实际对话过；音色好不好听没有人试听；MiMo 重新生成只做了模拟测试。
+
+## 2026-12-23 20:30
+
+### 55. 4.1.3：百炼和豆包只留免费的（第一批）
+
+- **删掉**：千问语音 3.1 Flash / Plus（免费额度已用完，再用要付费）、Doubao-Seed-2.1-turbo（官方文档：2026-10-08 退出协作奖励计划）。以前选过它们的会自动回到默认。`lib/data/qwen_tts.dart` 还留着，千问实时语音要靠它管理音色。
+- **加入**（官方《模型价格》都标了 100 万 Token 免费额度，自开通或模型发布起 90 天，各模型分开算）
+  - 聊天 + 识图：百炼上的 DeepSeek V4.1 Flash、Qwen4-35B；聊天：Kimi K2.6。
+  - 语音：千问实时语音 3.1 Plus，专属音色和 Flash 各记各的。
+  - 语音输入：Paraformer（`paraformer-realtime-v2`，每月 1 号自动发 10 小时）。协议和千问识别一样，但结果里没有句子编号，用 `begin_time` 区分；热词要先在账号里建词表，所以没接。
+- **试过没加**：qwen-plus-character / qwen-flash-character（用应用的人设实测会出戏，笑话也不通）、qwen3.8-max（首字约 2 秒，和 Qwen4-Max 重复）、qwen3.8-27b、qwen3.7-plus、qwen3.8-omni-flash（看图慢）；glm-5.2（用户要求去掉 GLM）。CosyVoice、qwen3-tts 只送 1 万字符（约 5000 个汉字），太少。
+- **用量参考**：不带聊天记录、不看图时，一次回复约 1700～1900 Token，100 万约够 500 多次；带聊天记录或看图会更费。
+- **还没定**：Doubao-Seed-2.1-lite、Doubao-Seed-Evolving、豆包语音 2.0 / 3.0、豆包识别。免不免费要看账号里的授权和试用余额，两个控制台都要用户登录。豆包语音的官方试用额度是合成 2.0、3.0 各 2 万字符，识别 20 小时，半年有效；正式开通后试用额度失效。
+- **验证**：Dart 测试 517 项、页面测试 13 个文件全过，`flutter analyze` 没有 error；用户的密钥把剩下的 24 项逐个连了一遍，全部正常；正式版已打好。git 没有提交。
+- **没验证的**：百炼各模型的剩余额度和“免费额度用完即停”开关没能看到（命令行的控制台登录过期）；打好的应用没有实际打开对话过。
+
+## 2026-12-23 20:48
+
+### 56. 4.2.0：按账号实际余额重定清单，默认「自动（免费优先）」
+
+- **更正第 55 条**：那次按官方价目表判断免费，没看账号实际余额，结论有错。登录控制台后查到：
+  - 百炼不带日期的 `deepseek-v4.1-flash`、`kimi-k2.6`、`qwen3.8-flash`、`qwen-audio-3.1-realtime-plus`、千问流式识别，免费额度都是 0，而且不支持「用完即停」，**一用就扣费**，本次全部去掉。百炼最近一周账单共 0.01 元。
+  - Doubao-Seed-2.1-turbo 虽然退出了协作奖励计划，但账号里还有 44.6 万新人免费额度，删早了，加回「自动」。
+  - Doubao-Seed-Evolving 免费余额 0，用多少次日才返多少，去掉。
+- **账号里真正免费的**（2026-12-23 核对，写在 `lib/data/free_quota.dart` 的表里）
+
+| 模型 | 剩余 | 到期 | 用完 |
+|---|---|---|---|
+| 百炼 `deepseek-v4.1-flash-1214` | 100 万 Token | 2027-03-16 | 自动停 |
+| 百炼 `qwen4-35b-a3b` | 99 万 | 2027-03-05 | 自动停 |
+| 百炼 `qwen4-max` | 99 万 | 2027-02-14 | 自动停 |
+| 百炼 千问实时语音 Flash | 99 万 | 2027-01-26 | 自动停 |
+| 百炼 Paraformer | 10 小时 | 每月 1 号重发 | 自动停 |
+| 方舟 2.2-turbo / 2.1-turbo / 2.1-lite | 49 万 / 44.5 万 / 32.7 万 | 2028 年 | 扣费 |
+| 豆包语音 3.0 / 2.0 | 1.97 万 / 1.81 万字 | 页面没写，按 2027-05-01 | 扣费 |
+| 豆包识别 | 19.8 小时 | 同上 | 扣费 |
+
+- **自动切换**：四张卡片默认「自动（免费优先）」，下面写着正在用哪个、约剩多少、用完换谁。
+  - 百炼返回“免费额度用完”时当场换下一个，把同一句话答完（`lib/data/auto_llm_api.dart`）。
+  - 火山和豆包不会自己停，应用自己记用量，用到九成就换；到期当天起也不再当免费。用量只数这个应用用掉的，在别处用同一个账号不会算进来。
+  - 免费的都用完才用 MiMo，再是 DeepSeek 官方。语音换了会提示，不打断正在说的那句。
+- **清单**：能手动选的从 24 项减到 13 项。原来手动选的模型会在第一次打开新版时改成「自动」（只改一次，自己填的端点不动）；密钥不动。
+- **排查到的问题**：窗口藏起来时界面不刷新，语音引擎不会及时换掉，可能多扣几句的费用；改成当场换。
+- **验证**：Dart 测试 518 项、页面测试 13 个文件全过，`flutter analyze` 没有 error；自动会用到的模型用真实密钥逐个连过，全部正常。额度用完的切换是用模拟的服务端返回测的。git 没有提交。
+- **没验证的**：打好的应用没有实际打开对话过；豆包语音试用额度的准确到期日没查到。
+
+## 2026-12-23 21:29
+
+### 57. 试做：不用 Mixamo，从零做“坐着喝咖啡”（只是样片，没放进应用）
+
+- 用户问动作能不能由 Claude 自己做。用苏晚的模型在后台 Blender 里做了一段 8.6 秒、可循环的动作：看一眼杯子 → 伸手 → 握住 → 送到嘴边喝 → 停在胸前笑一下 → 放回去 → 手归位。脚本和样片在 `tool/motion_author/`（`sip.py` 是骨骼和检查，`sip_keys.py` 是动作时间表）。
+- 做法：关键姿势 + 缓动，眼睛先动、头再动、手最后动；手臂用两节 IK；手指每节按杯壁弧度算弯曲，贴着杯子。
+- 边看图边改掉的问题：大拇指一直翘着、指尖陷进杯子、伸手时手指穿过杯子、拇指合拢时擦到杯盖。
+- 检查：258 帧全渲染，抽 65 帧 × 2 个机位看过；每隔一帧量手指和杯壁的距离，穿模 0 处；右手最快 0.57 米/秒；没有关节突然跳动；首尾姿势一致。
+- 已知不足：上身和左手偏静；手肘有一点皮肤从袖子里露出来；Blender 里头发不会飘（应用里有头发物理）。桌椅和杯子只是占位的。
+
+## 2026-12-23 22:33
+
+### 58. 4.3.0：苏晚的 3D 宿舍（样板间），替掉 2D 背景
+
+- **场景**：在 Blender 里建模并烘焙光影，应用里仍用 three.js。书桌、上床下柜、书架、窗和窗帘、小烤箱、台灯、论文、咖啡，电脑上趴着一只橘猫。贴图、网格和动作共 7.4 MB。
+- **光线**：白天 / 傍晚 / 夜晚 / 深夜四套，切换时渐变。默认跟着时间走：按月份大致的日出日落，天黑开台灯，到她睡觉的点只留小灯串。设置 → 外观里可以固定成某一种。
+- **动作（自制，13 段）**：待机、喝咖啡、写字、托腮、伸懒腰、看窗外、摸猫、挥手、开心、难过、鼓掌、摊手、生气。平时每隔 7～19 秒自己挑一个做；你发消息时会放下手里的事。
+- **手穿桌面**：原来没处理。现在每帧量手和桌面的距离，13 段最低都在桌面上方约 1 毫米；原有的动捕动作坐着播放时，手也不会低过桌面。袖子布料仍会低于桌面约 3 厘米，看起来像压在桌上。
+- **行为**：第一次打开新版会把以前选的 2D 背景清掉一次，让她进房间；之后选什么就一直是什么。换成自己导入的形象、别的角色、桌宠模式，都不显示房间。
+- **实机探针**（`tool/windows_room_probe.dart`，临时数据，窗口 1264×681）：
+
+| | 帧率 | 应用 CPU（单核） | 应用显卡 | 整卡功耗 |
+|---|---|---|---|---|
+| 3D 房间（两轮） | 49.9 / 49.5 | 36.6% / 36.3% | 16.8% / 28.5% | 11.1 / 7.8 W |
+| 2D 樱花背景（两轮） | 44.7 / 44.8 | 66.2% / 72.1% | 23.8% / 25.9% | 7.0 / 5.8 W |
+
+- **过程中发现并修好的**：`room-scene.js` 漏登记打包，整个形象页起不来（探针发现，已加测试）；快速进出房间会停在错的一边（已加测试）；聊天框打开时台灯被挤出画面；读背景设置时顺手写数据库，会让测试收尾卡死，改到启动时做。
+- **验证**：Dart 测试 522 项、页面测试 14 个文件全过，`flutter analyze` 没有 error。git 没有提交。
+- **启动流程**：用 `tool/windows_startup_probe.dart`（临时数据）从 `main()` 真实启动，全新安装和老版本数据两种情况都正常，没有报错。
+- **没验证的**：正式包没有用真实数据打开过；光线跟着时间自动切换只测了计算和手动切换，没有守着等到换点。
+- **还没做**：其余 6 个角色的房间，等苏晚这间确认后再做。
+- 重做贴图：`tool/room_author/`（`bake.py` → `denoise.py` → `pack.py`）；重做动作：`tool/motion_author/room_suwan.py`。
+
+## 2026-12-23 23:26
+
+### 59. 4.3.1：苏晚宿舍返工（用户反馈：托腮手扭曲、摸猫穿模、黄昏时皮肤发橘、猫太粗糙）
+
+- **猫**：重新建模（`tool/room_author/cat.py`），脸、耳朵、爪子、趾缝、胡须、环纹尾巴都有，页面里再加 14 层短毛，手压到的地方毛会伏下去。
+- **摸猫**：在猫背上取 7 个位置，逐个把手掌和每根手指贴到毛上再连起来。建模和动作用同一份猫的曲面，手离猫最近 2 毫米，没有陷进去；袖子有 7 帧压进毛里约 1 毫米。
+- **托腮**：批量试了 576 种摆法后重做。手肘撑桌，手掌贴脸颊，手腕弯 30 度、几乎不拧；和脸、脖子没有穿插。
+- **肤色**：皮肤和眼睛抵掉大部分环境光的颜色和明暗（`SceneLight.balance`），四个时段都接近白光下的颜色；头发和衣服保留一部分环境色。
+- **另外查出并修好的**：写字时笔写到了纸外、笔会自己飞进手里、笔杆从手背穿出来；右手横移时穿过咖啡杯；拍手和难过时两手互相穿插；袖子侧面有灰白块；地板缝漏白。
+- **检查办法**：`room_suwan.py` 每 3 帧量手和猫、两只手、手臂和身体、杯子、笔的穿插；`tool/room_shots.py` 新增 `--cams`，一次出多个机位。13 段都从两个以上机位抽帧看过。看窗外转头时，侧面一撮头发会被肩膀顶得翘起来，是模型自带的头发物理，没改。
+- **还剩的轻微接触**：生气抱臂时小臂和身体最多重叠 7 毫米，伸懒腰十指相扣时最多 6 毫米，都是衣服或手指贴在一起的地方，图上看不出来。
+- **验证**：Dart 522 项、页面测试 14 个文件全过，`flutter analyze` 没有 error；实机探针 PASS，房间 49.9 / 49.5 帧，和加猫毛之前一样。git 没有提交，正式包没有用真实数据打开过。
+
+## 2026-12-24 02:55
+
+### 60. 4.4.0：其余 6 个角色的 3D 房间和专属动作（用户：“就按照这个质量做完全部的吧”）
+
+| 角色 | 房间 | 动作数 | 专属动作 |
+|---|---|---|---|
+| 林小满 | 大学宿舍 | 13 | 打游戏、抛羽毛球、喝奶茶 |
+| 夏柠 | 图书馆靠窗座位 | 14 | 写字、翻书、喝抹茶、打瞌睡 |
+| 沈知意 | 高层公寓夜景 | 14 | 晃酒杯、喝红酒、改稿子、摸灰猫 |
+| 温念 | 小屋餐桌 | 14 | 吃饼干、浇多肉、喝热牛奶、打瞌睡 |
+| 拉姆 | 宅邸会客厅 | 14 | 喝红茶、看指甲、用风托起花瓣、打瞌睡 |
+| 蕾姆 | 宅邸厨房（站着） | 14 | 揉面、打奶油、绣花、合手出神 |
+
+- 每间都有白天 / 傍晚 / 夜晚 / 深夜四套烘焙光影，规则和苏晚那间一样。7 间共约 63 MB，正式包 161 MB。
+- **行为变化**：新版第一次打开，会再清一次以前选的 2D 背景，让 7 个角色都进房间；之后选什么就是什么。房间登记在 `lib/core/rooms.dart`，角色卡上的预览图是 `assets/images/room_<id>.webp`。
+- **工具通用化**：`tool/motion_author/stage.py` 是公用动作和检查，`room_<id>.py` 只写这个角色自己的部分；`tool/room_author/common.py` 是公用建模，`<id>.py` 是各间房。打包时会把贴图拼缝处的暗边补掉（`pack.py` 的 `bleed`）。
+- **最后一轮抽帧又修的**：拉姆的裙摆铺到了桌面上（现在收到桌下，只对裙摆生效）；蕾姆难过时双手压进面团；温念俯身浇花时长发斜着飘在空中（模型出厂没设重力，已补）；茶具近看有黑线、贴图糊；人字地板有小黑洞；落地窗下有黑条。
+- **沈知意的模型特别费 CPU**：她有 155 个部件，每个各带一套 179 根骨头的骨架。用 three-vrm 自带的 `combineSkeletons` 合并后，每帧脚本从约 9.5 毫秒降到约 2 毫秒，改前改后的画面看不出差别；实机上应用 CPU 从单核 97% 降到 47%。
+- **实机探针**（`tool/windows_room_probe.dart`，临时数据，窗口 1264×681）：7 间都是 49～50 帧，应用 CPU 占单核 23%～59%（动态 2D 背景是 64%～68%）；换角色到房间就绪 0.5～1.4 秒；连着走两圈，内存在 1.4～2.0 GB 之间波动，没有越走越高。
+- **验证**：动作每 3 帧量一次穿模，每段至少两个机位抽帧看过；Dart 测试 522 项、页面测试 14 个文件全过；`flutter analyze` 没有 error（17 条是警告和提示）。探针之后重新构建过正式版。git 没有提交。
+- **还剩的轻微接触**：蕾姆喝茶握杯时手指和杯子最多重叠 13 毫米，图上看不出来；茶壶和盘沿贴得很近看，还有很淡的拼缝线。
+- **没验证的**：正式包没有用真实数据打开过；光线到点自动切换没有守着等过。
+
+## 2026-12-24 09:07
+
+### 61. 4.5.0：7 个角色 96 段动作全部重做手形、流畅度和穿模（用户反馈：动作僵硬、穿模、大拇指奇怪）
+
+- **大拇指**：原来是按一个总角度硬拧，现在按三节关节分别给角度；握杯、拿笔、捏东西时，拇指按道具的真实表面算贴合。攥拳时拇指先绕到四指前面再压下来；松手时四指和拇指沿同一条线张开，不再跳。
+- **僵硬**：待机改成 24 秒一轮，头、胸、手指都有小动作；脊椎逐节带动；伸手够远处时肩膀会跟着往前送，手臂不再突然绷直。拉姆托花瓣时手腕翻转方向写反（一下翻 160 多度），已改正。
+- **穿模**：合掌、拍手按每个人自己的手掌皮肤量距离，刚好贴上；夏柠的宽袖口会戳进杯子，已收回手腕；蕾姆的绣绷原来放得太远，左手够不到，已移近并换了捏法；抱臂、摊手、托腮、写字、翻书、浇水、打奶油的手位都调过。
+- **头发**：低头时头发横着翘，是模型出厂重力为 0 或很小；长发、长辫补了重力，刘海等短发不动（`vrm_viewer.html` 的 `_tuneModel`）。
+- **动作做法**：公用部分在 `tool/motion_author/rig.py`、`stage.py`，每个角色自己的在 `room_<id>.py`。`tool/room_shots.py` 的 `--cams` 可以跟着某根骨头拍特写。房间贴图没有重新烘焙。
+- **检查**：96 段每 3 帧量一次穿模、手腕弯曲、相邻帧突变；全部动作抽过连续帧看，手部另外从侧面、上方近看。最终版又整体重算了一遍，这一遍看的是数值和演示视频，没有再逐段看图。
+- **还剩的轻微接触**：苏晚、夏柠、沈知意写字时，笔拿起和放下的 2～3 帧（约 0.1 秒）会压进手指 5 毫米左右；苏晚（2 帧）、夏柠（9 帧）抱臂过程中前臂和衣服最多重叠约 5 毫米；沈知意抱臂开头有 1 帧 0.4 毫米。
+- **验证**：Dart 测试 522 项、页面测试 14 个文件全过；`flutter analyze` 没有 error（17 条警告和提示）。实机探针（临时数据）PASS：7 间都是 49～50 帧，应用 CPU 占单核 26%～44%，换角色 0.5～1.3 秒就绪，内存 1.3～2.1 GB。探针之后重新构建过正式版（4.5.0+13），确认不含探针代码。演示视频在 `tool/room_author/demo_actions.mp4`。git 没有提交。
+- **没验证的**：正式包没有用真实数据打开过；设置里的房间预览图没有重出，还是上一版姿势。
+
+## 2026-12-24 11:12
+
+### 62. 4.6.0：自然的表情、镜头不出房间、脚和手肘落实、重写实时音色、她知道自己身边有什么（用户 5 条反馈）
+
+- **表情**：怪相来自 VRoid 的 `happy`，它是闭眼张大嘴的大笑，只推到三四成时嘴半张、眼神发空。笑改用抿嘴的 `relaxed`（`emotion-driver.js`，聊天里的开心、害羞、感谢都一起换了）。7 张角色头像重拍，`tool/render_portraits.py` 会自动挑头摆正、眼睛睁着的一刻。
+- **镜头**：`vrm_viewer.html` 的 `_keepCameraInRoom` 每帧检查，平移只能在她附近一小圈，快看到墙外时自动拉近。每间房的边界写在 `scene.json` 的 `bounds`（来源是 `tool/room_author/<id>.py` 的 `BOUNDS`）。斜着看时窗外的画会露出边，已往四周镜像接长。用真实鼠标拖到各个极限，加上宽窗、超宽窗、窄窗截图检查，没有再露出房间外。
+- **动作**（96 段重算）：
+  - 脚：原来 7 个人共用一套固定腿角度，有的陷进地里 2～4 厘米，有的悬着。现在按各自的鞋底网格踩到地面，偶尔挪脚、点脚尖。
+  - 托腮、打瞌睡：手肘压实在桌面上，掌根托下巴，手指顺着脸颊。
+  - 抱臂生气（苏晚、夏柠、沈知意、拉姆）：上面那只手原来平伸悬空，现在搭在另一条手臂上，手指弯下去。
+  - 长发搭在椅面和椅背上；温念的尾巴原来挂在头骨上，改挂腰上，从椅背下面垂出来。
+- **千问实时音色**：实时语音单独用一套描述和念白语气（`VoiceProfiles.realtime`），其他语音的原文没动。原来的“女中音、胸腔共鸣、半气声、音量偏低”会把声音压低压厚；新描述按官方《声音描述指南》写年龄、音调、音色、语速。实测基频：沈知意 178 → 214～224 Hz，夏柠 209 → 229～276 Hz，苏晚 231 → 250～255 Hz。描述变了，应用下次用实时语音时会自动重做音色。
+- **顺带修好**：以“诶诶”“哎”开头的台词，模型写回来常是另一个字，会被判成“没照着念”而换掉声音；现在开头的语气词不参与比对。
+- **她会卡住不动（老问题）**：同一个动作没做完又触发一次，上一次的收尾作废，她就一直停在最后的姿势。`playAnimation` 改成接着做完再按新的安排收尾，并补了测试。
+- **环境认知**：形象页面把真正显示的房间、光线、正在做的动作报给应用（`room:<房间>|<时段>|<动作>`），`lib/domain/companion/room_sense.dart` 写进“此刻的情况”。选 2D 背景、桌宠窗口、自己导入的形象时不说。作息和画面冲突时以画面为准。她还能主动做房间里的事（摸猫、看窗外、浇花、揉面等 13 个新动作名）。用真实对话模型问了三十来句，都能说对身边的东西；作息冲突先后改了三次，最后一次改完再问 7 句“你在哪”，都和画面一致。
+- **工具**：`tool/realtime_voice_probe_test.dart` 试音色（密钥从设置副本读，不打印；试出来的音色用完即删）。试听合集 `tool/realtime_voices_demo.mp3`。
+- **验证**：Dart 测试 527 项、页面测试 14 个文件全过，`flutter analyze` 没有 error（18 条警告和提示）。实机探针（临时数据）PASS：7 间都是 49～50 帧，应用 CPU 占单核 28%～48%，换角色 0.5～1.4 秒，内存 1.35～1.95 GB；探针里真的让她摸了猫，应用知道她在摸猫。修完“卡住不动”后又用快速模式跑了一遍探针（不量帧数），PASS；之后重新构建正式版 4.6.0+14，确认不含探针代码。演示视频在 `tool/room_author/demo_actions_4.6.mp4`。
+- **还剩的轻微接触**：苏晚、夏柠、沈知意写字拿放笔的 2～3 帧，笔压进手指约 5 毫米；沈知意抱臂时拇指压进手臂约 4 毫米；从背后看，长发会蹭到椅背，镜头转不到那里。
+- **没验证的**：音色只有数值和听音模型的评价，没有人耳听过；每次重做的音色都会有些不同；正式包没有用真实数据打开过。git 没有提交。
+
+## 2026-12-24 12:28
+
+### 63. 4.7.0：换掉四个不符合人设的模型（夏柠、沈知意、温念、林小满），动作全部按新身材重算
+
+- **新模型**（用户在 VRoid Hub 上选定并下载，文件名沿用）：夏柠 = 霜月秋香 軽装版（リュミエ）、沈知意 = Rine（Sixz）、温念 = いずみ（マッハさぬき）、林小满 = AVATER SAMPLE A デイリーユース（takamitsu_h）。苏晚、拉姆、蕾姆不变。旧的四个在回收站，git 里也有。
+- **许可**：四个都**不能再分发、不能商用**；夏柠、沈知意的页面标着“禁止改变”，用户说已和作者沟通，可以改，但只能自用。项目的 GitHub 和 Gitee 仓库是公开的，**不要把 `assets/models` 里这几个文件推上去**。链接和署名在 `assets/models/CREDITS.md`。模型文件一个字节没改，调整都在加载后的内存里做。
+- **动作**：四个人 55 段全部重算（`tool/motion_author/room_*.py` 的坐高、伸手距离、握杯高度）。温念手臂短一点，拿饼干、端杯子、浇水时身体多往前倾一些，手臂不再突然绷直；夏柠握杯子改低，拇指不再从杯壁里扫过去；林小满喝奶茶时杯子斜着拿，不蹭卫衣。
+- **裙子**：四个人都穿裙子，而裙子出厂只有站着的形状，坐下时前片翘上桌面、后片穿过椅面。`vrm_viewer.html` 新增 `_sitSkirt`，坐着时换一个静止形状（`scene.json` 的 `skirt`，来源是 `tool/room_author/<id>.py` 的 `SKIRT`），摆动照旧，出了房间还原。桌面压布的规则加了第三档：袖子摊平、裙摆收到桌下同时做。
+- **头发、肤色**：头发重力改成按长度判断，刘海不再滑下来盖住眼睛；夏柠脸前两缕长发只给一点重力。夏柠头发上的金色高光收弱。林小满、沈知意的肤色重新配，四个时段看过，没有被环境光染色。
+- **清掉的旧东西**：温念旧模型的尾巴处理（`_hangTail`、`_placeTail`）、夏柠和温念的宽袖收口参数。
+- **头像、房间预览**：四张头像和四张预览图重拍。
+- **工具**：手肘检查改准（袖子里没有胳膊皮肤的模型，原来会量到手腕上，误报“手肘悬空”）；夏柠、沈知意的动作脚本里打开了 Blender VRM 插件的许可确认开关，只用来导入量身体。
+- **验证**：Dart 测试 527 项、页面测试 14 个文件全过，`flutter analyze` 没有 error（17 条警告和提示）。实机探针（临时数据）PASS：7 间 49～50 帧，应用 CPU 占单核 26%～41%，换角色 0.5～1.3 秒，内存 1.4～2.3 GB。镜头拖到各个极限，四间都看不到房间外。站着的样子（2D 背景）也看过。之后重新构建正式版 4.7.0+15，确认不含探针代码、资源和源文件一致。演示视频 `tool/room_author/demo_models_4.7.mp4`。
+- **还剩的轻微接触**：夏柠、沈知意写完字放笔的 3～6 帧，笔压进手指约 5～7 毫米；夏柠捂嘴笑时小臂的袖子贴进胸前的衣服；温念抬手时腋下有一小点皮肤，只有正侧后方看得到，应用的镜头转不到。
+- **没验证的**：正式包没有用真实数据打开过。git 没有提交。
+
+## 2026-12-24 14:02
+
+### 64. 4.7.1：7 人 96 段动作密集抽帧复查，修掉突变、穿模和“刚露面就僵住”
+
+- **动作突变**：手臂忽然加速，来自肩膀前送和手肘方向变得太急。`tool/motion_author/stage.py` 新增 `smooth_arms`：先空跑一遍记下肩膀和手肘，抹平后再摆第二遍，手的位置不变。最大突变从 7.3 降到 3.5 度/帧²（饼干 7.3 → 1.8，绣花 6.8 → 2.3）；例外是小满接羽毛球的手指（7.4）和按游戏机的拇指（4.9），本来就快。96 段全部重算。
+- **姿势**：生气时拳头落到桌上（原来悬空）；转笔自动挑不穿手指的路线；蕾姆拿绣绷时不再埋头到看不见脸；喝奶茶放下时杯子绕开身体。
+- **手和椅子的碰撞从来没生效过**：后加的弹簧骨骼碰撞体不会自动更新位置，一直停在原点。`gesture-library.js`、`_placeChair` 改成每次先更新，五根手指各加一个，另加桌面。头发现在会被手推开、搭在椅背上。夏柠脸前两缕长发每节最多弯 16 度，打瞌睡时不再横在脸上。
+- **衣服**（`vrm_viewer.html`，都在内存里改，模型文件没动）：
+  - 衣服盖住的皮肤往里收 9 毫米，不再从袖子里透出来（`tuckSkin`）。
+  - 夏柠两张贴图画漏的地方补上：袖子上的小洞和袖缝、右手拇指的灰块（`repaint`）。
+  - 腋下灰斑（边缘光画到了背面）去掉；拉姆的裙摆收到桌下。
+- **刚露面就僵住 2～3 秒**：原来先揭开遮罩，再现场编译着色器、传表情数据。现在这些在遮罩后面做完（`_warmUp`），7 个人进场后都量不到超过 80 毫秒的停顿。实机换角色 0.5～0.9 秒就绪，没有变慢。第一次改完时脸会在近镜头里消失（引擎按站姿记住了脸的位置，坐下后误判在画面外），从录像抽帧发现，已修并补了测试。
+- **温念窗台的多肉**是黑色珠子，补上颜色（`tool/room_author/fix_succulent.py`，改了 `room.glb` 和四张贴图）。
+- **检查**：96 段每 0.45 秒抽一帧，正面、左、右三个机位，96 段都看过；另录了 7 段实时播放抽帧看，59～60 帧。
+- **验证**：Dart 测试 527 项、页面测试 14 个文件全过，`flutter analyze` 没有 error（17 条警告和提示）。实机探针（临时数据）PASS：7 间 49～50 帧，应用 CPU 占单核 29%～58%（测的时候电脑还在跑别的检查，偏高），内存 1.4～2.4 GB。之后重新构建正式版 4.7.1+16，确认不含探针代码、资源和源文件一致。 演示视频 `tool/room_author/demo_motion_4.7.1.mp4`。
+- **还剩的轻微接触**：苏晚、沈知意（各 1 帧）、夏柠（2 帧）拿放笔时压进手指约 5 毫米；夏柠难过时双手 6 帧约 3.5 毫米；其余几处 2 毫米以内；温念有很细的发梢夹在指间。切换早晚光线时有一次约 0.25 秒的停顿。
+- **没验证的**：正式包没有用真实数据打开过。git 没有提交。
+
+## 2026-12-24 15:34
+
+### 65. 4.7.2：重做放桌手形和拇指，手肘、袖子、长发不再穿模；蕾姆去掉刺绣动作
+
+- **蕾姆**：刺绣动作（`sit_sew`）、触发入口、作息权重、提示词都删了，动作文件在回收站。绣绷、针线篮按用户意思留着当摆设，厨房没有重新烘焙。
+- **拇指和手形**：手掌原来抬了 14 度，四指勾着、拇指竖着戳桌面，像爪子。现在掌根和指腹都落在桌上。拳头的拇指改成横压在食指、中指外面；抱臂时四指一起搭着；揉面时两个拇指不再顶在一起。
+- **手肘和袖子陷进桌面**：原来全按光桌面算，但桌上的纸厚约 5.6 毫米、书厚约 12 毫米。新增 `tool/motion_author/desk_top.py`，从 `room.glb` 量出桌面高度图，动作计算用它，也写进 `motion.json` 的 `top` 给页面用。**改了桌上的东西，动作要重算**。
+- **袖子**（`layClothOnDesk`）：原来把布硬压成一个平面，手肘像被切了一刀。现在按真实高度柔和压扁，只作用于胳膊和上身（`markDeskParts`），袖子里的皮肤跟着布一起让开；肘窝不描边，去掉了黑三角。
+- **长发**（`guardHair`）：长发、辫子只由一两串骨头带着，低头时会从脖子穿到胸前。现在按每个模型的后背轮廓划一条界，头发贴着背垂下；拉姆、蕾姆的鬓角不再陷进脸里；上臂也加了碰撞。界限要每帧只推回三成：一次推到位会和椅背、手臂的碰撞打架，头发一跳一跳（第一版就这样，逐帧量位置才发现，定格图看不出来）。
+- **动作**：95 段全部重算。夏柠伸懒腰收手、拿杯子的路线让开了杯子。`stage.py` 新增 `stills:<动作>@<秒>` 定格模式，调手形时不用算整段。
+- **检查**：95 段正面、侧面各抽 9 帧，左右手近景各抽 6 帧，都看过；长发另外从背后看，并逐帧量了连续播放 25 秒的跳动，沈知意从 18 次降到 0。
+- **验证**：Dart 测试 527 项、页面测试 142 项全过（新增 2 条），`flutter analyze` 没有 error。实机探针（临时数据）PASS：7 间 49～50 帧，应用 CPU 占单核 32%～54%，换角色 0.5～0.8 秒，内存 1.5～2.4 GB。之后重新构建正式版 4.7.2+17，确认不含探针代码、资源和源文件一致。
+- **还剩的轻微接触**：夏柠伸手拿杯时有 1 帧指尖进杯壁约 6 毫米；三个人写字拿放笔的 2～4 帧仍会碰到手指；夏柠捂嘴笑时小臂贴着胸前的衣服；沈知意的发梢从背后看会蹭到沙发椅背，应用的镜头转不到。
+- **对比图**：`tool/room_author/compare_4.7.2.png`。
+- **没验证的**：正式包没有用真实数据打开过。探针之后又改了一处页面代码（肘窝描边，只在加载时算一次），改完重跑了页面测试、重新构建，探针没有再跑。房间预览图没有重拍。git 没有提交。
+
+## 2026-12-24 16:36
+
+### 66. 4.8.0：视角固定、握杯重做、七个人的声音按年龄和身份挑好（用户 3 条反馈）
+
+- **视角**：房间里默认就是用户截图里的取景。拖动只能左右平移，Ctrl + 滚轮缩放；上下和转角都锁死，防止走光。镜头高度跟着远近走（`vrm_viewer.html` 的 `_roomView`）：拉近看脸，拉远看全身。2D 背景前还能左右转身，也不能上下动。左下角提示改成“左右拖动 · Ctrl + 滚轮缩放”。拍照模式的特写、半身、全身也走这条线，退出后回到默认取景。
+- **握杯**（除沈知意外 6 人）：原来只要求拇指贴着杯子，结果拇指朝天竖着。现在拇指从靠自己的一侧绕过去，横压在杯壁上，和食指差不多高（`stage.py` 的 `oppose`）。伸手时手先张成 C 形再合拢，中间不穿杯。拉姆捏杯耳时后三指收着。温念的浇水壶一起改了。
+- **音色为什么一直不对**：
+  - 温念、拉姆根本没有专属音色。现做一个要将近一分钟，中途关掉应用就白做，一直是系统声音在顶替。
+  - 上次怕声音老，把七个人都写成了“音调偏高、清亮”，听起来差不多。
+  - 同一段描述每次做出来都不一样，做完没人挑过。
+- **音色改法**：按年龄和身份做了 55 段样本，量音高、用听音模型打分，每人挑 2～3 段放进 `assets/voices/`。应用启动后在后台直接复刻，实测 7 个一共约 30 秒。设置的“她的声音”里可以点“声音 1/2/3”切换，也保留“重新生成音色”。念白语气也重写了。
+- **顺带修好**：千问实时语音偶尔说念完了却没给声音，她会哑一句，现在会自动重念；音色没做成会写进语音日志，1 分钟后再试（原来 10 分钟，也不留记录）。
+- **经验**：“妹妹、幼儿园、软糯”会做出小孩的声音，不能写。比较音色要用同一句平常话，角色台词自带性格，会让打分虚高。
+- **数据**（同一句平常话的音高）：沈知意 192、苏晚 226、夏柠 255、温念 255、蕾姆 258、拉姆 264、林小满 308 Hz。
+- **验证**：Dart 测试 535 项、页面测试 143 项全过，`flutter analyze` 没有 error。实机探针快速模式（不量帧数，临时数据）PASS，7 间房都正常。用真实鼠标往斜下方拖，镜头高度不变；5 间露腿的房间在平移两头、远近都看过，没有走光。真实接口上 7 个默认声音都能复刻、能念。之后构建正式版 4.8.0+18。
+- **没验证的**：音色只有数值和听音模型的评价，我听不到，要用户自己听。探针之后又改了音色选择和“哑一句”的处理，只跑了测试。正式包没有用真实数据打开过。git 没有提交。
+- **试听和对比图**：`tool/realtime_voices_demo.mp3`（顺序：苏晚、林小满、夏柠、沈知意、温念、拉姆、蕾姆），`tool/room_author/compare_4.8.0_cups.png`。
+
+## 2026-12-24 16:55
+
+### 67. 4.8.1：夏柠、拉姆、蕾姆换声音（用户听过 4.8.0 的试听后说这三个不对）
+
+- **夏柠“声音太粗了”**：量下来她那段的共振峰间距是七个人里最小的，也就是嗓子最粗。换成又细又亮的少女声，同样的台词音高 218 → 264 Hz，共振峰间距 1129 → 1238。
+- **拉姆、蕾姆**：用户想从网上找片段复刻原声。没有做：那是真人配音演员的声音，未经本人授权不克隆。改成全新设计的原创声音：蕾姆更高更透（238 → 279 Hz），拉姆和她相近但更凉更平（253 Hz）。
+- 夏柠 2 个、拉姆和蕾姆各 3 个可以在设置里换。旧的 9 段录音在回收站。
+- **录音按文件名登记**（`VoiceProfiles.realtimeSamples`）：做好的音色是按文件名缓存的，同名换内容会一直用旧声音，所以换录音必须换名字。
+- **经验**：听音模型对平常话几乎都打一样的分，分不出粗细，要量音高和共振峰，而且要用角色真正会说的台词来量。接口同时开 12 路会被拒，试音工具改成 4 路，并且会报出第一声之前的错误。
+- **验证**：Dart 测试 535 项全过，`flutter analyze` 没有 error。新的 8 段录音用真实接口都能复刻、能念。正式版 4.8.1+19 已构建，资源和源文件一致。
+- **没验证的**：新声音还没有人听过。正式包没有用真实数据打开过，这次没有重跑实机探针（只改了声音）。git 没有提交。
+- **试听**：`tool/realtime_voices_demo_3.mp3`（夏柠 1、2，拉姆 1、2、3，蕾姆 1、2、3），`tool/realtime_voices_demo.mp3` 是七个人的默认声音。
+
+## 2026-12-24 17:14
+
+### 68. 4.8.2：重写夏柠、拉姆的声音提示词（用户：蕾姆可以，拉姆想尽量贴合原作，夏柠还是不行）
+
+- **蕾姆**：用户认可，默认声音就用现在这个（`preset_07_4`），不再动。
+- **为什么夏柠一直偏粗**：
+  - 描述里的“清脆、利落、傲娇”会让嗓子发紧。现在描述只写细、柔、净，脾气放到念白语气里。
+  - 做音色时试读的是她那句“哼，才不是”。试读的语气会带偏嗓子，换成平和的话后，同一类描述做出来更细更柔。应用里的“重新生成音色”也有这个毛病，一起改了（`VoiceProfile.designText`，只有夏柠、拉姆用）。
+- **夏柠**：音高 253 → 273 Hz，共振峰间距 1215 → 1282，刺耳的高频少了（明亮度 791 → 543）。
+- **拉姆**：没有拿配音演员的录音去仿，按角色特点重写：和蕾姆同类的清透嗓子，低一点、平、慢，轻描淡写。音高 231 Hz（蕾姆 279），起伏比上一版小。
+- 两人各 3 个可以在设置里换。换下来的 5 段录音在回收站。
+- **验证**：Dart 测试 536 项全过，`flutter analyze` 没有 error。6 段新录音用真实接口都能复刻、能念。正式版 4.8.2+20 已构建，资源和源文件一致。
+- **没验证的**：新声音还没有人听过。改了试读台词之后，没有在应用里点过“重新生成音色”。正式包没有用真实数据打开过。git 没有提交。
+- **试听**：`tool/realtime_voices_demo_3.mp3`（夏柠 1、2、3，拉姆 1、2、3），`tool/realtime_voices_demo.mp3` 是七个人的默认声音。
+
+## 2026-12-24 17:22
+
+### 69. 4.8.3：夏柠调成熟、拉姆调冷（用户：拉姆不够冷，夏柠这次太幼了，像小孩）
+
+- **夏柠**：“少女音、清甜、娇气”是显小的词，去掉了，改写成二十出头、清爽、略带别扭；念白语气也写明用成年女生平常说话的声音。音高 218 Hz 那版被说粗、273 Hz 那版被说幼，这次取中间 244 Hz，嗓子仍比被说粗的那版细（共振峰间距 1129 → 1234）。
+- **拉姆**：描述去掉甜和软，改成清冷疏离、面无表情；试读台词和念白语气一起改冷。音高 231 → 197 Hz，起伏范围 197～289 收到 173～229 Hz，听音模型给的甜度从 5～7 降到 2。
+- 两人各 3 个可以在设置里换，换下来的 6 段录音在回收站。蕾姆和其他人没动。
+- **验证**：Dart 测试 536 项全过，`flutter analyze` 没有 error。6 段新录音用真实接口都能复刻、能念。正式版 4.8.3+21 已构建，资源和源文件一致。
+- **没验证的**：新声音还没有人听过。正式包没有用真实数据打开过。git 没有提交。
+- **试听**：`tool/realtime_voices_demo_3.mp3`（夏柠 1、2、3，拉姆 1、2、3），`tool/realtime_voices_demo.mp3` 是七个人的默认声音。
+
+## 2026-12-24 19:02
+
+### 70. 4.8.4：夏柠、拉姆的声音按用户挑的定下来
+
+- **用户挑的**：夏柠第二个好一点，现在是默认（`preset_03_10`）；拉姆第一个好，本来就是默认（`preset_06_10`）。拉姆的第三个已删，在回收站。夏柠还剩另外两个可以在设置里换。
+- **选声音改成按录音名字记**：原来记的是“第几个”，换顺序或删录音后会错位，甚至会去现做一个新的。现在录音不在了就回到默认的。
+- **验证**：Dart 测试 537 项全过（新增 1 项），`flutter analyze` 没有 error。正式版 4.8.4+22 已构建，资源和源文件一致。
+- **没验证的**：正式包没有用真实数据打开过，也没有在应用里点过切换声音。git 没有提交。
+- **试听**：`tool/realtime_voices_demo.mp3` 是七个人现在的默认声音；`tool/realtime_voices_demo_3.mp3` 是挑选时的六段，顺序是改之前的。
+
+## 2026-12-24 19:36
+
+### 71. 4.9.0：陪伴更快、更沉浸（用户：优化工作、游戏、学习陪伴的性能，减少延迟，对话自然相符）
+
+- **先量后改**：12 月真实日志里，发出到出声中位 2.96 秒、p90 3.72 秒。慢在三处：模型写出第一个字（约 1.1 秒）、语音给出第一块声音（约 1.1 秒）、说完后等断句（0.8～0.9 秒）。
+- **抢先想**（`lib/domain/ahead_reply.dart`）：流式识别时，停顿 0.3 秒或松开按键就先请求模型，最终文字一致就接着用，不一致就扔掉。每句话最多先想两次。“记住……”和要另请识图模型看屏幕的话不抢先。
+- **第一段语音两条连接同时念**，先出声的用，另一条断开。各 12 次：中位 1117 → 988 毫秒，最慢 1613 → 1175 毫秒。
+- **主力模型 1.8 秒没写出字**，就让同平台另一个用完即停的免费模型也开始想，谁先写出来用谁（探针里遇到过一次卡 100 秒）。连接提前建好，空闲保留 75 秒。
+- **试过没采用**：去掉强制 JSON，第一次测快 0.3 秒，按真实提示词重测反而更慢；靠提示词让实时语音变轻声没有效果（响度没变），改成在播放端调音量。
+- **工作**（`work_rhythm.dart`，只在本机判断）：同一个报错盯 4 分钟、报错解决、忙满 25 分钟刚停手，这三种时候轻轻说一句，至少隔 8 分钟。随口一句话直接用 8 秒内读过的窗口文字，不再现场读（约 0.11 秒）。
+- **学习**：能用语音说话了，边写边念；开始、休息、学完、收尾由她自己说，超时用原来的固定句。工作和学习时音量降到 0.7。
+- **游戏**：她没藏起来时画面每秒从 50 帧降到 25 帧，处理器占用从约 0.37 个核降到 0.17 个。四种模式本身的占用没有差别，都是画画面。
+- **口吻**（`scene_tone.dart`）：七个人在四种场合各写一段，放在提示词最后。对比 23 句 × 2 个模型：工作时说“写不动了”，原来 14 句里 12 句去讲报错，现在 1 句。
+- **验证**：Dart 测试 558 项、页面测试 144 项全过，`flutter analyze` 没有 error。实机桥接探针通过（含藏起来时发声）。正式版 4.9.0+23 已构建，资源和源文件一致。
+- **没验证的**：没用真实麦克风量过抢先想能省多少，日志里会记“你话音刚落时就开始想了”。工作节奏和游戏降帧没在真实工作、真实游戏里跑过。正式包没有用真实数据打开过。git 没有提交。
+
+## 2026-12-24 20:40
+
+### 72. 4.10.0：温念换成わたあめ（用户：想换个人物了，这个温念 → 用 わたあめ）
+
+- **模型**：VRoid Hub わたあめ 2nd version，作者 wawari w，可以改、须署名、不能再分发。作者原件在 `D:\AIClaude\模型原件\`，应用里的 `iyashi.vrm` 由 `tool/prepare_wataame.py` 从原件生成，重跑结果一致。旧模型（いずみ）在回收站。兽耳保留，是独立材质 `Accessory_CatEar_01_CLOTH`，不想要可以单独藏。
+- **为什么要处理**：直接换上有这些问题。
+  - 原来 1.4 米出头，坐在桌前像小孩 → 放大 8%。
+  - 作者关了明暗和描边，手糊成一片白 → 补上，皮肤加一点血色。
+  - 黑色打底衫从白内搭里透出来 → 贴图改成同样的白；裙子里改成同色安全裤。
+  - 抬胳膊时皮肤和内搭从开衫里戳出来、腋下有透明口子 → 去掉盖住的面，补贴图。
+  - 项链画在一整片透明布上，`tuckSkin` 以为皮肤被布盖着、往里收，项链浮空 → 项链和肩带单独成一个部件。
+  - 开衫后摆从坐垫底下穿出来 → 下摆收短。
+- **动作**：14 段按新身材全部重算（座高、袖口、难过时手肘往外撑）。`stage.py` 托腮改成检查每一个点，指尖戳进脖子时自动伸直那根手指；原来隔一个点查，会漏。别的房间没有重算。
+- **房间**：取景降 2 厘米；四个时段的地板影子按新人物重烘。头像和预览图重拍。
+- **顺手修**：切换角色时，状态里会留着上一个人的动作名（温念“正在摸猫”），聊天时可能说错。现在换人就清掉。
+- **踩坑**：numpy 直接指向 `bytearray` 时，在原地加长会让旧引用指到废内存，脚本会段错误或写出坏数据。
+- **验证**：动作检查 13 段没有报警，拍手有 2 帧手肘多压 0.9 毫米。14 段正面各抽 9 帧看过，另看了侧面、站姿、白天和深夜。Dart 测试 558 项、页面测试 145 项全过，`flutter analyze` 没有 error。实机房间探针通过，温念 49 帧，和其他人一样。正式版 4.10.0+24 已构建，资源和源文件一致。
+- **没验证的**：正式包没有用真实数据打开过。从背后看有几点发梢扎进开衫，应用里的镜头转不到那里，没有处理。git 没有提交。
+- **看效果**：`tool/温念_新形象.png`。
+
+## 2026-12-24 21:40
+
+### 73. 4.10.1：七个角色的动作逐段抽帧重修（张嘴、托腮、打哈欠、伸懒腰、刘海）
+
+用户先指出温念的刘海、“吃东西不张嘴、托腮手肘穿模、打哈欠不自然”和伸懒腰，接着要求其他角色也严格多抽帧检查。
+
+**七个人都改了**（公用做法在 `stage.py`，按各自身材重算）
+
+- **嘴**：`motion.json` 加 `open`（张嘴）、`purse`（抿嘴、嚼、喝）、`bite`（咬掉几口）。喝东西会抿杯沿，打哈欠、伸懒腰会张嘴，说话时让给口型。温念的饼干真的送进嘴里，咬一口少一只耳朵。
+- **托腮、打瞌睡手肘穿桌沿**：穿的是抬手、放手的半路。现在先抬过桌沿再放下，手腕也不往后折过头；托着腮时你发消息，会顺着放手的动作收回来（`_takeElbowsOff`）。
+- **打哈欠、想事情**：原来是站着的真人动作硬套在坐姿上。新做 `sit_yawn`（仰头闭眼、嘴先张大、手再来掩），除蕾姆外新做 `sit_think`（手肘撑桌托脸）；蕾姆站着，想事情还是老动作。晚上、深夜会自己打哈欠。
+- **伸懒腰**：蓄力、往两边斜上方撑开、左右拧、泄劲放下。幅度按性格走。
+
+**抽帧时另外发现并修的**
+
+- **攥拳时拇指往外翘**（小满、蕾姆、夏柠）：过渡姿势改用程序搜，三个人都不穿、也不翘。先手调过一次，反而穿进手指 6 毫米。
+- **拉姆、小满、夏柠、蕾姆看窗外**：头转太多，拉姆那几秒只剩头发。少转一些，眼神看过去。
+- **沈知意托腮**：前倾 31 度，头发从肩两边散开还穿过肩膀，胸口贴进桌沿。限到 23 度；脸侧两束短鬓发不再被手顶得横着翘（`freeOfHands`）。
+- **蕾姆、夏柠喝东西**：杯子到嘴边那一下手蹭脸 2～3 毫米，错开了。
+- **温念刘海**：影子是画在脸上的，刘海一甩开就只剩影子和悬空的发夹。每节最多弯 4 度，头像重拍。
+
+**踩坑**
+
+- 只看停住的画面会漏掉半路；只量皮肤会漏掉袖子。
+- VRM0 模型加载后每束头发末端多一节 7 厘米的虚拟骨头，按长度挑头发要算上它。
+- 手的碰撞有两套：模型自带的，和 `gesture-library.js` 后加的，只去一套没用。
+
+**验证**：七个人每段动作正面都抽 12 帧看过，手、脸、道具接触处又从两三个角度近看。检查器还剩四处极小的没修：温念哈欠放手时前臂擦衣服 5 毫米（2 帧）；夏柠伸手拿杯子的半路擦过杯子 6 毫米、放下拳头时拇指擦手指 3 毫米（各 1 帧）；小满托腮和想事情时拇指蹭进卫衣 4 毫米，画面里看不出。Dart 测试 558 项、页面测试 147 项全过，`flutter analyze` 没有 error。实机探针在真窗口里把七个房间走了两圈，通过；正式版 4.10.1+25 已构建。没有在应用里逐段等她们自己做完每个动作。
+
+## 2026-12-24 23:00
+
+### 74. 4.11.0：房间能互动、窗外跟着真实天气、过节会布置
+
+用户从优化建议里选了“先做房间互动”。
+
+**点东西**
+- 点猫她去摸，点杯子她喝一口，点笔、书、手机、羽毛球、酒杯、饼干、水壶和多肉、点心架、面团、大碗，她就去做对应的事，点窗户她看外面。鼠标停上去变小手，东西亮一点。
+- 能点什么是从 `motion.json` 反推的（哪段动作拿它，点它就做哪段）；拿不动的东西写在 `scene.json` 的 `touch`。
+- 她先把手上的事收好再做；喝东西、吃东西要等咽下去、放下杯子才开口（`mouthEnd`）。这句话不带动作，免得打断手上的事。和摸头共用“碰她时回话”的开关和 20 秒间隔。
+
+**天气**（`assets/web/js/room-weather.js`）
+- 晴、多云、阴、雾、小雨、雨、雷雨、雪。窗外有雨丝、雪花，玻璃上有水珠往下淌，下雪时窗沿积雪；阴雨天屋里的阳光、光柱会收掉。她身上的光没动，皮肤不会变色。
+- 来自「关于你」里的所在城市，10 分钟看一次，1 小时重新查。没填城市就一直是晴天。设置 → 聊天背景可以固定成某种天气。
+
+**节日**（`assets/web/js/room-decor.js`，全部用代码建模，没有新增模型文件）
+- 圣诞 12 月 18～30 日；跨年和元旦加烟花；除夕前 3 天到元宵前一天挂灯笼贴福字；元宵、情人节、七夕、你们的纪念日、端午、中秋（含前一天）、你的生日。生日最优先。
+- 东西摆哪写在 `scene.json` 的 `decor`，房间生成脚本也写了，重建不会丢。
+- 她知道窗外什么天、屋里布置了什么（`room_sense.dart`）。
+
+**踩坑**
+- 玻璃要放在窗框横竖条的后面，不然水珠会挂在窗框上。
+- 页面脚本里三角面的法线多传一个参数不会报错，只会让盒子发黑。
+
+**验证**：七间房把能点的东西逐个点过，都会去做。天气在苏晚、沈知意房间看了四个时段，拉姆看了白天和夜里，另外三间各看了一两种，圣诞七间都看了，其余节日各看了 1～3 间，苏晚、沈知意、拉姆、小满看了左右平移和拉远。每帧用时前后一样（约 5～6 毫秒），布置房间约 45 毫秒。Dart 测试 563 项、页面测试 148 项全过，`flutter analyze` 没有 error。实机房间探针通过：七间走两圈，切换 0.5～0.8 秒，内存 1.5～2.5 GB，和之前差不多；天气、节日、点猫都在真应用里对上了。正式版 4.11.0+26 已构建。
+**没验证的**：天气接口只用北京试通过，没在应用里填城市走过；点完东西她说的那句话没有用真实模型听过。git 没有提交。
+**看效果**：`tool/房间_天气和节日.png`。
+
+## 75. 正式版 4.11.0 实际使用体验测试（2026-12-24 23:07～23:45，只测没改代码）
+
+用真实应用从头用了一遍：七个角色、25 轮对话、房间、照相棚、白噪音、工作 / 游戏 / 看剧 / 陪学、设置、记忆、桌宠。测试前后数据已备份并还原（`D:/AIClaude/ai_girlfriend_data_backup_20261224_体验测试前`）。
+
+**要修的（按影响排）**
+1. 工作陪伴里打字问屏幕上的东西答不上来：前台变成应用自己后，`ReadWorkTextOnUiThread` 直接返回空，改用整屏识别；识别结果字间带空格、混进别的窗口、700 字截断，又因为 `hasUsableText` 跳过截图。
+2. 截图把自己窗口的矩形整块涂灰（`CaptureMonitorBgra`），不看上下层，盖在她窗口上的视频、笔记一起没了。看剧时她说“一整块灰的”。
+3. 照相棚换的背景关掉后不恢复，七个人的房间都没了，只能去设置“外观”里选回来。
+4. 主动搭话不接刚说的事：说了“我妈住院了”，一分钟后她说“平安夜快过啦”，而记忆里其实记着。主动搭话几乎句句以“COACH，”开头；称呼在“COACH”和“哥哥”之间跳。
+5. 语音中途断续：网络慢时 `playPcm` 只补 0.3 秒就接着播，录到一句话断两次、每次一秒多。换角色后的第一句出声要 5～7 秒（平时中位数 4.1 秒，首字 2.3 秒）。
+6. 从设置换回房间后击掌失灵（没播过打招呼动作，`_clipCache` 里没有）；她在喝东西时也只提示“请等角色准备好再试”。
+7. 照相棚“全身”拍不全，动作类（飞吻）按快门时已经做完。
+8. 说想家时她眯眼笑；击掌成功后没表情。
+9. 温念的房间说明漏了小房子夜灯；苏晚作息里“敷面膜”和画面对不上；恒定电场边界条件讲成电位移（应是电流密度）。
+10. 识图用免费额度时设置里仍显示“约 ¥/小时”；陪学面板在默认窗口下聊天区太矮。
+
+**没测的**：麦克风说话和开放麦；真实游戏；Ctrl + 滚轮缩放（测试工具按不住 Ctrl，没有结论）。
+**备注**：用屏幕接管工具测试时，系统会报告“有全屏程序”，应用会把自己藏起来，松开后恢复正常，不是应用的问题。
+
+## 76. 4.12.0：把第 75 条查出来的问题全部修掉（2026-12-25 00:15）
+
+**看屏幕**
+- 截图只涂灰她窗口真正露出来的部分（`OwnVisibleRects`，按窗口上下层扣掉被别的窗口盖住的地方）；`ForegroundInfo` 的“全屏”要前台窗口真的铺满屏幕才算，不再被录屏、远程控制这类透明覆盖层骗到。
+- 你在聊天框打字时，工作陪伴读的是她窗口后面那个窗口（`WorkTargetWindow` + 记住上次的焦点控件）；识字只认那一个窗口，字间空格去掉。问到屏幕上的字时，只有直接读到原文才不看截图（`hasExactText`），剪贴板不再算数。
+- `arithmetic_check.dart`：原文里的纯数字算式本机重算一遍再告诉她，模型口算靠不住。
+
+**照相棚和击掌**：背景只是预览，退出自动换回；取景按身高算；动作停在最好看的那一下、表情一直保持；房间里最远那档叫“全景”。击掌改成先答应、手上的事放下就抬手，换过房间也能用；击中后笑 4 秒。
+
+**说话**：最近 6 小时说过的沉重的事会明写进主动开口的要求里；连着用同一个称呼开头时在流式里就去掉；想家、住院、挨骂时不用笑脸。断流后攒 0.85 秒（第二次 1.4 秒）再接着放，下一句开头也多攒一点；换角色时先把语音连接建好。
+
+**其他**：温念这类作息早的角色，睡觉时间里你刚说过沉重的事、她还没追问过，会再问一次（实测 00:12 她说“阿姨那边有消息了吗，我有点睡不着”）；温念的夜灯写进房间说明；作息里洗漱、敷面膜、躺着这类和画面对不上的改口；免费额度时不再标每小时多少钱；陪学面板在默认窗口下变紧凑；从设置回来停在最新一条；提示词里要求讲题先推一遍、不答应发照片。
+
+**验证**：`flutter test` 574 条、`test/*.cjs` 全过，analyze 没有 error。真应用里看过：笔记盖在她窗口上也认得出；第 4 题算式、代码报错、漏电导率三个以前全答错的都答对；照相棚换背景退出后房间还在；换房间后击掌能用。模拟断流 1.6 秒，一句话只停一次。七个角色三种取景都拍过。
+**没验证的**：麦克风和真实游戏；换角色后第一句快了多少没有重新量。用户要求后提交到 `dev_cf`，没有推送；7 个 `assets/models/*.vrm`（许可不能再分发）、演示视频和 `Mma Kick.fbx` 没有提交。

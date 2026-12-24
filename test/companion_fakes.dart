@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' show Rect;
 
 import 'package:ai_girlfriend/data/desktop_bridge.dart';
 import 'package:ai_girlfriend/data/storage_service.dart';
@@ -32,10 +33,38 @@ class MemoryStorage implements StorageService {
     messages.add(message);
   }
 
+  @override
+  Future<void> addMessages(List<Message> list) async {
+    messages.addAll(list);
+  }
+
+  @override
+  Future<void> clearAllMessages() async {
+    messages.clear();
+  }
+
   final characters = <String, Character>{testCharacter.id: testCharacter};
 
   @override
   Character? getCharacter(String id) => characters[id];
+
+  @override
+  List<Character> getAllCharacters() => characters.values.toList();
+
+  @override
+  List<Character> getCustomCharacters() =>
+      characters.values.where((c) => !c.isPreset).toList();
+
+  @override
+  Future<void> addCharacter(Character character) async {
+    characters[character.id] = character;
+  }
+
+  @override
+  Future<void> deleteCharacter(String id) async {
+    characters.remove(id);
+    messages.removeWhere((m) => m.characterId == id);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -49,13 +78,21 @@ class FakeBridge extends NoopDesktopBridge {
   Uint8List thumb = Uint8List(256);
   int captures = 0;
   final captureRequests = <({int maxWidth, int? maxPixels})>[];
+  WorkContextSnapshot? workContext;
+  int workContextReads = 0;
+  ApexHudSnapshot? apexHud;
+  int apexHudReads = 0;
   bool micAvailable = true;
   final visibility = <bool>[];
   final petModes = <bool>[];
+  final seeThrough = <bool>[];
+  List<Rect> hitRegions = const [];
+  final hover = StreamController<bool>.broadcast(sync: true);
   final pttKeys = <int>[];
   int micStarts = 0;
   int micStops = 0;
   final mic = StreamController<Uint8List>.broadcast(sync: true);
+  final micVad = StreamController<double>.broadcast(sync: true);
 
   @override
   bool get isSupported => true;
@@ -75,12 +112,59 @@ class FakeBridge extends NoopDesktopBridge {
         height: 720);
   }
 
+  /// 每次要游戏画面时指定的放大区域
+  final gameCrops = <List<int>>[];
+
+  @override
+  Future<ScreenShot?> captureGame(
+      {required List<int> crops, int maxWidth = 1600, int quality = 80}) async {
+    captures++;
+    gameCrops.add(crops);
+    return ScreenShot(
+        jpeg: Uint8List.fromList([0xFF, 0xD8, 1, 0xFF, 0xD9]),
+        thumb: thumb,
+        width: 1600,
+        height: 900,
+        detail: Uint8List.fromList([0xFF, 0xD8, 2, 0xFF, 0xD9]));
+  }
+
+  @override
+  Future<WorkContextSnapshot?> readWorkContext({
+    String process = '',
+    bool ocrFallback = true,
+    int maxChars = 1400,
+  }) async {
+    workContextReads++;
+    return workContext;
+  }
+
+  @override
+  Future<ApexHudSnapshot?> captureApexHud({
+    bool runTopRightOcr = true,
+    bool runCenterOcr = true,
+    bool forceOcr = false,
+  }) async {
+    apexHudReads++;
+    return apexHud;
+  }
+
   @override
   Future<void> setWindowVisible(bool visible) async => visibility.add(visible);
   @override
   Future<void> setPetMode(bool enabled,
-          {int width = 340, int height = 500, int? x, int? y}) async =>
-      petModes.add(enabled);
+          {int width = 340,
+          int height = 500,
+          int? x,
+          int? y,
+          bool seeThrough = false}) async {
+    petModes.add(enabled);
+    this.seeThrough.add(seeThrough);
+  }
+
+  @override
+  Future<void> setHitRegions(List<Rect> regions) async => hitRegions = regions;
+  @override
+  Stream<bool> get petHover => hover.stream;
   @override
   Future<void> setPushToTalkKey(int virtualKey) async =>
       pttKeys.add(virtualKey);
@@ -97,6 +181,8 @@ class FakeBridge extends NoopDesktopBridge {
 
   @override
   Stream<Uint8List> get micChunks => mic.stream;
+  @override
+  Stream<double> get micVadProb => micVad.stream;
 }
 
 const testCharacter = Character(

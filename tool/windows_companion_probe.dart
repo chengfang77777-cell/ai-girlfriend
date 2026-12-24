@@ -82,7 +82,7 @@ Future<void> main() async {
   final storage = StorageService();
   final bridge = WindowsDesktopBridge();
   try {
-    await storage.init();
+    await storage.init(keyDirectoryProvider: () async => temp);
     await storage.setSetting(AppConstants.autoPlayKey, false);
     runApp(ProviderScope(overrides: [
       storageServiceProvider.overrideWithValue(storage),

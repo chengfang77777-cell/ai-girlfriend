@@ -4,11 +4,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/constants.dart';
 import '../data/api_keys.dart';
 import '../data/doubao_tts.dart';
-import '../data/qwen_tts.dart';
+import '../data/doubao_tts3.dart';
+import '../data/free_quota.dart';
+import '../data/llm_provider.dart' show LlmProvider, qwenFreeTierMessage;
+import '../data/qwen_realtime_tts.dart';
+import '../data/speech_engine.dart';
+import '../data/spoken_text.dart';
 import '../data/tts_service.dart';
 import '../data/voice_log.dart';
 import '../models/character.dart';
 import 'character_provider.dart';
+import 'chat_provider.dart';
 
 /// Callback signature for sending audio bytes to the VRM viewer's lip-sync engine.
 /// Implemented by home_page.dart (which owns the WebViewController).
@@ -21,14 +27,27 @@ typedef StreamAudioSender = Future<void> Function(Stream<List<int>> audio,
 
 final ttsServiceProvider = Provider<TtsService>((ref) => TtsService());
 
-/// 千问语音（阿里云百炼）。
-final qwenTtsProvider = Provider<QwenTts>((ref) {
+/// 千问实时对话模型，只借它的声音来念。
+final qwenRealtimeTtsProvider = Provider<QwenRealtimeTts>((ref) {
   final storage = ref.watch(storageServiceProvider);
-  final tts = QwenTts(
+  final tts = QwenRealtimeTts(
     storage: storage,
     apiKey: () => ApiKeys(storage).read(ModelRole.tts, 'dashscope'),
-  )..onRefined = (characterId, iteration) => VoiceLog.write(
-      '[音色] 千问：$characterId 第 $iteration 次生成好了，已换上');
+  )..onPrepared = (characterId) =>
+      VoiceLog.write('[音色] 千问实时语音：$characterId 的专属音色做好了');
+  tts.onPrepareFailed = (characterId, error) =>
+      VoiceLog.write('[音色] 千问实时语音：$characterId 的专属音色没做成（$error），一分钟后再试');
+  ref.onDispose(tts.dispose);
+  return tts;
+});
+
+/// 豆包语音合成 3.0（火山引擎）。
+final doubaoTts3Provider = Provider<DoubaoTts3>((ref) {
+  final storage = ref.watch(storageServiceProvider);
+  final tts = DoubaoTts3(
+    storage: storage,
+    apiKey: () => ApiKeys(storage).read(ModelRole.tts, 'doubao_speech'),
+  );
   ref.onDispose(tts.dispose);
   return tts;
 });
@@ -47,47 +66,80 @@ final doubaoTtsProvider = Provider<DoubaoTts>((ref) {
 /// 可选的语音模型。
 class TtsEngines {
   TtsEngines._();
-  static const qwen = 'qwen';
+  static const qwenRealtime = 'qwen_realtime';
+  static const doubao3 = 'doubao3';
   static const doubao = 'doubao';
   static const mimo = 'mimo';
-  static const all = [qwen, doubao, mimo];
+
+  /// 设置里能选的。豆包 2.0 只在「自动」里排在后面。
+  static const all = [qwenRealtime, doubao3, mimo];
+
+  /// 「自动」依次用的免费语音；都用完之后用 MiMo。
+  static const autoOrder = [qwenRealtime, doubao3, doubao];
+
+  /// 在 [FreeQuota] 里的名字。
+  static String quotaId(String id) => 'tts.$id';
 
   static const names = {
-    qwen: '千问语音 Qwen-Audio-TTS',
+    qwenRealtime: '千问实时语音 3.1 Flash',
+    doubao3: '豆包语音合成 3.0',
     doubao: '豆包语音合成 2.0',
     mimo: '小米 MiMo 语音',
   };
 
   static const descriptions = {
-    qwen: '边写边读、出声快；按人设生成专属音色',
+    qwenRealtime: '约 1 秒出声，按人设生成专属音色；免费额度用完自动停',
+    doubao3: '情绪更细腻；用现成音色，不能按人设生成；免费额度用完会扣费',
     doubao: '按句合成；用音色设计生成专属音色（需要音色槽位）',
-    mimo: '整句写完再读，出声较慢',
+    mimo: '整句写完再读，出声较慢；按量收费',
   };
 
   /// 密钥归属的平台
   static const vendors = {
-    qwen: 'dashscope',
+    qwenRealtime: 'dashscope',
+    doubao3: 'doubao_speech',
     doubao: 'doubao_speech',
     mimo: 'mimo',
   };
 }
 
-/// 当前选择的语音模型。没选过时：填了百炼密钥就用千问，否则用 MiMo（和以前一样）。
-final ttsEngineIdProvider = StateProvider<String>((ref) {
-  final storage = ref.watch(storageServiceProvider);
-  final saved = storage.getSetting<String>(AppConstants.ttsEngineKey);
-  if (TtsEngines.all.contains(saved)) return saved!;
-  return ApiKeys(storage).has('dashscope') ? TtsEngines.qwen : TtsEngines.mimo;
+/// 设置里选的语音模型：某个引擎的 id，或者 [LlmProvider.autoId]。
+final ttsChoiceProvider = StateProvider<String>((ref) {
+  final saved = ref
+      .watch(storageServiceProvider)
+      .getSetting<String>(AppConstants.ttsEngineKey);
+  return TtsEngines.all.contains(saved) ? saved! : LlmProvider.autoId;
 });
 
-/// 当前选择的流式语音引擎；选的是 MiMo 时为 null。
-final speechEngineProvider = Provider<SpeechEngine?>((ref) {
-  return switch (ref.watch(ttsEngineIdProvider)) {
-    TtsEngines.qwen => ref.watch(qwenTtsProvider),
-    TtsEngines.doubao => ref.watch(doubaoTtsProvider),
-    _ => null,
-  };
+/// 现在用的语音模型。选了「自动」时用第一个有密钥、还免费的，都没有时用 MiMo。
+final ttsEngineIdProvider = Provider<String>((ref) {
+  final choice = ref.watch(ttsChoiceProvider);
+  if (choice != LlmProvider.autoId) return choice;
+  ref.watch(apiKeysVersionProvider);
+  ref.watch(freeQuotaVersionProvider);
+  final keys = ApiKeys(ref.watch(storageServiceProvider));
+  final quota = ref.watch(freeQuotaProvider);
+  return FreeQuota.pick(
+        free: TtsEngines.autoOrder,
+        paid: const [TtsEngines.mimo],
+        hasKey: (id) => keys.has(TtsEngines.vendors[id]!),
+        isFree: (id) => quota.isFree(TtsEngines.quotaId(id)),
+      ) ??
+      TtsEngines.mimo;
 });
+
+SpeechEngine? _engineOf(
+        String id, T Function<T>(ProviderListenable<T> provider) get) =>
+    switch (id) {
+      TtsEngines.qwenRealtime => get(qwenRealtimeTtsProvider),
+      TtsEngines.doubao3 => get(doubaoTts3Provider),
+      TtsEngines.doubao => get(doubaoTtsProvider),
+      _ => null,
+    };
+
+/// 当前选择的流式语音引擎；选的是 MiMo 时为 null。
+final speechEngineProvider = Provider<SpeechEngine?>(
+    (ref) => _engineOf(ref.watch(ttsEngineIdProvider), ref.watch));
 
 /// 一句正在说的话：文字可以一小段一小段地送进来（对话模型边写，这里边读）。
 class SpeechFeed {
@@ -97,12 +149,17 @@ class SpeechFeed {
 
   final _filter = SpokenTextFilter();
   final _raw = StringBuffer();
+  final _pendingText = StringBuffer();
+  static final _clauseBreak = RegExp(r'[，。！？!?…～；;、\n]$');
 
   /// 整理好、要念的文字，按送进来的先后。合成失败换一条连接重试时，从头再送一遍。
   final List<String> _pieces = [];
 
   /// 已经交给当前这次合成的段数
   int _sent = 0;
+
+  /// 交给语音服务的字数（记免费额度用；重试会重复计，和服务端计费一样）
+  int _sentChars = 0;
   final _done = Completer<void>();
   SpeechSession? _session;
 
@@ -121,19 +178,33 @@ class SpeechFeed {
   /// 这句话播完（或失败、被打断）时完成。
   Future<void> get done => _done.future;
 
+  void _commitPending() {
+    if (_pendingText.isEmpty) return;
+    var chunk = _pendingText.toString();
+    _pendingText.clear();
+    if (_pieces.isEmpty) chunk = chunk.trimLeft();
+    if (chunk.isEmpty) return;
+    _pieces.add(chunk);
+    _flush();
+  }
+
   void add(String delta) {
     if (_finished || _cancelled || delta.isEmpty) return;
     _raw.write(delta);
     var text = _filter.feed(delta);
-    if (_pieces.isEmpty) text = text.trimLeft();
+    if (_pieces.isEmpty && _pendingText.isEmpty) text = text.trimLeft();
     if (text.isEmpty) return;
-    _pieces.add(text);
-    _flush();
+    _pendingText.write(text);
+    // 攒满一个短句或超过 10 个字再送给流式合成，避免单字微帧导致服务端断续切句。
+    if (_pendingText.length >= 10 || _clauseBreak.hasMatch(text)) {
+      _commitPending();
+    }
   }
 
   void finish() {
     if (_finished || _cancelled) return;
     _finished = true;
+    _commitPending();
     _session?.finish();
   }
 
@@ -148,7 +219,10 @@ class SpeechFeed {
     if (session == null) return;
     while (_sent < _pieces.length) {
       final text = _pieces[_sent];
-      session.addText(_sent == 0 ? '${_tagOf?.call(_emotion) ?? ''}$text' : text);
+      final piece =
+          _sent == 0 ? '${_tagOf?.call(_emotion) ?? ''}$text' : text;
+      session.addText(piece);
+      _sentChars += piece.length;
       _sent++;
     }
   }
@@ -210,6 +284,12 @@ class VoiceNotifier extends StateNotifier<bool> {
   /// 在设置里换语音模型时由 provider 更新。
   SpeechEngine? engine;
 
+  /// 一句话处理完之后，逐个报告用过的语音引擎：念了多少字、出了什么错。
+  void Function(String engineId, int chars, Object? error)? onEngineUsed;
+
+  /// 不是出错、但该告诉用户的事（比如换了语音）。由 home_page 设置。
+  void Function(String message)? onNotice;
+
   /// 由 home_page 设置：把流式音频交给形象播放。
   StreamAudioSender? streamSender;
 
@@ -266,6 +346,7 @@ class VoiceNotifier extends StateNotifier<bool> {
       for (final other in fallbackEngines?.call() ?? const <SpeechEngine>[])
         if (!identical(other, primary) && other.available) other,
     ];
+    final used = <(String, int, Object?)>[];
     try {
       unawaited(primary.warmUp());
       await stopPlayback?.call();
@@ -275,6 +356,7 @@ class VoiceNotifier extends StateNotifier<bool> {
         final engine = plan[attempt];
         final substitute = !identical(engine, primary);
         SpeechSession? session;
+        Object? problem;
         var audible = false;
         try {
           String voice;
@@ -311,6 +393,7 @@ class VoiceNotifier extends StateNotifier<bool> {
           state = false;
           return;
         } catch (error) {
+          problem = error;
           if (generation != _speechGeneration) return;
           feed._detach();
           // 整句话里没有可以念的字（比如只有括号动作）不算错误
@@ -318,7 +401,8 @@ class VoiceNotifier extends StateNotifier<bool> {
             state = false;
             return;
           }
-          failure = error;
+          // 提示说选中的那个语音为什么不行，不说临时顶上的那个
+          if (!substitute || failure == null) failure = error;
           if (audible || attempt == plan.length - 1) break;
           final next = plan[attempt + 1];
           VoiceLog.write('[语音] ${engine.id} 出错（$error），'
@@ -326,6 +410,8 @@ class VoiceNotifier extends StateNotifier<bool> {
           onStatus?.call('语音没连上，正在重试…');
           await Future<void>.delayed(const Duration(milliseconds: 250));
         } finally {
+          used.add((engine.id, feed._sentChars, problem));
+          feed._sentChars = 0;
           // 被新的一句顶掉，或者这次失败了：这条合成不再要了。
           // 不等它收尾（连接已经断了的话可能迟迟不返回），免得拖住下一次重试
           final stale = session;
@@ -355,6 +441,9 @@ class VoiceNotifier extends StateNotifier<bool> {
       if (generation == _speechGeneration) onStatus?.call(null);
       if (identical(_feed, feed)) _feed = null;
       feed._complete();
+      for (final (engineId, chars, problem) in used) {
+        onEngineUsed?.call(engineId, chars, problem);
+      }
     }
   }
 
@@ -493,12 +582,38 @@ final voiceNotifierProvider = StateNotifierProvider<VoiceNotifier, bool>((ref) {
       ref.read(voiceStatusProvider.notifier).state = message;
     }
     ..fallbackEngines =
-        () => [ref.read(qwenTtsProvider), ref.read(doubaoTtsProvider)];
-  // 在设置里换语音模型：只换引擎，不重建播放状态
+        () => [
+              // 只用还免费的顶上，免得悄悄扣费
+              for (final id in TtsEngines.autoOrder)
+                if (ref.read(freeQuotaProvider).isFree(TtsEngines.quotaId(id)))
+                  _engineOf(id, ref.read)!,
+            ];
+  notifier.onEngineUsed = (engineId, chars, error) {
+    final quota = ref.read(freeQuotaProvider);
+    final id = TtsEngines.quotaId(engineId);
+    // 千问按 Token 算、用完自己会停，这里只数豆包的字数
+    final ranOut = quota.add(id, engineId == TtsEngines.qwenRealtime ? 0 : chars);
+    final refused =
+        error is SpeechException && error.message == qwenFreeTierMessage;
+    if (refused) quota.markOut(id);
+    if (!ranOut && !refused) return;
+    final before = ref.read(ttsEngineIdProvider);
+    ref.read(freeQuotaVersionProvider.notifier).state++;
+    final after = ref.read(ttsEngineIdProvider);
+    if (before == after) return;
+    // 当场换掉，不等下一次界面刷新：打游戏时窗口是藏起来的，等刷新会多扣几句的钱
+    notifier.engine = ref.read(speechEngineProvider);
+    notifier.onNotice?.call('「${TtsEngines.names[before]}」的免费额度用完了，'
+        '后面改用「${TtsEngines.names[after]}」，她的声音会有些变化');
+  };
+  // 在设置里换语音模型：只换引擎，不重建播放状态。
+  // 自动换的不打断正在说的这句，下一句再用新的
+  var choice = ref.read(ttsChoiceProvider);
   ref.listen<SpeechEngine?>(speechEngineProvider, (_, next) {
-    notifier
-      ..stop()
-      ..engine = next;
+    final chosen = ref.read(ttsChoiceProvider);
+    if (chosen != choice) notifier.stop();
+    choice = chosen;
+    notifier.engine = next;
   });
   return notifier;
 });

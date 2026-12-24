@@ -25,6 +25,8 @@ class EnergyVad {
     this.maxSpeechMs = 20000,
     this.preRollMs = 300,
     this.floorRms = 500,
+    this.vadStartProb = 0.5,
+    this.vadHoldProb = 0.35,
   });
 
   final int chunkMs;
@@ -44,8 +46,12 @@ class EnergyVad {
   /// 开始说话前保留多少音频，免得吞掉第一个字
   final int preRollMs;
 
-  /// 判定为人声的最低音量
+  /// 判定为人声的最低音量（Energy 回退模式使用）
   final double floorRms;
+
+  /// Silero VAD 起音与维持阈值（双滞回防抖，过滤机械键盘等瞬态突刺）
+  final double vadStartProb;
+  final double vadHoldProb;
 
   double _noise = 200;
   bool _speaking = false;
@@ -77,13 +83,21 @@ class EnergyVad {
 
   /// 喂入一块音频。说完一句时返回这一句的 PCM，否则返回 null。
   /// [onStart] 在判定“开始说话”的那一刻回调（用于打断她）。
-  Uint8List? add(Uint8List chunk, {void Function()? onStart}) {
+  /// 传入原生 Silero VAD 语音概率 [speechProb] 时使用神经网络人声概率判定（双滞回）；
+  /// 为 null 时自动回退到底噪自适应 RMS 能量检测。
+  Uint8List? add(Uint8List chunk,
+      {void Function()? onStart, double? speechProb}) {
     final rms = pcm16Rms(chunk);
-    final loud = rms > math.max(floorRms, _noise * 2.5);
+    final bool loud;
+    if (speechProb != null) {
+      loud = _speaking ? speechProb >= vadHoldProb : speechProb >= vadStartProb;
+    } else {
+      loud = rms > math.max(floorRms, _noise * 2.5);
+    }
 
     if (!_speaking) {
       // 只在没人说话时更新噪声底
-      if (!loud) _noise = _noise * 0.95 + rms * 0.05;
+      if (speechProb == null && !loud) _noise = _noise * 0.95 + rms * 0.05;
       _preRoll.add(chunk);
       final keep = (preRollMs / chunkMs).ceil() + (startMs / chunkMs).ceil();
       if (_preRoll.length > keep) _preRoll.removeAt(0);
@@ -179,6 +193,10 @@ class _Utterance {
 
   /// 这句话已经让她停下来了
   bool bargedIn = false;
+
+  /// 已经按哪句文字让她先想着了、想过几次
+  String hinted = '';
+  int hints = 0;
   double peakRms = 0;
   int bytes = 0;
   int? endedAtMs;
@@ -215,6 +233,7 @@ class VoiceInput {
     this.nameRequired,
     this.callsHer,
     this.onOverheard,
+    this.onLikelyDone,
     EnergyVad? vad,
   })  : _recognizerOf = recognizer,
         _vad = vad ?? EnergyVad();
@@ -251,6 +270,16 @@ class VoiceInput {
 
   /// 开放麦听到了、但判断不是在跟她说的话（没发给她）。
   final void Function(String text)? onOverheard;
+
+  /// 你多半说完了（停顿了一小会儿、或者松开了说话键），最终结果还没出来：[text] 是目前听到的。
+  /// 她可以先想着怎么回；你接着往下说，会带着新的文字再来一次。
+  final void Function(String text)? onLikelyDone;
+
+  /// 停顿这么久就先想着（真正算说完还要再等一会儿）
+  static const likelyDoneMs = 300;
+
+  /// 一句话最多先想几次：说话爱停顿的人，别每顿一下都想一遍
+  static const _maxHints = 2;
 
   /// 她说完（或者准备回话）之后这么久以内你开口，算接着跟她说，不用再喊名字
   static const followUpWindow = Duration(seconds: 12);
@@ -408,6 +437,7 @@ class VoiceInput {
     final utterance = _push;
     if (utterance == null) return;
     _push = null;
+    if (utterance.bytes >= _minPushBytes) _hint(utterance);
     await _releaseMicIfIdle();
     if (utterance.bytes < _minPushBytes) {
       utterance.session.cancel();
@@ -433,6 +463,23 @@ class VoiceInput {
     utterance.bargedIn = true;
     _log('听出你在说「$text」，打断她');
     onSpeechStart?.call();
+  }
+
+  /// 你多半说完了：把目前听到的交出去，让她先想着。
+  void _hint(_Utterance utterance) {
+    if (onLikelyDone == null || utterance.hints >= _maxHints) return;
+    final text = AsrService.cleanTranscript(_partial);
+    if (text == utterance.hinted ||
+        _plainLength(text) < 2 ||
+        isBackchannel(text) ||
+        !_addressed(utterance, text)) {
+      return;
+    }
+    if (!utterance.push && !utterance.bargedIn && (_audible || _busy)) return;
+    utterance
+      ..hinted = text
+      ..hints += 1;
+    onLikelyDone!(text);
   }
 
   bool get _mustCallHer => nameRequired?.call() ?? false;
@@ -473,7 +520,10 @@ class VoiceInput {
 
     final wasSpeaking = _vad.speaking;
     var started = false;
-    final utterance = _vad.add(chunk, onStart: () => started = true);
+    final utterance = _vad.add(
+      chunk,
+      onStart: () => started = true,
+    );
     if (started) {
       final current = _startUtterance(push: false);
       _current = current;
@@ -513,6 +563,10 @@ class VoiceInput {
         _log('说满两秒，打断她');
         onSpeechStart?.call();
       }
+    }
+
+    if (_vad.speaking && current != null && _vad.quietMs >= likelyDoneMs) {
+      _hint(current);
     }
 
     if (wasSpeaking && !_vad.speaking) {
@@ -572,6 +626,12 @@ class VoiceInput {
       final latency = utterance.clock.elapsedMilliseconds - endedAt;
       if (text.isEmpty) {
         _log('识别为空（$audio，用时 $latency 毫秒）');
+        if (utterance.push &&
+            utterance.peakRms < 15 &&
+            utterance.bytes >= 16000) {
+          onError?.call(
+              '没收到麦克风声音（峰值音量 ${utterance.peakRms.round()}），请检查耳机静音开关或 Windows 默认录音设备');
+        }
         return;
       }
       final String decision;

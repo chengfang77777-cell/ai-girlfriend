@@ -36,6 +36,19 @@ test('high-five release uses exactly the startup greeting-to-idle mixer transiti
   const actual=await fixture(true),expected=await fixture(false);
   actual.forEach((p,i)=>p.forEach((v,j)=>assert.ok(Math.abs(v-expected[i][j])<1e-8)));
 });
+test('照相棚：停在胳膊抬得最高、几乎不动的那一下；鞠躬只停在半路',async()=>{
+  const html=fs.readFileSync(require.resolve('../assets/web/vrm_viewer.html'),'utf8');
+  const THREE=await import('data:text/javascript;base64,'+Buffer.from(fs.readFileSync(require.resolve('../assets/web/js/three.module.js'))).toString('base64'));
+  const c=vm.createContext({});
+  vm.runInContext(html.match(/\/\/ BEGIN POSE_TIME([\s\S]*?)\/\/ END POSE_TIME/)[1],c);
+  const q=a=>[0,0,Math.sin(a/2),Math.cos(a/2)],name='Normalized_J_Bip_R_UpperArm.quaternion';
+  const idle=new THREE.AnimationClip('idle',2,[new THREE.QuaternionKeyframeTrack(name,[0,2],[...q(0),...q(0)])]);
+  const clip=new THREE.AnimationClip('kiss',4,[new THREE.QuaternionKeyframeTrack(name,[0,1.5,2.5,4],[...q(0),...q(1.6),...q(1.6),...q(0)])]);
+  const at=c._poseTime(clip,idle);
+  assert.ok(at>1.45&&at<2.55,'停在 '+at);
+  const half=c._poseTime(clip,idle,.5);
+  assert.ok(half>.6&&half<.95,'半路停在 '+half);
+});
 test('high five pauses the greeting at the raised frame and resumes the same clip after a tap',()=>{
   let now=0;const d=HighFive.createTimeline({now:()=>now,endTime:4.6666665});
   d.start();now=.5;assert.equal(d.tick().clipTime,1.45);

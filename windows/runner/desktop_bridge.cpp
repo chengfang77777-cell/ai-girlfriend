@@ -20,6 +20,7 @@ using std::min;
 
 #include "resource.h"
 #include "utils.h"
+#include "window_state.h"
 
 namespace {
 
@@ -28,12 +29,51 @@ using flutter::EncodableMap;
 using flutter::EncodableValue;
 
 constexpr UINT kTrayMessage = WM_APP + 0x51;
+constexpr UINT kAsyncResultMessage = WM_APP + 0x52;
 constexpr UINT_PTR kPttTimerId = 0xA11F0001;
+constexpr UINT_PTR kPetCursorTimerId = 0xA11F0002;
 constexpr UINT kTrayMenuBaseId = 41000;
+
+// Smallest size of the normal window, in logical pixels.
+constexpr int kMinWidth = 420;
+constexpr int kMinHeight = 560;
 
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+
+// SetWindowCompositionAttribute is exported by user32 but not declared in the
+// SDK. It is what lets a window that draws with alpha show the desktop behind.
+struct AccentPolicy {
+  int state;
+  int flags;
+  int gradient_color;
+  int animation_id;
+};
+struct CompositionAttribute {
+  int attribute;
+  void* data;
+  ULONG size;
+};
+constexpr int kAccentDisabled = 0;
+constexpr int kAccentTransparentGradient = 2;
+constexpr int kAttributeAccentPolicy = 19;
+
+bool SetAccent(HWND window, int state) {
+  using Function = BOOL(WINAPI*)(HWND, CompositionAttribute*);
+  static const auto function = reinterpret_cast<Function>(GetProcAddress(
+      GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
+  if (!function) {
+    return false;
+  }
+  AccentPolicy policy{state, 2, 0, 0};
+  CompositionAttribute attribute{kAttributeAccentPolicy, &policy,
+                                 sizeof(policy)};
+  return function(window, &attribute) != FALSE;
+}
 
 std::wstring Utf16FromUtf8(const std::string& utf8) {
   if (utf8.empty()) {
@@ -118,6 +158,56 @@ bool IsShellWindowClass(const std::wstring& class_name) {
          class_name == L"Windows.UI.Core.CoreWindow";
 }
 
+bool IsCloaked(HWND window) {
+  int cloaked = 0;
+  return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked,
+                                         sizeof(cloaked))) &&
+         cloaked != 0;
+}
+
+// Window bounds without the invisible resize borders.
+bool VisibleBounds(HWND window, RECT* bounds) {
+  return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                         bounds, sizeof(*bounds))) ||
+         GetWindowRect(window, bounds) != FALSE;
+}
+
+std::wstring WindowClass(HWND window) {
+  wchar_t name[128] = L"";
+  GetClassNameW(window, name, static_cast<int>(sizeof(name) / sizeof(name[0])));
+  return name;
+}
+
+// Whether |window| hides what is behind it. Click-through and translucent
+// overlays (recording tools, frame counters) do not.
+bool HidesWhatIsBehind(HWND window, const RECT& bounds) {
+  const LONG_PTR style = GetWindowLongPtr(window, GWL_EXSTYLE);
+  if (style & WS_EX_TRANSPARENT) {
+    return false;
+  }
+  if (style & WS_EX_LAYERED) {
+    BYTE alpha = 0;
+    DWORD flags = 0;
+    if (!GetLayeredWindowAttributes(window, nullptr, &alpha, &flags) ||
+        (flags & LWA_COLORKEY) || ((flags & LWA_ALPHA) && alpha < 255)) {
+      return false;
+    }
+  }
+  // A window over the whole monitor that is not the active one is an overlay.
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
+  if (window != GetForegroundWindow() &&
+      GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+                     &monitor) &&
+      bounds.left <= monitor.rcMonitor.left &&
+      bounds.top <= monitor.rcMonitor.top &&
+      bounds.right >= monitor.rcMonitor.right &&
+      bounds.bottom >= monitor.rcMonitor.bottom) {
+    return false;
+  }
+  return true;
+}
+
 bool FindJpegEncoder(CLSID* clsid) {
   UINT count = 0;
   UINT bytes = 0;
@@ -139,10 +229,129 @@ bool FindJpegEncoder(CLSID* clsid) {
   return false;
 }
 
+// Encodes a bitmap that is not selected into any DC.
+bool EncodeJpeg(HBITMAP bitmap, int quality, std::vector<uint8_t>* out) {
+  CLSID encoder{};
+  IStream* stream = nullptr;
+  if (!FindJpegEncoder(&encoder) ||
+      FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) {
+    return false;
+  }
+  bool ok = false;
+  {
+    Gdiplus::Bitmap image(bitmap, nullptr);
+    ULONG quality_value = static_cast<ULONG>(quality);
+    Gdiplus::EncoderParameters parameters{};
+    parameters.Count = 1;
+    parameters.Parameter[0].Guid = Gdiplus::EncoderQuality;
+    parameters.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
+    parameters.Parameter[0].NumberOfValues = 1;
+    parameters.Parameter[0].Value = &quality_value;
+    if (image.Save(stream, &encoder, &parameters) == Gdiplus::Ok) {
+      STATSTG stat{};
+      HGLOBAL global = nullptr;
+      if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) &&
+          SUCCEEDED(GetHGlobalFromStream(stream, &global)) && global) {
+        const size_t size = static_cast<size_t>(stat.cbSize.QuadPart);
+        if (const void* data = GlobalLock(global)) {
+          const auto* bytes = static_cast<const uint8_t*>(data);
+          out->assign(bytes, bytes + size);
+          GlobalUnlock(global);
+          ok = size > 0;
+        }
+      }
+    }
+  }
+  stream->Release();
+  return ok;
+}
+
+// Copies |parts| of |source| into a new bitmap; each part is a source rect and
+// the rect it is stretched to.
+HBITMAP ComposeBitmap(HDC screen,
+                      HBITMAP source,
+                      int width,
+                      int height,
+                      const std::vector<std::pair<RECT, RECT>>& parts) {
+  const HDC from = CreateCompatibleDC(screen);
+  const HDC to = CreateCompatibleDC(screen);
+  HBITMAP target = CreateCompatibleBitmap(screen, width, height);
+  if (from && to && target) {
+    const HGDIOBJ old_from = SelectObject(from, source);
+    const HGDIOBJ old_to = SelectObject(to, target);
+    PatBlt(to, 0, 0, width, height, BLACKNESS);
+    SetStretchBltMode(to, HALFTONE);
+    SetBrushOrgEx(to, 0, 0, nullptr);
+    for (const auto& [src, dst] : parts) {
+      StretchBlt(to, dst.left, dst.top, dst.right - dst.left,
+                 dst.bottom - dst.top, from, src.left, src.top,
+                 src.right - src.left, src.bottom - src.top, SRCCOPY);
+    }
+    SelectObject(from, old_from);
+    SelectObject(to, old_to);
+  }
+  if (from) {
+    DeleteDC(from);
+  }
+  if (to) {
+    DeleteDC(to);
+  }
+  return target;
+}
+
+// Magnifies the given regions (left, top, width, height in thousandths of the
+// frame) and stacks them top to bottom, so small HUD text stays readable.
+bool EncodeCrops(HDC screen,
+                 HBITMAP source,
+                 int width,
+                 int height,
+                 const std::vector<int>& crops,
+                 int quality,
+                 std::vector<uint8_t>* out) {
+  constexpr int kColumn = 960;
+  constexpr int kGap = 8;
+  constexpr int kMaxHeight = 1600;
+  std::vector<std::pair<RECT, RECT>> parts;
+  int y = 0;
+  for (size_t i = 0; i + 3 < crops.size(); i += 4) {
+    RECT src{};
+    src.left = std::clamp(MulDiv(crops[i], width, 1000), 0, width);
+    src.top = std::clamp(MulDiv(crops[i + 1], height, 1000), 0, height);
+    src.right =
+        std::clamp(MulDiv(crops[i] + crops[i + 2], width, 1000), 0, width);
+    src.bottom =
+        std::clamp(MulDiv(crops[i + 1] + crops[i + 3], height, 1000), 0, height);
+    const int w = src.right - src.left;
+    const int h = src.bottom - src.top;
+    if (w < 16 || h < 16) {
+      continue;
+    }
+    const double scale = std::min(2.5, static_cast<double>(kColumn) / w);
+    RECT dst{0, y, static_cast<LONG>(w * scale),
+             y + static_cast<LONG>(h * scale)};
+    if (dst.bottom > kMaxHeight) {
+      break;
+    }
+    parts.emplace_back(src, dst);
+    y = dst.bottom + kGap;
+  }
+  if (parts.empty()) {
+    return false;
+  }
+  const HBITMAP collage =
+      ComposeBitmap(screen, source, kColumn, y - kGap, parts);
+  if (!collage) {
+    return false;
+  }
+  const bool ok = EncodeJpeg(collage, quality, out);
+  DeleteObject(collage);
+  return ok;
+}
+
 }  // namespace
 
 DesktopBridge::DesktopBridge(flutter::BinaryMessenger* messenger, HWND window)
-    : window_(window) {
+    : window_(window), perception_(std::make_unique<NativePerception>()) {
   Gdiplus::GdiplusStartupInput startup_input;
   Gdiplus::GdiplusStartup(&gdiplus_token_, &startup_input, nullptr);
   taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
@@ -156,8 +365,12 @@ DesktopBridge::DesktopBridge(flutter::BinaryMessenger* messenger, HWND window)
 }
 
 DesktopBridge::~DesktopBridge() {
+  *alive_ = false;
   channel_->SetMethodCallHandler(nullptr);
+  perception_.reset();
+  DrainAsyncResults();
   MicStop();
+  ReleaseDxgi();
   SetPushToTalkKey(0);
   SetTray(false, std::wstring());
   if (gdiplus_token_ != 0) {
@@ -198,21 +411,53 @@ void DesktopBridge::HandleMethodCall(
     // 0 = no pixel cap. Vision APIs shrink anything above their own limit, so
     // larger captures only cost upload time.
     const int max_pixels = std::max(0, GetInt(args, "maxPixels", 0));
+    std::vector<int> crops;
+    if (const EncodableValue* value = Find(args, "crops")) {
+      if (const auto* list = std::get_if<EncodableList>(value)) {
+        for (const EncodableValue& entry : *list) {
+          const auto* number = std::get_if<int32_t>(&entry);
+          crops.push_back(number ? *number : 0);
+        }
+      }
+    }
+    std::vector<uint8_t> detail;
     if (!CaptureScreen(max_width, max_pixels, quality, &jpeg, &thumb, &width,
-                       &height)) {
+                       &height, crops, &detail)) {
       result->Error("capture_failed", "Screen capture failed");
       return;
     }
     EncodableMap map;
     map[EncodableValue("jpeg")] = EncodableValue(std::move(jpeg));
     map[EncodableValue("thumb")] = EncodableValue(std::move(thumb));
+    map[EncodableValue("detail")] = EncodableValue(std::move(detail));
     map[EncodableValue("width")] = EncodableValue(width);
     map[EncodableValue("height")] = EncodableValue(height);
     result->Success(EncodableValue(std::move(map)));
   } else if (method == "setPetMode") {
     SetPetMode(GetBool(args, "enabled", false), GetInt(args, "width", 340),
                GetInt(args, "height", 500), GetInt(args, "x", 0),
-               GetInt(args, "y", 0), Find(args, "x") != nullptr);
+               GetInt(args, "y", 0), Find(args, "x") != nullptr,
+               GetBool(args, "seeThrough", false));
+    result->Success(EncodableValue(true));
+  } else if (method == "setHitRegions") {
+    // A flat list of logical pixels: left, top, width, height, ...
+    std::vector<RECT> regions;
+    if (const EncodableValue* value = Find(args, "rects")) {
+      if (const auto* list = std::get_if<EncodableList>(value)) {
+        const int dpi = static_cast<int>(GetDpiForWindow(window_));
+        std::vector<int> numbers;
+        for (const EncodableValue& entry : *list) {
+          const auto* number = std::get_if<int32_t>(&entry);
+          numbers.push_back(number ? MulDiv(*number, dpi, 96) : 0);
+        }
+        for (size_t i = 0; i + 3 < numbers.size(); i += 4) {
+          regions.push_back(RECT{numbers[i], numbers[i + 1],
+                                 numbers[i] + numbers[i + 2],
+                                 numbers[i + 1] + numbers[i + 3]});
+        }
+      }
+    }
+    SetHitRegions(std::move(regions));
     result->Success(EncodableValue(true));
   } else if (method == "setWindowVisible") {
     SetWindowVisible(GetBool(args, "visible", true));
@@ -222,6 +467,11 @@ void DesktopBridge::HandleMethodCall(
   } else if (method == "startDrag") {
     ReleaseCapture();
     SendMessage(window_, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
+    if (pet_mode_) {
+      RECT rect{};
+      GetWindowRect(window_, &rect);
+      window_state::SavePet(POINT{rect.left, rect.top});
+    }
     result->Success(EncodableValue(true));
   } else if (method == "setTray") {
     tray_items_.clear();
@@ -258,6 +508,46 @@ void DesktopBridge::HandleMethodCall(
   } else if (method == "quit") {
     result->Success(EncodableValue(true));
     PostMessage(window_, WM_CLOSE, 0, 0);
+  } else if (method == "protectBytes") {
+    const auto* data_val = Find(args, "data");
+    const auto* bytes = data_val ? std::get_if<std::vector<uint8_t>>(data_val) : nullptr;
+    std::vector<uint8_t> cipher;
+    if (!bytes || !ProtectBytes(*bytes, &cipher)) {
+      result->Error("dpapi_failed", "CryptProtectData failed");
+      return;
+    }
+    result->Success(EncodableValue(std::move(cipher)));
+  } else if (method == "unprotectBytes") {
+    const auto* data_val = Find(args, "data");
+    const auto* bytes = data_val ? std::get_if<std::vector<uint8_t>>(data_val) : nullptr;
+    std::vector<uint8_t> plain;
+    if (!bytes || !UnprotectBytes(*bytes, &plain)) {
+      result->Error("dpapi_failed", "CryptUnprotectData failed");
+      return;
+    }
+    result->Success(EncodableValue(std::move(plain)));
+  } else if (method == "pickFile") {
+    const auto picked = PickFile(Utf16FromUtf8(GetString(args, "title")),
+                                 Utf16FromUtf8(GetString(args, "filter")));
+    result->Success(picked ? EncodableValue(*picked) : EncodableValue());
+  } else if (method == "saveFile") {
+    const auto saved = SaveFile(Utf16FromUtf8(GetString(args, "title")),
+                                Utf16FromUtf8(GetString(args, "defaultName")),
+                                Utf16FromUtf8(GetString(args, "filter")));
+    result->Success(saved ? EncodableValue(*saved) : EncodableValue());
+  } else if (method == "readClipboardImage") {
+    const int max_width = std::clamp(GetInt(args, "maxWidth", 1920), 320, 3840);
+    const int quality = std::clamp(GetInt(args, "quality", 85), 30, 95);
+    std::vector<uint8_t> jpeg;
+    if (!ReadClipboardImageJpeg(max_width, quality, &jpeg)) {
+      result->Success(EncodableValue());
+      return;
+    }
+    result->Success(EncodableValue(std::move(jpeg)));
+  } else if (method == "readWorkContext") {
+    HandleReadWorkContext(args, std::move(result));
+  } else if (method == "captureApexHud") {
+    HandleCaptureApexHud(args, std::move(result));
   } else {
     result->NotImplemented();
   }
@@ -290,11 +580,12 @@ EncodableMap DesktopBridge::ForegroundInfo() {
       RECT rect{};
       MONITORINFO monitor{};
       monitor.cbSize = sizeof(monitor);
+      bool covers = false;
       const HMONITOR handle =
           MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
       if (GetWindowRect(foreground, &rect) &&
           GetMonitorInfo(handle, &monitor)) {
-        const bool covers = rect.left <= monitor.rcMonitor.left &&
+        covers = rect.left <= monitor.rcMonitor.left &&
                             rect.top <= monitor.rcMonitor.top &&
                             rect.right >= monitor.rcMonitor.right &&
                             rect.bottom >= monitor.rcMonitor.bottom;
@@ -303,10 +594,13 @@ EncodableMap DesktopBridge::ForegroundInfo() {
         fullscreen = covers && !IsZoomed(foreground);
       }
       // Windows' own verdict (the one Focus Assist uses) catches exclusive
-      // Direct3D full screen and maximized-borderless cases.
+      // Direct3D full screen and maximized-borderless cases. BUSY is also
+      // reported while any overlay covers the monitor (recorders, remote
+      // control), so it only counts when the foreground window does too.
       QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
       if (SUCCEEDED(SHQueryUserNotificationState(&state)) &&
-          (state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN)) {
+          ((state == QUNS_BUSY && covers) ||
+           state == QUNS_RUNNING_D3D_FULL_SCREEN)) {
         fullscreen = true;
       }
     }
@@ -335,13 +629,299 @@ EncodableMap DesktopBridge::WindowRect() {
   return map;
 }
 
+void DesktopBridge::ReleaseDxgi() {
+  if (dxgi_staging_) {
+    dxgi_staging_->Release();
+    dxgi_staging_ = nullptr;
+  }
+  if (dxgi_dupl_) {
+    dxgi_dupl_->Release();
+    dxgi_dupl_ = nullptr;
+  }
+  if (dxgi_context_) {
+    dxgi_context_->Release();
+    dxgi_context_ = nullptr;
+  }
+  if (dxgi_device_) {
+    dxgi_device_->Release();
+    dxgi_device_ = nullptr;
+  }
+  dxgi_monitor_ = nullptr;
+  dxgi_width_ = 0;
+  dxgi_height_ = 0;
+  dxgi_has_frame_ = false;
+}
+
+bool DesktopBridge::InitDxgiForMonitor(HMONITOR monitor) {
+  if (dxgi_dupl_ && dxgi_monitor_ == monitor) {
+    return true;
+  }
+  ReleaseDxgi();
+
+  IDXGIFactory1* factory = nullptr;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1),
+                                reinterpret_cast<void**>(&factory))) ||
+      !factory) {
+    return false;
+  }
+
+  IDXGIAdapter1* target_adapter = nullptr;
+  IDXGIOutput* target_output = nullptr;
+  for (UINT ai = 0;; ++ai) {
+    IDXGIAdapter1* adapter = nullptr;
+    if (factory->EnumAdapters1(ai, &adapter) == DXGI_ERROR_NOT_FOUND) {
+      break;
+    }
+    for (UINT oi = 0;; ++oi) {
+      IDXGIOutput* output = nullptr;
+      if (adapter->EnumOutputs(oi, &output) == DXGI_ERROR_NOT_FOUND) {
+        break;
+      }
+      DXGI_OUTPUT_DESC desc{};
+      if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == monitor) {
+        target_adapter = adapter;
+        target_output = output;
+        break;
+      }
+      output->Release();
+    }
+    if (target_output) {
+      break;
+    }
+    adapter->Release();
+  }
+  factory->Release();
+
+  if (!target_adapter || !target_output) {
+    if (target_output) target_output->Release();
+    if (target_adapter) target_adapter->Release();
+    return false;
+  }
+
+  D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+  const HRESULT dev_hr = D3D11CreateDevice(
+      target_adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+      D3D11_SDK_VERSION, &dxgi_device_, &level, &dxgi_context_);
+  target_adapter->Release();
+  if (FAILED(dev_hr) || !dxgi_device_ || !dxgi_context_) {
+    target_output->Release();
+    ReleaseDxgi();
+    return false;
+  }
+
+  IDXGIOutput1* output1 = nullptr;
+  const HRESULT qi_hr = target_output->QueryInterface(
+      __uuidof(IDXGIOutput1), reinterpret_cast<void**>(&output1));
+  target_output->Release();
+  if (FAILED(qi_hr) || !output1) {
+    ReleaseDxgi();
+    return false;
+  }
+
+  const HRESULT dup_hr = output1->DuplicateOutput(dxgi_device_, &dxgi_dupl_);
+  output1->Release();
+  if (FAILED(dup_hr) || !dxgi_dupl_) {
+    ReleaseDxgi();
+    return false;
+  }
+
+  DXGI_OUTDUPL_DESC dupl_desc{};
+  dxgi_dupl_->GetDesc(&dupl_desc);
+  dxgi_width_ = static_cast<int>(dupl_desc.ModeDesc.Width);
+  dxgi_height_ = static_cast<int>(dupl_desc.ModeDesc.Height);
+  if (dxgi_width_ <= 0 || dxgi_height_ <= 0) {
+    ReleaseDxgi();
+    return false;
+  }
+
+  D3D11_TEXTURE2D_DESC tex_desc{};
+  tex_desc.Width = static_cast<UINT>(dxgi_width_);
+  tex_desc.Height = static_cast<UINT>(dxgi_height_);
+  tex_desc.MipLevels = 1;
+  tex_desc.ArraySize = 1;
+  tex_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  tex_desc.SampleDesc.Count = 1;
+  tex_desc.Usage = D3D11_USAGE_STAGING;
+  tex_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  if (FAILED(dxgi_device_->CreateTexture2D(&tex_desc, nullptr, &dxgi_staging_)) ||
+      !dxgi_staging_) {
+    ReleaseDxgi();
+    return false;
+  }
+
+  dxgi_monitor_ = monitor;
+  return true;
+}
+
+bool DesktopBridge::CaptureMonitorDxgi(HMONITOR monitor,
+                                         int target_width,
+                                         int target_height,
+                                         HBITMAP* out_bitmap) {
+  if (!out_bitmap || !InitDxgiForMonitor(monitor)) {
+    return false;
+  }
+
+  IDXGIResource* resource = nullptr;
+  DXGI_OUTDUPL_FRAME_INFO frame_info{};
+  HRESULT hr = dxgi_dupl_->AcquireNextFrame(50, &frame_info, &resource);
+  if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+    hr = dxgi_dupl_->AcquireNextFrame(100, &frame_info, &resource);
+  }
+  if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
+    ReleaseDxgi();
+    return false;
+  }
+  if (FAILED(hr) || !resource) {
+    return false;
+  }
+
+  ID3D11Texture2D* frame_tex = nullptr;
+  const HRESULT tex_hr = resource->QueryInterface(
+      __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&frame_tex));
+  resource->Release();
+  if (FAILED(tex_hr) || !frame_tex) {
+    dxgi_dupl_->ReleaseFrame();
+    return false;
+  }
+
+  dxgi_context_->CopyResource(dxgi_staging_, frame_tex);
+  dxgi_has_frame_ = true;
+  frame_tex->Release();
+  dxgi_dupl_->ReleaseFrame();
+
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  if (FAILED(dxgi_context_->Map(dxgi_staging_, 0, D3D11_MAP_READ, 0, &mapped)) ||
+      !mapped.pData) {
+    return false;
+  }
+
+  BITMAPINFO src_info{};
+  src_info.bmiHeader.biSize = sizeof(src_info.bmiHeader);
+  src_info.bmiHeader.biWidth = dxgi_width_;
+  src_info.bmiHeader.biHeight = -dxgi_height_;
+  src_info.bmiHeader.biPlanes = 1;
+  src_info.bmiHeader.biBitCount = 32;
+  src_info.bmiHeader.biCompression = BI_RGB;
+
+  const HDC screen = GetDC(nullptr);
+  if (!screen) {
+    dxgi_context_->Unmap(dxgi_staging_, 0);
+    return false;
+  }
+  const HDC dst_dc = CreateCompatibleDC(screen);
+  const HBITMAP dst_bmp = CreateCompatibleBitmap(screen, target_width, target_height);
+  bool copied = false;
+  if (dst_dc && dst_bmp) {
+    const HGDIOBJ prev = SelectObject(dst_dc, dst_bmp);
+    SetStretchBltMode(dst_dc, HALFTONE);
+    SetBrushOrgEx(dst_dc, 0, 0, nullptr);
+    // StretchDIBits handles arbitrary row pitch by copying row by row if needed.
+    if (mapped.RowPitch == static_cast<UINT>(dxgi_width_ * 4)) {
+      copied = StretchDIBits(dst_dc, 0, 0, target_width, target_height, 0, 0,
+                             dxgi_width_, dxgi_height_, mapped.pData, &src_info,
+                             DIB_RGB_COLORS, SRCCOPY) > 0;
+    } else {
+      std::vector<uint8_t> packed(static_cast<size_t>(dxgi_width_) * dxgi_height_ * 4);
+      const auto* src_bytes = static_cast<const uint8_t*>(mapped.pData);
+      const size_t row_bytes = static_cast<size_t>(dxgi_width_) * 4;
+      for (int y = 0; y < dxgi_height_; ++y) {
+        memcpy(packed.data() + static_cast<size_t>(y) * row_bytes,
+               src_bytes + static_cast<size_t>(y) * mapped.RowPitch, row_bytes);
+      }
+      copied = StretchDIBits(dst_dc, 0, 0, target_width, target_height, 0, 0,
+                             dxgi_width_, dxgi_height_, packed.data(), &src_info,
+                             DIB_RGB_COLORS, SRCCOPY) > 0;
+    }
+    SelectObject(dst_dc, prev);
+  }
+  if (dst_dc) DeleteDC(dst_dc);
+  ReleaseDC(nullptr, screen);
+  dxgi_context_->Unmap(dxgi_staging_, 0);
+
+  if (!copied) {
+    if (dst_bmp) DeleteObject(dst_bmp);
+    return false;
+  }
+  *out_bitmap = dst_bmp;
+  return true;
+}
+
+HWND DesktopBridge::WorkTargetWindow() const {
+  const HWND foreground = GetForegroundWindow();
+  DWORD pid = 0;
+  if (foreground) {
+    GetWindowThreadProcessId(foreground, &pid);
+    if (pid != GetCurrentProcessId()) {
+      return foreground;
+    }
+  }
+  for (HWND window = GetWindow(window_, GW_HWNDNEXT); window;
+       window = GetWindow(window, GW_HWNDNEXT)) {
+    if (!IsWindowVisible(window) || IsIconic(window) || IsCloaked(window) ||
+        IsShellWindowClass(WindowClass(window)) ||
+        (GetWindowLongPtr(window, GWL_EXSTYLE) &
+         (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE))) {
+      continue;
+    }
+    GetWindowThreadProcessId(window, &pid);
+    RECT bounds{};
+    if (pid == GetCurrentProcessId() || !VisibleBounds(window, &bounds) ||
+        bounds.right - bounds.left < 200 || bounds.bottom - bounds.top < 120) {
+      continue;
+    }
+    return window;
+  }
+  return nullptr;
+}
+
+std::vector<RECT> DesktopBridge::OwnVisibleRects() const {
+  std::vector<RECT> rects;
+  RECT own{};
+  if (!IsWindowVisible(window_) || IsIconic(window_) ||
+      !VisibleBounds(window_, &own)) {
+    return rects;
+  }
+  const HRGN region = CreateRectRgnIndirect(&own);
+  for (HWND above = GetWindow(window_, GW_HWNDPREV); above;
+       above = GetWindow(above, GW_HWNDPREV)) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(above, &pid);
+    RECT bounds{};
+    RECT overlap{};
+    if (pid == GetCurrentProcessId() || !IsWindowVisible(above) ||
+        IsIconic(above) || IsCloaked(above) ||
+        IsShellWindowClass(WindowClass(above)) ||
+        !VisibleBounds(above, &bounds) ||
+        !IntersectRect(&overlap, &bounds, &own) ||
+        !HidesWhatIsBehind(above, bounds)) {
+      continue;
+    }
+    const HRGN cover = CreateRectRgnIndirect(&bounds);
+    CombineRgn(region, region, cover, RGN_DIFF);
+    DeleteObject(cover);
+  }
+  const DWORD size = GetRegionData(region, 0, nullptr);
+  if (size > 0) {
+    std::vector<uint8_t> storage(size);
+    auto* data = reinterpret_cast<RGNDATA*>(storage.data());
+    if (GetRegionData(region, size, data) > 0) {
+      const auto* first = reinterpret_cast<const RECT*>(data->Buffer);
+      rects.assign(first, first + data->rdh.nCount);
+    }
+  }
+  DeleteObject(region);
+  return rects;
+}
+
 bool DesktopBridge::CaptureScreen(int max_width,
                                   int max_pixels,
                                   int quality,
                                   std::vector<uint8_t>* jpeg,
                                   std::vector<uint8_t>* thumb,
                                   int* out_width,
-                                  int* out_height) {
+                                  int* out_height,
+                                  const std::vector<int>& crops,
+                                  std::vector<uint8_t>* detail) {
   const HWND foreground = GetForegroundWindow();
   const HMONITOR handle = MonitorFromWindow(
       foreground ? foreground : window_, MONITOR_DEFAULTTOPRIMARY);
@@ -364,32 +944,45 @@ bool DesktopBridge::CaptureScreen(int max_width,
         1, static_cast<int>(std::sqrt(static_cast<double>(max_pixels) *
                                       source_width / source_height)));
   }
-  const int height = std::max(1, MulDiv(source_height, width, source_width));
+  int height = std::max(1, MulDiv(source_height, width, source_width));
+  const int view_width = width;
+  const int view_height = height;
+  const bool with_crops = detail && crops.size() >= 4;
+  if (with_crops) {
+    width = source_width;
+    height = source_height;
+  }
 
   const HDC screen = GetDC(nullptr);
   if (!screen) {
     return false;
   }
   const HDC memory = CreateCompatibleDC(screen);
-  const HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+  HBITMAP bitmap = nullptr;
+  bool ok = CaptureMonitorDxgi(handle, width, height, &bitmap);
+  if (!ok) {
+    bitmap = CreateCompatibleBitmap(screen, width, height);
+  }
   const HDC thumb_dc = CreateCompatibleDC(screen);
   const HBITMAP thumb_bitmap = CreateCompatibleBitmap(screen, 16, 16);
-  bool ok = memory && bitmap && thumb_dc && thumb_bitmap;
+  const bool ready = memory && bitmap && thumb_dc && thumb_bitmap;
 
-  if (ok) {
+  if (ready) {
     const HGDIOBJ previous = SelectObject(memory, bitmap);
-    SetStretchBltMode(memory, HALFTONE);
-    SetBrushOrgEx(memory, 0, 0, nullptr);
-    ok = StretchBlt(memory, 0, 0, width, height, screen,
-                    monitor.rcMonitor.left, monitor.rcMonitor.top, source_width,
-                    source_height, SRCCOPY | CAPTUREBLT) != FALSE;
+    if (!ok) {
+      SetStretchBltMode(memory, HALFTONE);
+      SetBrushOrgEx(memory, 0, 0, nullptr);
+      ok = StretchBlt(memory, 0, 0, width, height, screen,
+                      monitor.rcMonitor.left, monitor.rcMonitor.top, source_width,
+                      source_height, SRCCOPY | CAPTUREBLT) != FALSE;
+    }
 
     // Never show the companion her own window.
-    RECT own{};
-    RECT overlap{};
-    if (ok && IsWindowVisible(window_) && !IsIconic(window_) &&
-        GetWindowRect(window_, &own) &&
-        IntersectRect(&overlap, &own, &monitor.rcMonitor)) {
+    for (const RECT& own : OwnVisibleRects()) {
+      RECT overlap{};
+      if (!ok || !IntersectRect(&overlap, &own, &monitor.rcMonitor)) {
+        continue;
+      }
       RECT scaled{};
       scaled.left =
           MulDiv(overlap.left - monitor.rcMonitor.left, width, source_width);
@@ -432,38 +1025,23 @@ bool DesktopBridge::CaptureScreen(int max_width,
       }
     }
     SelectObject(memory, previous);
+  } else {
+    ok = false;
   }
 
-  if (ok) {
-    ok = false;
-    CLSID encoder{};
-    IStream* stream = nullptr;
-    if (FindJpegEncoder(&encoder) &&
-        SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) && stream) {
-      Gdiplus::Bitmap image(bitmap, nullptr);
-      ULONG quality_value = static_cast<ULONG>(quality);
-      Gdiplus::EncoderParameters parameters{};
-      parameters.Count = 1;
-      parameters.Parameter[0].Guid = Gdiplus::EncoderQuality;
-      parameters.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
-      parameters.Parameter[0].NumberOfValues = 1;
-      parameters.Parameter[0].Value = &quality_value;
-      if (image.Save(stream, &encoder, &parameters) == Gdiplus::Ok) {
-        STATSTG stat{};
-        HGLOBAL global = nullptr;
-        if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) &&
-            SUCCEEDED(GetHGlobalFromStream(stream, &global)) && global) {
-          const size_t size = static_cast<size_t>(stat.cbSize.QuadPart);
-          if (const void* data = GlobalLock(global)) {
-            const auto* bytes = static_cast<const uint8_t*>(data);
-            jpeg->assign(bytes, bytes + size);
-            GlobalUnlock(global);
-            ok = size > 0;
-          }
-        }
-      }
-      stream->Release();
+  if (ok && with_crops) {
+    // One grab, two pictures: the whole frame scaled down, and the HUD regions
+    // magnified from the original pixels.
+    EncodeCrops(screen, bitmap, width, height, crops, quality, detail);
+    const HBITMAP view = ComposeBitmap(
+        screen, bitmap, view_width, view_height,
+        {{RECT{0, 0, width, height}, RECT{0, 0, view_width, view_height}}});
+    ok = view && EncodeJpeg(view, quality, jpeg);
+    if (view) {
+      DeleteObject(view);
     }
+  } else if (ok) {
+    ok = EncodeJpeg(bitmap, quality, jpeg);
   }
 
   if (thumb_bitmap) {
@@ -480,13 +1058,13 @@ bool DesktopBridge::CaptureScreen(int max_width,
   }
   ReleaseDC(nullptr, screen);
 
-  *out_width = width;
-  *out_height = height;
+  *out_width = view_width;
+  *out_height = view_height;
   return ok;
 }
 
 void DesktopBridge::SetPetMode(bool enabled, int width, int height, int x,
-                               int y, bool has_position) {
+                               int y, bool has_position, bool see_through) {
   const bool visible = IsWindowVisible(window_) != FALSE;
   if (enabled) {
     if (!pet_mode_) {
@@ -495,11 +1073,19 @@ void DesktopBridge::SetPetMode(bool enabled, int width, int height, int x,
       saved_style_ = GetWindowLongPtr(window_, GWL_STYLE);
       saved_ex_style_ = GetWindowLongPtr(window_, GWL_EXSTYLE);
     }
+    SetClickThrough(false);
     const int dpi = static_cast<int>(GetDpiForWindow(window_));
     const int pixel_width = MulDiv(width, dpi, 96);
     const int pixel_height = MulDiv(height, dpi, 96);
     int left = x;
     int top = y;
+    POINT remembered{};
+    if (!has_position &&
+        window_state::LoadPet(&remembered, pixel_width, pixel_height)) {
+      left = remembered.x;
+      top = remembered.y;
+      has_position = true;
+    }
     if (!has_position) {
       MONITORINFO monitor{};
       monitor.cbSize = sizeof(monitor);
@@ -519,17 +1105,21 @@ void DesktopBridge::SetPetMode(bool enabled, int width, int height, int x,
                          WS_EX_TOOLWINDOW | WS_EX_TOPMOST);
     SetWindowPos(window_, HWND_TOPMOST, left, top, pixel_width, pixel_height,
                  SWP_FRAMECHANGED | SWP_NOACTIVATE);
-    const int corner = 2;  // DWMWCP_ROUND
+    // DWMWCP_DONOTROUND / DWMWCP_ROUND
+    const int corner = see_through ? 1 : 2;
     DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner,
                           sizeof(corner));
+    SetSeeThrough(see_through);
     if (visible) {
       ShowWindow(window_, SW_SHOWNOACTIVATE);
     }
     pet_mode_ = true;
   } else if (pet_mode_) {
+    SetHitRegions({});
     if (visible) {
       ShowWindow(window_, SW_HIDE);
     }
+    SetSeeThrough(false);
     SetWindowLongPtr(window_, GWL_STYLE,
                      saved_style_ & ~static_cast<LONG_PTR>(WS_VISIBLE));
     SetWindowLongPtr(window_, GWL_EXSTYLE, saved_ex_style_);
@@ -547,6 +1137,90 @@ void DesktopBridge::SetPetMode(bool enabled, int width, int height, int x,
     SetWindowPlacement(window_, &saved_placement_);
     pet_mode_ = false;
   }
+}
+
+void DesktopBridge::SetSeeThrough(bool enabled) {
+  if (see_through_ == enabled) {
+    return;
+  }
+  see_through_ = enabled;
+  const MARGINS margins = enabled ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
+  DwmExtendFrameIntoClientArea(window_, &margins);
+  SetAccent(window_, enabled ? kAccentTransparentGradient : kAccentDisabled);
+  // DWMWA_COLOR_NONE / DWMWA_COLOR_DEFAULT
+  const COLORREF border = enabled ? 0xFFFFFFFE : 0xFFFFFFFF;
+  DwmSetWindowAttribute(window_, DWMWA_BORDER_COLOR, &border, sizeof(border));
+}
+
+void DesktopBridge::SetHitRegions(std::vector<RECT> regions) {
+  hit_regions_ = std::move(regions);
+  if (pet_mode_ && see_through_ && !hit_regions_.empty()) {
+    SetTimer(window_, kPetCursorTimerId, 40, nullptr);
+    PollPetCursor();
+    return;
+  }
+  KillTimer(window_, kPetCursorTimerId);
+  SetClickThrough(false);
+  pet_hover_ = false;
+}
+
+void DesktopBridge::PollPetCursor() {
+  if (!IsWindowVisible(window_)) {
+    return;
+  }
+  // Never change under a pressed button: she is being dragged or patted.
+  if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 ||
+      (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) {
+    return;
+  }
+  POINT cursor{};
+  if (!GetCursorPos(&cursor)) {
+    return;
+  }
+  ScreenToClient(window_, &cursor);
+  const bool inside =
+      std::any_of(hit_regions_.begin(), hit_regions_.end(),
+                  [&](const RECT& rect) { return PtInRect(&rect, cursor); });
+  SetClickThrough(!inside);
+  if (inside != pet_hover_) {
+    pet_hover_ = inside;
+    Invoke("onPetHover", EncodableValue(inside));
+  }
+}
+
+void DesktopBridge::SetClickThrough(bool enabled) {
+  if (click_through_ == enabled) {
+    return;
+  }
+  click_through_ = enabled;
+  LONG_PTR style = GetWindowLongPtr(window_, GWL_EXSTYLE);
+  constexpr LONG_PTR kFlags = WS_EX_TRANSPARENT | WS_EX_LAYERED;
+  style = enabled ? style | kFlags : style & ~kFlags;
+  SetWindowLongPtr(window_, GWL_EXSTYLE, style);
+}
+
+void DesktopBridge::SaveWindowState() {
+  WINDOWPLACEMENT placement = saved_placement_;
+  if (!pet_mode_) {
+    placement.length = sizeof(placement);
+    if (!GetWindowPlacement(window_, &placement)) {
+      return;
+    }
+  }
+  window_state::Placement state;
+  state.maximized = placement.showCmd == SW_SHOWMAXIMIZED ||
+                    (placement.showCmd == SW_SHOWMINIMIZED &&
+                     (placement.flags & WPF_RESTORETOMAXIMIZED) != 0);
+  // rcNormalPosition counts from the work area, not from the screen corner.
+  state.rect = placement.rcNormalPosition;
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (GetMonitorInfo(MonitorFromRect(&state.rect, MONITOR_DEFAULTTONEAREST),
+                     &info)) {
+    OffsetRect(&state.rect, info.rcWork.left - info.rcMonitor.left,
+               info.rcWork.top - info.rcMonitor.top);
+  }
+  window_state::SaveMain(state);
 }
 
 void DesktopBridge::SetWindowVisible(bool visible) {
@@ -708,12 +1382,16 @@ void DesktopBridge::OnMicData(WAVEHDR* header) {
   if (!mic_running_ || !wave_in_ || !header) {
     return;
   }
+  std::vector<uint8_t> chunk;
   if (header->dwBytesRecorded > 0) {
     const auto* begin = reinterpret_cast<const uint8_t*>(header->lpData);
-    std::vector<uint8_t> chunk(begin, begin + header->dwBytesRecorded);
+    chunk.assign(begin, begin + header->dwBytesRecorded);
+  }
+  // Re-queue Win32 waveIn buffer before dispatching IPC to Dart so zero audio frames drop.
+  waveInAddBuffer(wave_in_, header, sizeof(WAVEHDR));
+  if (!chunk.empty()) {
     Invoke("onMicChunk", EncodableValue(std::move(chunk)));
   }
-  waveInAddBuffer(wave_in_, header, sizeof(WAVEHDR));
 }
 
 std::optional<LRESULT> DesktopBridge::HandleMessage(HWND hwnd,
@@ -732,6 +1410,28 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(HWND hwnd,
     }
     return 0;
   }
+  if (message == window_state::ShowMessage()) {
+    // The app was started a second time.
+    Invoke("onTrayCommand", EncodableValue(std::string("show")));
+    SetWindowVisible(true);
+    SetForegroundWindow(window_);
+    return 0;
+  }
+  if (message == WM_CLOSE) {
+    SaveWindowState();
+    return std::nullopt;
+  }
+  if (message == WM_GETMINMAXINFO && !pet_mode_) {
+    const int dpi = static_cast<int>(GetDpiForWindow(window_));
+    auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+    info->ptMinTrackSize.x = MulDiv(kMinWidth, dpi, 96);
+    info->ptMinTrackSize.y = MulDiv(kMinHeight, dpi, 96);
+    return 0;
+  }
+  if (message == WM_TIMER && wparam == kPetCursorTimerId) {
+    PollPetCursor();
+    return 0;
+  }
   if (message == WM_TIMER && wparam == kPttTimerId) {
     PollPushToTalkKey();
     return 0;
@@ -740,10 +1440,539 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(HWND hwnd,
     OnMicData(reinterpret_cast<WAVEHDR*>(lparam));
     return 0;
   }
+  if (message == kAsyncResultMessage) {
+    DrainAsyncResults();
+    return 0;
+  }
   if (taskbar_created_message_ != 0 && message == taskbar_created_message_ &&
       tray_added_) {
     // Explorer restarted: the icon has to be registered again.
     tray_added_ = Shell_NotifyIconW(NIM_ADD, &tray_data_) != FALSE;
   }
   return std::nullopt;
+}
+
+bool DesktopBridge::ProtectBytes(const std::vector<uint8_t>& plain,
+                                 std::vector<uint8_t>* cipher) {
+  if (plain.empty() || !cipher) {
+    return false;
+  }
+  DATA_BLOB input{};
+  input.pbData = const_cast<BYTE*>(plain.data());
+  input.cbData = static_cast<DWORD>(plain.size());
+  DATA_BLOB output{};
+  if (!CryptProtectData(&input, L"AiGirlfriendHiveKey", nullptr, nullptr,
+                        nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+    return false;
+  }
+  cipher->assign(output.pbData, output.pbData + output.cbData);
+  LocalFree(output.pbData);
+  return true;
+}
+
+bool DesktopBridge::UnprotectBytes(const std::vector<uint8_t>& cipher,
+                                   std::vector<uint8_t>* plain) {
+  if (cipher.empty() || !plain) {
+    return false;
+  }
+  DATA_BLOB input{};
+  input.pbData = const_cast<BYTE*>(cipher.data());
+  input.cbData = static_cast<DWORD>(cipher.size());
+  DATA_BLOB output{};
+  if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
+                          CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+    return false;
+  }
+  plain->assign(output.pbData, output.pbData + output.cbData);
+  SecureZeroMemory(output.pbData, output.cbData);
+  LocalFree(output.pbData);
+  return true;
+}
+
+namespace {
+
+// Converts a semicolon-delimited filter like "VRM (*.vrm)|*.vrm|All|*.*" into
+// a double-null-terminated Win32 OPENFILENAME filter buffer.
+std::wstring BuildDialogFilter(const std::wstring& spec) {
+  if (spec.empty()) {
+    std::wstring fallback = L"All Files (*.*)";
+    fallback.push_back(L'\0');
+    fallback += L"*.*";
+    fallback.push_back(L'\0');
+    fallback.push_back(L'\0');
+    return fallback;
+  }
+  std::wstring out;
+  for (wchar_t ch : spec) {
+    out.push_back(ch == L'|' ? L'\0' : ch);
+  }
+  out.push_back(L'\0');
+  out.push_back(L'\0');
+  return out;
+}
+
+}  // namespace
+
+std::optional<std::string> DesktopBridge::PickFile(
+    const std::wstring& title,
+    const std::wstring& filter_spec) {
+  wchar_t buffer[4096] = L"";
+  const std::wstring filter = BuildDialogFilter(filter_spec);
+  OPENFILENAMEW ofn{};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = window_;
+  ofn.lpstrFilter = filter.c_str();
+  ofn.nFilterIndex = 1;
+  ofn.lpstrFile = buffer;
+  ofn.nMaxFile = static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0]));
+  ofn.lpstrTitle = title.empty() ? nullptr : title.c_str();
+  ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetOpenFileNameW(&ofn)) {
+    return std::nullopt;
+  }
+  return Utf8FromUtf16(buffer);
+}
+
+std::optional<std::string> DesktopBridge::SaveFile(
+    const std::wstring& title,
+    const std::wstring& default_name,
+    const std::wstring& filter_spec) {
+  wchar_t buffer[4096] = L"";
+  if (!default_name.empty()) {
+    wcsncpy_s(buffer, default_name.c_str(), _TRUNCATE);
+  }
+  const std::wstring filter = BuildDialogFilter(filter_spec);
+  OPENFILENAMEW ofn{};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = window_;
+  ofn.lpstrFilter = filter.c_str();
+  ofn.nFilterIndex = 1;
+  ofn.lpstrFile = buffer;
+  ofn.nMaxFile = static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0]));
+  ofn.lpstrTitle = title.empty() ? nullptr : title.c_str();
+  ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetSaveFileNameW(&ofn)) {
+    return std::nullopt;
+  }
+  return Utf8FromUtf16(buffer);
+}
+
+bool DesktopBridge::ReadClipboardImageJpeg(int max_width,
+                                           int quality,
+                                           std::vector<uint8_t>* jpeg) {
+  if (!jpeg || !IsClipboardFormatAvailable(CF_DIB) || !OpenClipboard(window_)) {
+    return false;
+  }
+  bool ok = false;
+  HANDLE handle = GetClipboardData(CF_DIB);
+  if (handle) {
+    const void* raw = GlobalLock(handle);
+    if (raw) {
+      const auto* bmi = static_cast<const BITMAPINFO*>(raw);
+      const int src_w = bmi->bmiHeader.biWidth;
+      const int src_h = std::abs(bmi->bmiHeader.biHeight);
+      if (src_w > 0 && src_h > 0 && bmi->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER)) {
+        const BYTE* base = static_cast<const BYTE*>(raw);
+        DWORD palette_bytes = 0;
+        if (bmi->bmiHeader.biBitCount <= 8) {
+          const DWORD colors = bmi->bmiHeader.biClrUsed != 0
+                                   ? bmi->bmiHeader.biClrUsed
+                                   : (1u << bmi->bmiHeader.biBitCount);
+          palette_bytes = colors * sizeof(RGBQUAD);
+        } else if (bmi->bmiHeader.biCompression == BI_BITFIELDS) {
+          palette_bytes = 3 * sizeof(DWORD);
+        }
+        const void* bits = base + bmi->bmiHeader.biSize + palette_bytes;
+        const int dst_w = std::min(src_w, max_width);
+        const int dst_h = std::max(1, MulDiv(src_h, dst_w, src_w));
+
+        const HDC screen = GetDC(nullptr);
+        if (screen) {
+          const HDC mem_dc = CreateCompatibleDC(screen);
+          const HBITMAP bmp = CreateCompatibleBitmap(screen, dst_w, dst_h);
+          if (mem_dc && bmp) {
+            const HGDIOBJ prev = SelectObject(mem_dc, bmp);
+            SetStretchBltMode(mem_dc, HALFTONE);
+            SetBrushOrgEx(mem_dc, 0, 0, nullptr);
+            const bool stretched = StretchDIBits(
+                mem_dc, 0, 0, dst_w, dst_h, 0, 0, src_w, src_h, bits, bmi,
+                DIB_RGB_COLORS, SRCCOPY) > 0;
+            SelectObject(mem_dc, prev);
+            if (stretched) {
+              CLSID encoder{};
+              IStream* stream = nullptr;
+              if (FindJpegEncoder(&encoder) &&
+                  SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+                  stream) {
+                Gdiplus::Bitmap gdip_bmp(bmp, nullptr);
+                ULONG q = static_cast<ULONG>(quality);
+                Gdiplus::EncoderParameters params{};
+                params.Count = 1;
+                params.Parameter[0].Guid = Gdiplus::EncoderQuality;
+                params.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
+                params.Parameter[0].NumberOfValues = 1;
+                params.Parameter[0].Value = &q;
+                if (gdip_bmp.Save(stream, &encoder, &params) == Gdiplus::Ok) {
+                  STATSTG stat{};
+                  HGLOBAL global = nullptr;
+                  if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) &&
+                      SUCCEEDED(GetHGlobalFromStream(stream, &global)) &&
+                      global) {
+                    const size_t size = static_cast<size_t>(stat.cbSize.QuadPart);
+                    if (const void* out_ptr = GlobalLock(global)) {
+                      const auto* out_bytes = static_cast<const uint8_t*>(out_ptr);
+                      jpeg->assign(out_bytes, out_bytes + size);
+                      GlobalUnlock(global);
+                      ok = size > 0;
+                    }
+                  }
+                }
+                stream->Release();
+              }
+            }
+          }
+          if (bmp) DeleteObject(bmp);
+          if (mem_dc) DeleteDC(mem_dc);
+          ReleaseDC(nullptr, screen);
+        }
+      }
+      GlobalUnlock(handle);
+    }
+  }
+  CloseClipboard();
+  return ok;
+}
+
+bool DesktopBridge::CaptureMonitorBgra(HMONITOR monitor,
+                                       bool mask_self,
+                                       std::vector<uint8_t>* bgra,
+                                       int* out_width,
+                                       int* out_height) {
+  if (!bgra || !out_width || !out_height) {
+    return false;
+  }
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (!GetMonitorInfo(monitor, &info)) {
+    return false;
+  }
+  const int mon_w = info.rcMonitor.right - info.rcMonitor.left;
+  const int mon_h = info.rcMonitor.bottom - info.rcMonitor.top;
+  if (mon_w <= 0 || mon_h <= 0) {
+    return false;
+  }
+
+  bool captured = false;
+  int width = mon_w;
+  int height = mon_h;
+
+  // Prefer DXGI Desktop Duplication (captures DirectX fullscreen games like Apex
+  // with zero process access / 100% EAC safe).
+  if (InitDxgiForMonitor(monitor)) {
+    IDXGIResource* resource = nullptr;
+    DXGI_OUTDUPL_FRAME_INFO frame_info{};
+    HRESULT hr = dxgi_dupl_->AcquireNextFrame(25, &frame_info, &resource);
+    if (SUCCEEDED(hr) && resource) {
+      ID3D11Texture2D* frame_tex = nullptr;
+      if (SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Texture2D),
+                                             reinterpret_cast<void**>(&frame_tex))) &&
+          frame_tex) {
+        dxgi_context_->CopyResource(dxgi_staging_, frame_tex);
+        dxgi_has_frame_ = true;
+        frame_tex->Release();
+      }
+      resource->Release();
+      dxgi_dupl_->ReleaseFrame();
+    } else if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
+      ReleaseDxgi();
+    }
+
+    if (dxgi_staging_ && dxgi_has_frame_) {
+      D3D11_MAPPED_SUBRESOURCE mapped{};
+      if (SUCCEEDED(dxgi_context_->Map(dxgi_staging_, 0, D3D11_MAP_READ, 0,
+                                       &mapped)) &&
+          mapped.pData) {
+        width = dxgi_width_;
+        height = dxgi_height_;
+        const size_t row_bytes = static_cast<size_t>(width) * 4;
+        bgra->resize(row_bytes * static_cast<size_t>(height));
+        const auto* src = static_cast<const uint8_t*>(mapped.pData);
+        for (int y = 0; y < height; ++y) {
+          std::memcpy(bgra->data() + static_cast<size_t>(y) * row_bytes,
+                      src + static_cast<size_t>(y) * mapped.RowPitch,
+                      row_bytes);
+        }
+        dxgi_context_->Unmap(dxgi_staging_, 0);
+        captured = true;
+      }
+    }
+  }
+
+  // Fallback to GDI BitBlt when DXGI hasn't seen a first dirty frame yet.
+  if (!captured) {
+    const HDC screen = GetDC(nullptr);
+    if (screen) {
+      const HDC mem_dc = CreateCompatibleDC(screen);
+      const HBITMAP bmp = CreateCompatibleBitmap(screen, mon_w, mon_h);
+      if (mem_dc && bmp) {
+        const HGDIOBJ prev = SelectObject(mem_dc, bmp);
+        if (BitBlt(mem_dc, 0, 0, mon_w, mon_h, screen, info.rcMonitor.left,
+                   info.rcMonitor.top, SRCCOPY | CAPTUREBLT) != FALSE) {
+          BITMAPINFO bmi{};
+          bmi.bmiHeader.biSize = sizeof(bmi.bmiHeader);
+          bmi.bmiHeader.biWidth = mon_w;
+          bmi.bmiHeader.biHeight = -mon_h;
+          bmi.bmiHeader.biPlanes = 1;
+          bmi.bmiHeader.biBitCount = 32;
+          bmi.bmiHeader.biCompression = BI_RGB;
+          bgra->resize(static_cast<size_t>(mon_w) * mon_h * 4);
+          if (GetDIBits(mem_dc, bmp, 0, static_cast<UINT>(mon_h), bgra->data(),
+                        &bmi, DIB_RGB_COLORS) == mon_h) {
+            width = mon_w;
+            height = mon_h;
+            captured = true;
+          }
+        }
+        SelectObject(mem_dc, prev);
+      }
+      if (bmp) DeleteObject(bmp);
+      if (mem_dc) DeleteDC(mem_dc);
+      ReleaseDC(nullptr, screen);
+    }
+  }
+
+  if (!captured) {
+    bgra->clear();
+    return false;
+  }
+
+  // Mask our own companion window so local OCR never reads our own UI text.
+  if (mask_self) {
+    for (const RECT& own : OwnVisibleRects()) {
+      RECT overlap{};
+      if (!IntersectRect(&overlap, &own, &info.rcMonitor)) {
+        continue;
+      }
+      const int x0 = std::clamp(
+          MulDiv(overlap.left - info.rcMonitor.left, width, mon_w), 0, width);
+      const int y0 = std::clamp(
+          MulDiv(overlap.top - info.rcMonitor.top, height, mon_h), 0, height);
+      const int x1 = std::clamp(
+          MulDiv(overlap.right - info.rcMonitor.left, width, mon_w), 0, width);
+      const int y1 = std::clamp(
+          MulDiv(overlap.bottom - info.rcMonitor.top, height, mon_h), 0, height);
+      for (int y = y0; y < y1; ++y) {
+        uint8_t* row =
+            bgra->data() + (static_cast<size_t>(y) * width + x0) * 4;
+        for (int x = x0; x < x1; ++x) {
+          row[0] = 128;
+          row[1] = 128;
+          row[2] = 128;
+          row[3] = 255;
+          row += 4;
+        }
+      }
+    }
+  }
+
+  *out_width = width;
+  *out_height = height;
+  return true;
+}
+
+void DesktopBridge::EnqueueAsyncResult(
+    std::shared_ptr<flutter::MethodResult<EncodableValue>> result,
+    EncodableValue value) {
+  {
+    std::lock_guard<std::mutex> lock(async_mutex_);
+    async_results_.push({std::move(result), std::move(value)});
+  }
+  if (window_) {
+    PostMessageW(window_, kAsyncResultMessage, 0, 0);
+  }
+}
+
+void DesktopBridge::DrainAsyncResults() {
+  std::queue<PendingAsyncResult> local;
+  {
+    std::lock_guard<std::mutex> lock(async_mutex_);
+    std::swap(local, async_results_);
+  }
+  while (!local.empty()) {
+    auto item = std::move(local.front());
+    local.pop();
+    if (item.result) {
+      item.result->Success(std::move(item.value));
+    }
+  }
+}
+
+void DesktopBridge::HandleReadWorkContext(
+    const EncodableMap* args,
+    std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
+  if (!perception_) {
+    result->Success(EncodableValue());
+    return;
+  }
+  const bool allow_ocr = GetBool(args, "ocrFallback", true);
+  const int max_chars = GetInt(args, "maxChars", 1400);
+
+  const HWND target = WorkTargetWindow();
+  std::string process;
+  std::string title;
+  if (target) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(target, &pid);
+    process = Utf8FromUtf16(ProcessName(pid).c_str());
+    wchar_t text[512] = L"";
+    if (GetWindowTextW(target, text,
+                       static_cast<int>(sizeof(text) / sizeof(text[0]))) > 0) {
+      title = Utf8FromUtf16(text);
+    }
+  }
+
+  WorkTextSnapshot snap = perception_->ReadWorkTextOnUiThread(
+      window_, target, process, last_clipboard_seq_, max_chars);
+  if (snap.clipboard_seq != 0) {
+    last_clipboard_seq_ = snap.clipboard_seq;
+  }
+
+  const auto to_map = [snap, process, title](const std::string& ocr_text) {
+    EncodableMap map;
+    map[EncodableValue("process")] = EncodableValue(process);
+    map[EncodableValue("title")] = EncodableValue(title);
+    map[EncodableValue("url")] = EncodableValue(snap.url);
+    map[EncodableValue("selectedText")] = EncodableValue(snap.selected_text);
+    map[EncodableValue("focusedText")] = EncodableValue(snap.focused_text);
+    map[EncodableValue("clipboardText")] = EncodableValue(snap.clipboard_text);
+    map[EncodableValue("ocrText")] = EncodableValue(ocr_text);
+    return map;
+  };
+
+  const size_t uia_chars =
+      snap.selected_text.size() + snap.focused_text.size();
+  const bool need_ocr = allow_ocr && target && uia_chars < 120;
+  if (!need_ocr || work_ocr_busy_.exchange(true)) {
+    result->Success(EncodableValue(to_map(std::string())));
+    return;
+  }
+
+  // Only the window being worked in: other windows on the screen would fill
+  // the text with things that have nothing to do with the question.
+  const HMONITOR monitor = MonitorFromWindow(target, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  RECT bounds{};
+  RECT area{};
+  std::vector<uint8_t> screen;
+  int w = 0;
+  int h = 0;
+  if (!GetMonitorInfo(monitor, &info) || !VisibleBounds(target, &bounds) ||
+      !IntersectRect(&area, &bounds, &info.rcMonitor) ||
+      !CaptureMonitorBgra(monitor, true, &screen, &w, &h)) {
+    work_ocr_busy_ = false;
+    result->Success(EncodableValue(to_map(std::string())));
+    return;
+  }
+  const int mon_w = info.rcMonitor.right - info.rcMonitor.left;
+  const int mon_h = info.rcMonitor.bottom - info.rcMonitor.top;
+  const int x0 = std::clamp(
+      MulDiv(area.left - info.rcMonitor.left, w, mon_w), 0, w);
+  const int y0 = std::clamp(
+      MulDiv(area.top - info.rcMonitor.top, h, mon_h), 0, h);
+  const int crop_w =
+      std::clamp(MulDiv(area.right - info.rcMonitor.left, w, mon_w), 0, w) - x0;
+  const int crop_h =
+      std::clamp(MulDiv(area.bottom - info.rcMonitor.top, h, mon_h), 0, h) - y0;
+  auto shared_bgra = std::make_shared<std::vector<uint8_t>>();
+  if (crop_w > 0 && crop_h > 0) {
+    const size_t row = static_cast<size_t>(crop_w) * 4;
+    shared_bgra->resize(row * static_cast<size_t>(crop_h));
+    for (int y = 0; y < crop_h; ++y) {
+      std::memcpy(shared_bgra->data() + static_cast<size_t>(y) * row,
+                  screen.data() + (static_cast<size_t>(y0 + y) * w + x0) * 4,
+                  row);
+    }
+  }
+
+  auto shared_result =
+      std::shared_ptr<flutter::MethodResult<EncodableValue>>(std::move(result));
+  auto alive = alive_;
+  perception_->PostWorkerTask([this, alive, shared_result, to_map, shared_bgra,
+                               crop_w, crop_h]() mutable {
+    std::string ocr_text;
+    if (*alive && perception_) {
+      ocr_text = perception_->RunOcrBgraOnWorker(shared_bgra->data(), crop_w,
+                                                 crop_h, false, false);
+    }
+    work_ocr_busy_ = false;
+    if (!*alive) {
+      return;
+    }
+    EnqueueAsyncResult(shared_result, EncodableValue(to_map(ocr_text)));
+  });
+}
+
+void DesktopBridge::HandleCaptureApexHud(
+    const EncodableMap* args,
+    std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
+  if (!perception_ || apex_hud_busy_.exchange(true)) {
+    result->Success(EncodableValue());
+    return;
+  }
+  const bool run_tr_ocr = GetBool(args, "runTopRightOcr", true);
+  const bool run_ct_ocr = GetBool(args, "runCenterOcr", true);
+  const bool force_ocr = GetBool(args, "forceOcr", false);
+
+  const HWND foreground = GetForegroundWindow();
+  const HMONITOR monitor = MonitorFromWindow(
+      foreground ? foreground : window_, MONITOR_DEFAULTTOPRIMARY);
+  std::vector<uint8_t> bgra;
+  int w = 0;
+  int h = 0;
+  if (!CaptureMonitorBgra(monitor, false, &bgra, &w, &h)) {
+    apex_hud_busy_ = false;
+    result->Success(EncodableValue());
+    return;
+  }
+
+  const uint64_t prev_tr = force_ocr ? 0 : last_apex_tr_hash_;
+  const uint64_t prev_ct = force_ocr ? 0 : last_apex_ct_hash_;
+  auto shared_result =
+      std::shared_ptr<flutter::MethodResult<EncodableValue>>(std::move(result));
+  auto alive = alive_;
+  auto shared_bgra = std::make_shared<std::vector<uint8_t>>(std::move(bgra));
+  perception_->PostWorkerTask([this, alive, shared_result, shared_bgra, w, h,
+                               run_tr_ocr, run_ct_ocr, prev_tr,
+                               prev_ct]() mutable {
+    ApexHudAnalysis analysis;
+    if (*alive && perception_) {
+      analysis = perception_->AnalyzeApexHudOnWorker(
+          *shared_bgra, w, h, run_tr_ocr, run_ct_ocr, prev_tr, prev_ct);
+      if (analysis.top_right_hash != 0) {
+        last_apex_tr_hash_ = analysis.top_right_hash;
+      }
+      if (analysis.center_hash != 0) {
+        last_apex_ct_hash_ = analysis.center_hash;
+      }
+    }
+    apex_hud_busy_ = false;
+    if (!*alive) {
+      return;
+    }
+    EncodableMap map;
+    map[EncodableValue("hudDetected")] = EncodableValue(analysis.hud_detected);
+    map[EncodableValue("viewportWidth")] =
+        EncodableValue(analysis.viewport_width);
+    map[EncodableValue("viewportHeight")] =
+        EncodableValue(analysis.viewport_height);
+    map[EncodableValue("hpPercent")] = EncodableValue(analysis.hp_percent);
+    map[EncodableValue("shieldPercent")] =
+        EncodableValue(analysis.shield_percent);
+    map[EncodableValue("shieldTier")] = EncodableValue(analysis.shield_tier);
+    map[EncodableValue("knocked")] = EncodableValue(analysis.knocked);
+    map[EncodableValue("topRightOcr")] = EncodableValue(analysis.top_right_ocr);
+    map[EncodableValue("centerOcr")] = EncodableValue(analysis.center_ocr);
+    EnqueueAsyncResult(shared_result, EncodableValue(std::move(map)));
+  });
 }

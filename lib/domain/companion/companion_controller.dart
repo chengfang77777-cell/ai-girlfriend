@@ -9,6 +9,11 @@ import '../../data/api_keys.dart';
 import '../../data/deepseek_api.dart';
 import '../../data/desktop_bridge.dart';
 import '../../data/doubao_asr.dart';
+import '../../data/free_quota.dart';
+import '../../data/llm_provider.dart' show qwenFreeTierMessage;
+import '../../data/mimo_asr.dart' show AsrException;
+import '../../data/qwen_asr.dart';
+import '../../data/preset_characters.dart';
 import '../../data/storage_service.dart';
 import '../../data/user_profile.dart';
 import '../../data/voice_log.dart';
@@ -20,13 +25,21 @@ import '../chat_provider.dart';
 import '../voice_provider.dart';
 import 'companion_settings.dart';
 import 'daily_life.dart';
+import 'game_profile.dart';
 import 'memory_service.dart';
 import 'mood_service.dart';
 import 'proactive_policy.dart';
+import 'room_sense.dart';
+import 'scene_tone.dart';
 import 'screen_journal.dart';
 import 'screen_sense.dart';
 import 'companion_mode.dart';
+import 'game_state/game_state_models.dart';
+import 'game_state/game_state_service.dart';
 import 'voice_input.dart';
+import 'work_context_sense.dart';
+import 'work_rhythm.dart';
+import 'world_context.dart';
 
 /// 主页向陪伴控制器暴露的能力：谁在聊、现在忙不忙、怎么把一句话说出来。
 abstract class CompanionHost {
@@ -50,6 +63,12 @@ abstract class CompanionHost {
   /// 把识别出的语音当作一条用户消息发出。
   Future<void> submitVoiceText(String text);
 
+  /// 你多半说完了，最终识别结果还没出来：先想着怎么回 [text]。
+  void prepareVoiceReply(String text);
+
+  /// 她马上要主动说一句：先把语音连接建好。
+  void warmUpSpeech();
+
   /// 立刻让她停止说话（你开口打断时）。
   void interruptSpeech();
 
@@ -58,7 +77,15 @@ abstract class CompanionHost {
 }
 
 /// 聊天前由控制器准备好的附加信息。
-typedef ChatPreparation = ({String? context, Uint8List? image});
+/// [image] 始终为最新单帧（保持向后兼容），[images] 为按时间顺序排列的 1~3 帧因果画面。
+typedef ChatPreparation = ({
+  String? context,
+  Uint8List? image,
+  List<Uint8List> images,
+
+  /// 这一轮请求的特别要求（游戏陪伴才有）
+  ReplyTuning? tuning,
+});
 
 /// 桌面陪伴的总控：定时读取屏幕状态、决定要不要主动开口、处理语音输入、
 /// 管理窗口（桌宠小窗、全屏时隐藏、托盘）和长期记忆。
@@ -90,15 +117,28 @@ class CompanionController extends ChangeNotifier {
       debugPrint('[Companion] settings unavailable: $error');
     }
     sense = ScreenSense(bridge: bridge, journal: journal, clock: _clock);
+    workContext = WorkContextSense(bridge: bridge, clock: _clock);
+    gameState = GameStateService(
+      bridge: bridge,
+      clock: _clock,
+      onPushEvent: _onPushGameEvent,
+    );
     memory = MemoryService(storage, clock: _clock);
     mood = MoodService(storage, clock: _clock);
     voice = VoiceInput(
       bridge: bridge,
       recognizer: recognizer,
       onText: (text) async => host?.submitVoiceText(text),
-      onState: (_) => notifyListeners(),
+      onState: (state) {
+        // 你一开口就先把画面留下：等你说完、识别完，画面往往已经变了
+        if (state == VoiceInputState.recording && _mode == CompanionMode.game) {
+          unawaited(sense.captureSpeechMoment(_effective));
+        }
+        notifyListeners();
+      },
       onError: (message) => host?.showCompanionNotice(message),
       onSpeechStart: () => host?.interruptSpeech(),
+      onLikelyDone: (text) => host?.prepareVoiceReply(text),
       // 她说话时开放麦不会一听到声音就打断她，要连续说满两秒
       isSpeaking: () => host?.companionSpeaking ?? false,
       isBusy: () => host?.companionBusy ?? false,
@@ -141,37 +181,81 @@ class CompanionController extends ChangeNotifier {
   late final _mimoAsr = AsrService(
       apiKey: () => ApiKeys(storage).read(ModelRole.asr, 'mimo'));
   late final _mimoRecognizer = BatchRecognizer(_mimoAsr);
-  late final _doubaoRecognizer = FallbackRecognizer(
+  /// 免费额度还剩多少：用完了就换下一个识别服务。
+  late final _freeQuota = FreeQuota(storage, clock: _clock);
+
+  FallbackRecognizer _withFallback(
+          String engine, String name, SpeechRecognizer primary) =>
+      FallbackRecognizer(
+        primary,
+        _mimoRecognizer,
+        onUsed: (seconds) =>
+            _freeQuota.add(AsrEngines.quotaId(engine), seconds),
+        onFallback: (error) {
+          if (error is AsrException && error.message == qwenFreeTierMessage) {
+            _freeQuota.markOut(AsrEngines.quotaId(engine));
+          }
+          VoiceLog.write('[语音输入] $name 识别出错，改用 MiMo：$error');
+        },
+      );
+
+  late final _doubaoRecognizer = _withFallback(
+    AsrEngines.doubao,
+    '豆包',
     DoubaoAsr(
         apiKey: () => ApiKeys(storage).read(ModelRole.asr, 'doubao_speech'),
-        // 她的名字当热词：你喊她时更容易认对（游戏陪伴里要靠名字判断是不是在跟她说）
-        hotwords: () {
-          final character = host?.companionCharacter;
-          return character == null
-              ? const <String>[]
-              : CharacterNames.hotwordsOf(character);
-        }),
-    _mimoRecognizer,
-    onFallback: (error) =>
-        VoiceLog.write('[语音输入] 豆包识别出错，改用 MiMo：$error'),
+        hotwords: _hotwords),
   );
 
-  /// 设置里选的语音输入；没选过时有豆包语音密钥就用豆包流式识别，否则用 MiMo。
-  /// 豆包识别出错时这句话自动交给 MiMo 再识别一次（填了 MiMo 密钥的话）。
+  late final _paraformerRecognizer = _withFallback(
+    AsrEngines.paraformer,
+    'Paraformer',
+    QwenAsr(
+        apiKey: () => ApiKeys(storage).read(ModelRole.asr, 'dashscope'),
+        modelId: QwenAsr.paraformerModel),
+  );
+
+  /// 她的名字当热词：你喊她时更容易认对（游戏陪伴里要靠名字判断是不是在跟她说）
+  List<String> _hotwords() {
+    final character = host?.companionCharacter;
+    return character == null
+        ? const <String>[]
+        : [
+            ...CharacterNames.hotwordsOf(character),
+            // 打游戏时说的多是游戏里的词（“残血”“拆包”），也当热词
+            if (_mode == CompanionMode.game) ...gameProfile.terms,
+          ];
+  }
+
+  /// 设置里选的语音输入；选的是「自动」时按 [AsrEngines.resolve] 挑一个还免费的。
+  /// 豆包、Paraformer 识别出错时这句话自动交给 MiMo 再识别一次（填了 MiMo 密钥的话）。
   SpeechRecognizer recognizer() {
-    final saved = storage.getSetting<String>(AppConstants.asrEngineKey);
-    final useDoubao = saved == AsrEngines.doubao ||
-        (saved == null && ApiKeys(storage).has('doubao_speech'));
-    return useDoubao ? _doubaoRecognizer : _mimoRecognizer;
+    final id = AsrEngines.resolve(
+        storage.getSetting<String>(AppConstants.asrEngineKey),
+        ApiKeys(storage).has,
+        _freeQuota.isFree);
+    return switch (id) {
+      AsrEngines.doubao => _doubaoRecognizer,
+      AsrEngines.paraformer => _paraformerRecognizer,
+      _ => _mimoRecognizer,
+    };
   }
 
   final ScreenJournal journal = ScreenJournal();
   late final ScreenSense sense;
+  late final WorkContextSense workContext;
+  late final GameStateService gameState;
   late final MemoryService memory;
 
   /// 她的心情和你们的亲密度
   late final MoodService mood;
   late final VoiceInput voice;
+
+  /// 游戏实时状态高速轮询定时器（1.5 秒一次，仅在游戏陪伴且开启游戏感知时运行）
+  Timer? _gameStateTimer;
+  DateTime? _lastUrgentGameSpeechAt;
+  static const urgentGameEventGap = Duration(seconds: 10);
+  static const gameStatePollInterval = Duration(milliseconds: 1500);
 
   /// 开放麦上一次听到你在跟别人说话（游戏陪伴里没叫她）的时间
   DateTime? _lastOverheardAt;
@@ -197,6 +281,9 @@ class CompanionController extends ChangeNotifier {
   /// 进入游戏陪伴后，过了这个时间点就把窗口藏起来。
   DateTime? _gameHideAt;
 
+  /// 最近一次切换陪伴模式的时间（游戏/看剧高频互动用它计预热期）。
+  DateTime? _modeEnteredAt;
+
   /// 看屏幕这件事只由陪伴模式决定，和存盘的设置无关。
   CompanionSettings get _effective =>
       _settings.copyWith(screenSense: _mode.watchesScreen);
@@ -220,6 +307,7 @@ class CompanionController extends ChangeNotifier {
     final previous = _mode;
     _mode = next;
     final now = _clock();
+    _modeEnteredAt = now;
     // 换了场合，之前的节奏不再算数
     _ignoredCount = 0;
     _lastDeclinedAt = null;
@@ -230,6 +318,13 @@ class CompanionController extends ChangeNotifier {
     if (!next.watchesScreen) {
       // 退出陪伴：她看过的屏幕内容不再留着
       journal.clear();
+    }
+    _rhythm.clear();
+    if (next != CompanionMode.work) {
+      workContext.clear();
+    }
+    if (next != CompanionMode.game) {
+      gameState.reset();
     }
     if (next == CompanionMode.game) {
       // 留三秒让界面上的提示被看到，然后藏起来，只剩声音
@@ -247,6 +342,7 @@ class CompanionController extends ChangeNotifier {
       _settings = _settings.copyWith(paused: false);
     }
     _restartTimer();
+    _syncGameStateTimer();
     await _refreshTray();
     notifyListeners();
     await _tick();
@@ -254,10 +350,11 @@ class CompanionController extends ChangeNotifier {
   }
 
   /// 现在的陪伴方式下，隔多久截一张图（用户在设置里调）。
-  Duration get shotInterval => Duration(
-      seconds: _mode == CompanionMode.game
-          ? _settings.gameShotSeconds
-          : _settings.workShotSeconds);
+  Duration get shotInterval => switch (_mode) {
+        CompanionMode.game => Duration(seconds: _settings.gameShotSeconds),
+        CompanionMode.watch => Duration(seconds: _settings.watchShotSeconds),
+        _ => Duration(seconds: _settings.workShotSeconds),
+      };
 
   /// 截图间隔设得比默认节拍还短时，节拍跟着缩短，否则来不及按时截图。
   Duration get _tickPeriod {
@@ -271,10 +368,155 @@ class CompanionController extends ChangeNotifier {
     _timer = Timer.periodic(_tickPeriod, (_) => unawaited(_tick()));
   }
 
+  void _syncGameStateTimer() {
+    _gameStateTimer?.cancel();
+    _gameStateTimer = null;
+    if (!_started ||
+        _mode != CompanionMode.game ||
+        !_settings.gameStateSense ||
+        _settings.paused) {
+      return;
+    }
+    _gameStateTimer = Timer.periodic(
+      gameStatePollInterval,
+      (_) => unawaited(_pollGameStateFast()),
+    );
+  }
+
+  void _onPushGameEvent(GameLiveEvent event) {
+    final snap = sense.last;
+    if (snap == null || _mode != CompanionMode.game) return;
+    notifyListeners();
+    unawaited(_handleUrgentGameEvent(event, snap));
+  }
+
+  GameProfile? _seenGame;
+
+  /// 你正在玩的是哪个游戏；切到她的窗口时还算刚才那个。
+  GameProfile get gameProfile {
+    final foreground = sense.last?.foreground;
+    if (foreground != null &&
+        !foreground.isSelf &&
+        foreground.process.isNotEmpty) {
+      _seenGame = GameProfile.of(foreground.process,
+          foreground.fullscreen ? foreground.title : '');
+    }
+    return _seenGame ?? GameProfile.of('', '');
+  }
+
+  /// 战况过了这么久才轮到她说，就不说了：那一下已经过去了。
+  static const gameEventFreshFor = Duration(seconds: 8);
+
+  /// 游戏陪伴这一轮怎么问模型：旧聊天只带最近几句，说话稳一点、短一点。
+  static ReplyTuning _gameTuning(String? imageNote) => ReplyTuning(
+        imageNote: imageNote,
+        historyLimit: 6,
+        historyWindow: const Duration(minutes: 10),
+        temperature: 0.5,
+        maxTokens: 300,
+      );
+
+  /// 你正在说话，或者刚跟队友说过话。
+  bool _userTalking(DateTime now) {
+    final overheardAt = _lastOverheardAt;
+    return (overheardAt != null &&
+            now.difference(overheardAt) < overheardQuiet) ||
+        voice.state != VoiceInputState.off &&
+            voice.state != VoiceInputState.listening;
+  }
+
+  Future<void> _pollGameStateFast() async {
+    if (!_started ||
+        _mode != CompanionMode.game ||
+        !_settings.gameStateSense ||
+        _settings.paused) {
+      return;
+    }
+    final snap = sense.last;
+    if (snap == null || snap.blocked) return;
+    final prevLabel = gameState.previewLabel;
+    final events = await gameState.poll(snap, _settings);
+    if (gameState.previewLabel != prevLabel) {
+      notifyListeners();
+    }
+    if (events.isNotEmpty) {
+      for (final event in events) {
+        await _handleUrgentGameEvent(event, snap);
+      }
+    }
+  }
+
+  Future<void> _handleUrgentGameEvent(
+    GameLiveEvent event,
+    ScreenSnapshot snapshot,
+  ) async {
+    if (!event.worthSpeaking) return;
+    if (!_settings.proactive || _settings.paused || _proactiveRunning) return;
+    final currentHost = host;
+    final api = _apiOf();
+    final character = currentHost?.companionCharacter;
+    if (currentHost == null || api == null || character == null) return;
+    if (windowHidden && !_autoPlayOf()) return;
+    if (_userTalking(_clock()) ||
+        currentHost.companionBusy ||
+        currentHost.companionUserTyping ||
+        currentHost.companionMuted) {
+      return;
+    }
+    final now = _clock();
+    if (_lastUrgentGameSpeechAt != null &&
+        now.difference(_lastUrgentGameSpeechAt!) < urgentGameEventGap) {
+      return;
+    }
+    _lastUrgentGameSpeechAt = now;
+    _proactiveRunning = true;
+    try {
+      Uint8List? image;
+      List<Uint8List>? images;
+      String? imageNote;
+      final vision = _visionOf();
+      if (_useDirectVision(api, vision)) {
+        final view = await sense.captureGameView(_effective, gameProfile);
+        images = view?.images;
+        image = view?.current;
+        imageNote = view?.note;
+      }
+      final spoken = await _sayUnprompted(
+        character,
+        api,
+        reason: '${event.urgentPrompt}（实时战况事件：${event.summary}，直接开口 speak 填 true，18字以内短促有情绪）',
+        insist: true,
+        image: image,
+        images: images,
+        startedAt: now,
+        tuning: _gameTuning(imageNote),
+        freshFor: gameEventFreshFor,
+      );
+      _jitter = _random.nextDouble();
+      if (spoken) {
+        _lastProactiveAt = _clock();
+      }
+    } catch (error) {
+      debugPrint('[Companion] urgent game speech failed: $error');
+    } finally {
+      _proactiveRunning = false;
+    }
+  }
+
   /// 语言模型和识图模型是不是同一个：是的话聊天时直接把截图给它看，
   /// 不是的话截图只给识图模型，语言模型读它写下的文字。
   static bool _sameModel(DeepSeekApi chat, DeepSeekApi vision) =>
       chat.provider.id == vision.provider.id;
+
+  /// 游戏/看剧模式下若开启极速直看且语言模型自身支持识图，直接走单跳多帧直出，
+  /// 砍掉“A看图写摘要 → B盲聊”的两跳延迟与二手信息失真。
+  bool _useDirectVision(DeepSeekApi? chat, DeepSeekApi? vision) {
+    if (chat == null) return false;
+    if (vision != null && _sameModel(chat, vision)) return true;
+    return chat.supportsVision &&
+        _settings.directGameVision &&
+        (_mode == CompanionMode.game || _mode == CompanionMode.watch);
+  }
 
   ScreenDescriber _detailedLook(DeepSeekApi vision) =>
       (jpeg, hint) => vision.describeScreen(jpeg, hint: hint, detailed: true);
@@ -291,8 +533,19 @@ class CompanionController extends ChangeNotifier {
   bool _userForcedShow = false;
   int _calmTicks = 0;
 
+  /// 她在自己房间里：身边有什么、手上在做什么（形象页面报上来的）
+  final RoomSense _room = RoomSense();
+  void reportRoom(String state) => _room.report(state, _clock());
+
   /// 窗口当前是否被藏起来了（她只剩声音）
   bool get windowHidden => _hiddenByUs || _hiddenByUser;
+
+  /// 你正在打游戏、她又没藏起来：画面少画一半，把显卡和处理器留给游戏。
+  bool get yieldToGame =>
+      _started &&
+      _mode == CompanionMode.game &&
+      !windowHidden &&
+      sense.last?.mode == ScreenMode.gaming;
 
   // 主动搭话
   bool _proactiveRunning = false;
@@ -325,6 +578,16 @@ class CompanionController extends ChangeNotifier {
 
   static const _dailyKey = 'companion_daily_v1';
 
+  /// 工作时的节奏：卡住了、解决了、忙完一段
+  final WorkRhythm _rhythm = WorkRhythm();
+  DateTime? _lastWorkMomentAt;
+
+  /// 工作时这几种话之间至少隔这么久
+  static const workMomentGap = Duration(minutes: 8);
+
+  /// 开口前等模型最多这么久：过了这一刻再说就不合时宜了
+  static const proactivePatience = Duration(seconds: 15);
+
   ScreenSnapshot? get snapshot => sense.last;
 
   /// 两次读取屏幕状态的间隔
@@ -342,7 +605,7 @@ class CompanionController extends ChangeNotifier {
       ..add(bridge.trayCommands.listen(_onTrayCommand));
     await _refreshTray();
     await bridge.setPushToTalkKey(_settings.pushToTalkKey);
-    if (_settings.petMode) await bridge.setPetMode(true);
+    if (_settings.petMode) await _applyPetMode();
     if (_settings.openMic) await voice.setOpenMic(true);
     _restartTimer();
     notifyListeners();
@@ -360,11 +623,21 @@ class CompanionController extends ChangeNotifier {
     }
     if (!_started) return;
     if (previous.workShotSeconds != next.workShotSeconds ||
-        previous.gameShotSeconds != next.gameShotSeconds) {
+        previous.gameShotSeconds != next.gameShotSeconds ||
+        previous.watchShotSeconds != next.watchShotSeconds) {
       _restartTimer();
     }
-    if (previous.petMode != next.petMode) {
-      await bridge.setPetMode(next.petMode);
+    if (previous.gameStateSense != next.gameStateSense ||
+        previous.paused != next.paused) {
+      _syncGameStateTimer();
+      if (!next.gameStateSense) gameState.reset();
+    }
+    if (previous.workNativeText && !next.workNativeText) {
+      workContext.clear();
+    }
+    if (previous.petMode != next.petMode ||
+        (next.petMode && previous.petSeeThrough != next.petSeeThrough)) {
+      await _applyPetMode();
     }
     if (previous.pushToTalkKey != next.pushToTalkKey) {
       await bridge.setPushToTalkKey(next.pushToTalkKey);
@@ -388,6 +661,16 @@ class CompanionController extends ChangeNotifier {
       await bridge.setWindowVisible(true);
     }
   }
+
+  /// 桌宠此刻是不是去掉了背景：界面上所有底色都不画。
+  bool get seeThrough =>
+      _started && _settings.petMode && _settings.petSeeThrough;
+
+  /// 去掉背景时窗口高一些：她是全身站着的。
+  Future<void> _applyPetMode() => bridge.setPetMode(_settings.petMode,
+      width: 340,
+      height: _settings.petSeeThrough ? 580 : 500,
+      seeThrough: _settings.petSeeThrough);
 
   Future<void> _refreshTray() => bridge.setTray(
         enabled: true,
@@ -418,6 +701,9 @@ class CompanionController extends ChangeNotifier {
     switch (command) {
       case 'click' || 'toggle':
         unawaited(toggleWindow());
+      case 'show':
+        // 已经开着又点了一次图标：原生那边会把窗口叫到前面，这里把“藏起来”的记录清掉
+        if (windowHidden) unawaited(toggleWindow());
       case 'work':
         unawaited(setMode(_mode == CompanionMode.work
             ? CompanionMode.chat
@@ -462,9 +748,21 @@ class CompanionController extends ChangeNotifier {
     if (_ticking) return;
     _ticking = true;
     try {
+      final api = _apiOf();
       final vision = _visionOf();
-      final canDescribe =
-          _mode.watchesScreen && !_settings.paused && vision != null;
+      final directFast = _useDirectVision(api, vision) &&
+          (_mode == CompanionMode.game || _mode == CompanionMode.watch);
+      final workUsesNativeText = _mode == CompanionMode.work &&
+          _settings.workNativeText &&
+          !_settings.paused &&
+          workContext.hasFreshUsableText(_clock()) &&
+          !WorkContextSense.isVisualApp(sense.last?.foreground.process ?? '');
+      // 极速单跳直看开启或工作模式原生读字就绪时，跳过云端后台 describeScreen，省费用降延迟
+      final canDescribe = _mode.watchesScreen &&
+          !_settings.paused &&
+          vision != null &&
+          !directFast &&
+          !workUsesNativeText;
       final snapshot = await sense.tick(
         _effective,
         describe: canDescribe
@@ -475,8 +773,29 @@ class CompanionController extends ChangeNotifier {
         assumeGaming: _mode == CompanionMode.game,
         noteInterval: _mode.watchesScreen ? shotInterval : null,
       );
+      if (_mode == CompanionMode.work &&
+          _settings.workNativeText &&
+          !_settings.paused &&
+          !snapshot.blocked) {
+        await workContext.refresh(snapshot, _settings);
+        _watchWork(snapshot);
+      }
+      if (directFast && !_settings.paused && !snapshot.blocked) {
+        await sense.sampleFrameForBuffer(_effective);
+      }
       await _syncWindow(snapshot);
       _trackPresence(snapshot);
+      if (_mode == CompanionMode.game &&
+          _settings.gameStateSense &&
+          !_settings.paused &&
+          !snapshot.blocked) {
+        final gameEvents = await gameState.poll(snapshot, _settings);
+        if (gameEvents.isNotEmpty) {
+          for (final event in gameEvents) {
+            await _handleUrgentGameEvent(event, snapshot);
+          }
+        }
+      }
       _maybeSpeak(snapshot);
       notifyListeners();
     } catch (error) {
@@ -484,6 +803,49 @@ class CompanionController extends ChangeNotifier {
     } finally {
       _ticking = false;
     }
+  }
+
+  /// 工作陪伴：看出你卡住了、解决了、忙完一段，就让她轻轻说一句（说不说由模型定）。
+  void _watchWork(ScreenSnapshot snapshot) {
+    final reading = workContext.latest;
+    final fresh = reading != null &&
+        reading.process == snapshot.foreground.process &&
+        workContext.readWithin(const Duration(seconds: 12), snapshot.time);
+    final moment = _rhythm.update(
+      now: snapshot.time,
+      process: snapshot.foreground.process,
+      idleSeconds: snapshot.idleSeconds,
+      text: fresh ? '${reading.focusedText}\n${reading.ocrText}'.trim() : '',
+    );
+    if (moment == null) return;
+    final now = snapshot.time;
+    final last = _lastWorkMomentAt;
+    if (last != null && now.difference(last) < workMomentGap) return;
+    final currentHost = host;
+    final api = _apiOf();
+    final character = currentHost?.companionCharacter;
+    if (!_settings.proactive ||
+        _proactiveRunning ||
+        currentHost == null ||
+        api == null ||
+        character == null ||
+        currentHost.companionBusy ||
+        currentHost.companionUserTyping ||
+        currentHost.companionMuted ||
+        _userTalking(now) ||
+        (windowHidden && !_autoPlayOf())) {
+      return;
+    }
+    _lastWorkMomentAt = now;
+    final trigger = switch (moment) {
+      WorkMoment.stuck => ProactiveTrigger.workStuck,
+      WorkMoment.solved => ProactiveTrigger.workSolved,
+      WorkMoment.breather => ProactiveTrigger.workBreather,
+    };
+    unawaited(_speak(trigger, snapshot, character, api,
+        detail: moment == WorkMoment.stuck
+            ? WorkContextSense.sanitize(_rhythm.problem, maxChars: 120)
+            : null));
   }
 
   /// 游戏或全屏视频在前台时把窗口藏起来，离开后再放回来。
@@ -559,7 +921,9 @@ class CompanionController extends ChangeNotifier {
     final due = _settings.memory ? memory.dueEvent(character.id, now) : null;
     // 她自己的作息、心情：普通聊天时，她在上课上班、或者正生着气，话少一些；按作息在睡觉时
     // 只说打招呼、早安晚安、记挂的事这几种一定要说的
-    final life = _settings.dailyLife ? DailyLife.at(character, now) : null;
+    final life = _settings.dailyLife
+        ? DailyLife.at(character, now, storage: storage)
+        : null;
     final feeling = _settings.moods ? mood.load(character.id) : null;
     var talkativeness = _mode.talkativeness(_settings.talkativeness);
     if (_mode == CompanionMode.chat) {
@@ -567,25 +931,57 @@ class CompanionController extends ChangeNotifier {
       if ((feeling?.valence ?? 0) <= -0.45) talkativeness--;
       talkativeness = math.max(0, talkativeness);
     }
-    final overheardAt = _lastOverheardAt;
+    final activeScreen =
+        _mode == CompanionMode.game || _mode == CompanionMode.watch;
+    int? customMin;
+    int? customMax;
+    if (_mode != CompanionMode.work) {
+      var (effMin, effMax) = PresetCharacters.effectiveProactiveRange(
+        character.id,
+        _settings.proactiveMinSeconds,
+        _settings.proactiveMaxSeconds,
+      );
+      if (_mode == CompanionMode.chat) {
+        var moodLifeScale = 1.0;
+        if (life?.busy ?? false) moodLifeScale *= 1.4;
+        if ((feeling?.valence ?? 0) <= -0.45) moodLifeScale *= 1.6;
+        if (moodLifeScale != 1.0) {
+          effMin = (effMin * moodLifeScale).round().clamp(8, 600);
+          effMax = (effMax * moodLifeScale).round().clamp(effMin, 600);
+        }
+      }
+      // 没自己设过间隔的话，打游戏时按游戏类型放慢：十几秒说一句太吵
+      if (_mode == CompanionMode.game &&
+          _settings.proactiveMinSeconds ==
+              CompanionSettings.defaultProactiveMinSeconds &&
+          _settings.proactiveMaxSeconds ==
+              CompanionSettings.defaultProactiveMaxSeconds) {
+        final quiet = gameProfile.quietSeconds;
+        effMax = math.max(effMax, quiet * 3 ~/ 2);
+        effMin = math.max(effMin, quiet);
+      }
+      customMin = effMin;
+      customMax = effMax;
+    }
     final trigger = _policy.decide(ProactiveInput(
       now: snapshot.time,
       mode: snapshot.mode,
       talkativeness: talkativeness,
-      sessionStartedAt: _sessionStartedAt,
+      sessionStartedAt:
+          activeScreen ? (_modeEnteredAt ?? _sessionStartedAt) : _sessionStartedAt,
       busy: currentHost.companionBusy ||
           currentHost.companionUserTyping ||
           // 你刚在跟队友说话：别插嘴
-          (overheardAt != null && now.difference(overheardAt) < overheardQuiet) ||
-          voice.state != VoiceInputState.off &&
-              voice.state != VoiceInputState.listening,
+          _userTalking(now) ||
+          // 正在交火：别找话说
+          _mode == CompanionMode.game && gameState.fighting(now),
       muted: currentHost.companionMuted,
       lastUserMessageAt: _lastUserMessageAt,
       lastAssistantAt: _lastAssistantAt,
       lastProactiveAt: _lastProactiveAt,
       lastDeclinedAt: _lastDeclinedAt,
-      // 打游戏时腾不出手回话很正常，不因为没被搭理就越说越少
-      ignoredCount: _mode == CompanionMode.game ? 0 : _ignoredCount,
+      // 游戏/看剧时你专心玩或看片，不因为没回话就越说越少
+      ignoredCount: activeScreen ? 0 : _ignoredCount,
       returnedAt: _returnedAt,
       appSwitchedAt: _appSwitchedAt,
       lastRestReminderAt: _lastRestReminderAt,
@@ -594,11 +990,16 @@ class CompanionController extends ChangeNotifier {
       appOpenedAt: _appOpenedAt,
       dailyDue: daily != null,
       followUpDue: due != null,
+      allowWatching: _mode == CompanionMode.watch,
+      activeScreenCompanion: activeScreen,
+      proactiveMinSeconds: customMin,
+      proactiveMaxSeconds: customMax,
     ));
     if (trigger == null) return;
     if ((life?.asleep ?? false) &&
         _mode == CompanionMode.chat &&
-        !ProactivePolicy.insists(trigger)) {
+        !ProactivePolicy.insists(trigger) &&
+        !_stillWorried(character.id, now)) {
       return;
     }
     String? detail;
@@ -628,6 +1029,14 @@ class CompanionController extends ChangeNotifier {
     }
     unawaited(_speak(trigger, snapshot, character, api,
         detail: detail, onSpoken: onSpoken));
+  }
+
+  /// 你刚说了件沉重的事、她还没主动追问过：这种时候她睡不着，会再问你一句。
+  bool _stillWorried(String characterId, DateTime now) {
+    final history = storage.getMessages(characterId);
+    return history.isNotEmpty &&
+        !history.last.id.endsWith('_ai_pro') &&
+        DeepSeekApi.recentTrouble(history, now) != null;
   }
 
   /// 此刻所在的固定时刻（早安、饭点、晚安），今天已经说过或者关了开关时返回 null。
@@ -713,25 +1122,50 @@ class CompanionController extends ChangeNotifier {
     }
     try {
       Uint8List? image;
+      List<Uint8List>? images;
+      String? imageNote;
       final vision = _visionOf();
-      if (vision != null && _mode.watchesScreen) {
-        if (_sameModel(api, vision)) {
-          image = await sense.captureForChat(_effective);
-        } else {
+      final skipWorkShot = _mode == CompanionMode.work &&
+          _settings.workNativeText &&
+          workContext.hasFreshUsableText(_clock()) &&
+          !WorkContextSense.isVisualApp(snapshot.foreground.process);
+      if (_mode.watchesScreen && !skipWorkShot) {
+        if (_useDirectVision(api, vision) && _mode == CompanionMode.game) {
+          final view = await sense.captureGameView(_effective, gameProfile);
+          images = view?.images;
+          image = view?.current;
+          imageNote = view?.note;
+        } else if (_useDirectVision(api, vision)) {
+          final frames = await sense.captureSequenceForChat(
+            _effective,
+            maxFrames: _mode == CompanionMode.work ? 1 : 3,
+          );
+          if (frames.isNotEmpty) {
+            images = frames;
+            image = frames.last;
+          }
+        } else if (vision != null) {
           // 语言模型看不到截图：开口前让识图模型再看一眼，记进下面的情境里
           await sense.lookNow(_effective, _detailedLook(vision));
         }
       }
+      final effectiveScreenMode = _mode == CompanionMode.game
+          ? ScreenMode.gaming
+          : (_mode.watchesScreen ? snapshot.mode : ScreenMode.normal);
       final spoken = await _sayUnprompted(
         character,
         api,
         // 普通聊天下不把“在打游戏”这类屏幕状态写进提示词
-        reason: ProactivePolicy.reasonText(trigger,
-            _mode.watchesScreen ? snapshot.mode : ScreenMode.normal,
-            working: _mode == CompanionMode.work, detail: detail),
+        reason: ProactivePolicy.reasonText(trigger, effectiveScreenMode,
+            working: _mode == CompanionMode.work,
+            watching: _mode == CompanionMode.watch,
+            detail: detail),
         insist: ProactivePolicy.insists(trigger),
         image: image,
+        images: images,
         startedAt: startedAt,
+        tuning: _mode == CompanionMode.game ? _gameTuning(imageNote) : null,
+        freshFor: _mode == CompanionMode.game ? gameEventFreshFor : null,
       );
       _jitter = _random.nextDouble();
       if (spoken) {
@@ -750,6 +1184,17 @@ class CompanionController extends ChangeNotifier {
     }
   }
 
+  /// 她最近说过的几句：主动说的，加上聊天里回你的。避免重复，也避免句句都用同一个称呼开头。
+  List<String> _linesSaidLately(String characterId) => {
+        ..._recentLines,
+        for (final message in storage
+            .getMessages(characterId)
+            .reversed
+            .where((m) => m.role == 'assistant')
+            .take(3))
+          message.content,
+      }.toList();
+
   /// 让她自己说一句（主动搭话、摸头戳脸的反应都走这里）：问模型、存进聊天记录、
   /// 交给主页表现出来。真的说了返回 true。
   Future<bool> _sayUnprompted(
@@ -759,19 +1204,29 @@ class CompanionController extends ChangeNotifier {
     required DateTime startedAt,
     bool insist = false,
     bool touch = false,
+    bool keepHands = false,
     Uint8List? image,
+    List<Uint8List>? images,
+    ReplyTuning? tuning,
+    Duration? freshFor,
   }) async {
-    final result = await api.proactiveMessage(
+    // 她写这句话的工夫把语音连接建好，写完就能出声
+    if (_autoPlayOf()) host?.warmUpSpeech();
+    final result = await api
+        .proactiveMessage(
       character: character,
       history: storage.getMessages(character.id),
-      situation: buildSituation(character.id),
+      situation: _withTone(buildSituation(character.id), character.id),
       reason: reason,
-      recentLines: List.of(_recentLines),
+      recentLines: _linesSaidLately(character.id),
       imageJpeg: image,
+      images: images,
       seesScreen: _seesScreen,
       insist: insist,
       touch: touch,
-    );
+      tuning: tuning,
+    )
+        .timeout(proactivePatience);
     final now = _clock();
     final currentHost = host;
     final reply = result['reply']?.trim() ?? '';
@@ -779,6 +1234,7 @@ class CompanionController extends ChangeNotifier {
     if (result['speak'] != 'true' ||
         reply.isEmpty ||
         currentHost == null ||
+        (freshFor != null && now.difference(startedAt) > freshFor) ||
         currentHost.companionBusy ||
         currentHost.companionUserTyping ||
         currentHost.companionMuted ||
@@ -794,7 +1250,7 @@ class CompanionController extends ChangeNotifier {
       timestamp: now,
       // 还在生你的气时不会突然笑着来找你
       emotion: moodEmotion(character.id, result['emotion'] ?? 'neutral', ''),
-      action: result['action'],
+      action: keepHands ? 'talk' : result['action'],
     );
     await storage.addMessage(message);
     _lastAssistantAt = now;
@@ -812,10 +1268,12 @@ class CompanionController extends ChangeNotifier {
     return true;
   }
 
-  /// 你摸了摸她的头、戳了戳她的脸（页面上已经先做了表情和小动作）：让她按自己的性格回一句。
+  /// 你摸了摸她的头、戳了戳她的脸、点了她手边的东西（页面上已经先做了表情和小动作）：让她按自己的性格回一句。
   /// 太频繁、她正忙、关了这个开关时只有画面上的反应，不说话。[kind] 是 `pat` 或 `poke`，
   /// [count] 是这一小会儿里连着碰了几下。
-  Future<void> reactToTouch(String kind, int count) async {
+  ///
+  /// `use` 是你点了房间里的东西（猫、杯子、窗户……），她已经去做 [deed] 这段动作了。
+  Future<void> reactToTouch(String kind, int count, {String deed = ''}) async {
     if (!_started) return;
     // 摸摸头：心情好一点、亲近一点（关了回话也算）
     final touched = host?.companionCharacter;
@@ -842,6 +1300,7 @@ class CompanionController extends ChangeNotifier {
     final reason = switch (kind) {
       'pat' => many ? '我一直在摸你的头，已经摸了好几下了。' : '我刚刚伸手摸了摸你的头。',
       'poke' => many ? '我连着戳了你的脸好几下。' : '我刚刚用手指戳了戳你的脸。',
+      'use' => RoomSense.askedTo(deed),
       _ => null,
     };
     if (reason == null) return;
@@ -852,7 +1311,12 @@ class CompanionController extends ChangeNotifier {
     _proactiveRunning = true;
     try {
       await _sayUnprompted(character, api,
-          reason: reason, startedAt: startedAt, insist: true, touch: true);
+          reason: reason,
+          startedAt: startedAt,
+          insist: true,
+          touch: true,
+          // 手上正做着这件事，别被这句话自带的动作打断
+          keepHands: kind == 'use');
     } catch (error) {
       debugPrint('[Companion] touch reply failed: $error');
     } finally {
@@ -874,7 +1338,7 @@ class CompanionController extends ChangeNotifier {
   }
 
   /// “此刻的情况”：时间、她看到的屏幕、她记得的事。放进提示词的第二条系统消息。
-  String buildSituation(String characterId) {
+  String buildSituation(String characterId, {String query = ''}) {
     final now = _clock();
     final buffer = StringBuffer()
       ..writeln('=== 此刻的情况（只有你知道，不要照着念出来）===')
@@ -892,11 +1356,20 @@ class CompanionController extends ChangeNotifier {
     try {
       final about = UserProfile.load(storage).describe(now);
       if (about.isNotEmpty) buffer.writeln(about);
+      final worldLine = WorldContext.buildContextLine(storage, now: now);
+      if (worldLine.isNotEmpty) buffer.writeln(worldLine);
+      if (WorldContext.configuredCity(storage).isNotEmpty &&
+          WorldContext.cachedWeather(storage, now: now) == null) {
+        unawaited(WorldContext.refreshWeather(storage, now: now));
+      }
     } catch (error) {
       debugPrint('[Companion] user profile unavailable: $error');
     }
     final snapshot = sense.last;
-    if (!_seesScreen) buffer.writeln(notWatchingNote);
+    if (!_seesScreen) {
+      buffer.writeln(notWatchingNote);
+      if (_mode.brief != null) buffer.writeln(_mode.brief);
+    }
     final character = storage.getCharacter(characterId);
     // 屏幕上的事只在工作陪伴、游戏陪伴里才告诉她
     if (_seesScreen && snapshot != null) {
@@ -908,20 +1381,64 @@ class CompanionController extends ChangeNotifier {
         buffer.writeln('我开着麦打游戏，也会跟队友说话；'
             '喊你「${CharacterNames.nameOf(character)}」或者正接着你的话说时，才是在跟你说。');
       }
-      final lines = journal.render(now);
+      final fastMode =
+          _mode == CompanionMode.game || _mode == CompanionMode.watch;
+      final lines = fastMode
+          ? journal.render(
+              now,
+              window: const Duration(seconds: 90),
+              max: 4,
+              showAge: true,
+              latestAppOnly: true,
+            )
+          : journal.render(
+              now,
+              window: const Duration(minutes: 10),
+              max: 5,
+              showAge: true,
+            );
       if (lines.isNotEmpty) {
         buffer
-          ..writeln('你能看到我的电脑屏幕。我最近在做的事（按时间先后）：')
+          ..writeln('你能看到我的电脑屏幕（纯灰的一块是你自己的窗口，不用提）。我最近在做的事（按时间先后，注意距今时间，只聊当前最新进展）：')
           ..writeln(lines);
+      }
+      if (_mode == CompanionMode.work && _settings.workNativeText) {
+        final nativeWork = workContext.render(now);
+        if (nativeWork.isNotEmpty) {
+          buffer
+            ..writeln()
+            ..writeln(nativeWork);
+        }
+      }
+      if (_mode == CompanionMode.game && _settings.gameStateSense) {
+        final liveGame = gameState.renderSituation(now);
+        if (liveGame.isNotEmpty) {
+          buffer
+            ..writeln()
+            ..writeln(liveGame);
+        }
       }
       buffer.writeln('我现在${_modeText(snapshot)}。');
     }
+    // 打游戏时只带和这一局有关的：她的作息、我的日程这些会把话带偏
+    final gaming = _seesScreen && _mode == CompanionMode.game;
     if (windowHidden) buffer.writeln('你现在没有出现在屏幕上，我只能听到你的声音。');
+    // 她身边的东西：看得见她的时候才说
+    if (!windowHidden && !gaming && character != null) {
+      final around = _room.describe(character, now);
+      if (around.isNotEmpty) {
+        buffer
+          ..writeln()
+          ..writeln(around);
+      }
+    }
     // 她自己的生活和心情
-    if (_settings.dailyLife && character != null) {
+    if (_settings.dailyLife && character != null && !gaming) {
       buffer
         ..writeln()
-        ..writeln(DailyLife.describe(character, now));
+        ..writeln(DailyLife.describe(character, now,
+            storage: storage,
+            place: windowHidden ? null : _room.placeOf(character)));
     }
     if (_settings.moods) {
       buffer
@@ -931,24 +1448,51 @@ class CompanionController extends ChangeNotifier {
     }
     if (_settings.memory) {
       // 你说过要发生的事：快到的、刚过去还没问过的
-      final plans = memory.renderEvents(characterId, now);
+      final plans = gaming ? '' : memory.renderEvents(characterId, now);
       if (plans.isNotEmpty) {
         buffer
           ..writeln()
           ..writeln(plans);
       }
-      final remembered = memory.render(characterId);
+      final recentQuery = [
+        if (query.trim().isNotEmpty) query.trim(),
+        for (final m in history.length > 4
+            ? history.sublist(history.length - 4)
+            : history)
+          m.content,
+      ].join(' ');
+      final remembered = gaming && query.trim().isEmpty
+          ? ''
+          : memory.render(characterId, query: recentQuery);
       if (remembered.isNotEmpty) {
         buffer
           ..writeln()
           ..writeln(remembered);
       }
     }
+    if (gaming) {
+      buffer
+        ..writeln()
+        ..write(gameProfile.rules);
+      return buffer.toString();
+    }
     buffer.write(_seesScreen
         ? '可以自然地结合这些情况说话，但不要每句都提屏幕，也不要复述窗口标题。'
         : '可以自然地结合这些情况说话。');
     return buffer.toString();
   }
+
+  /// 最后补一段“这个场合里她会怎么说”，离你这句话最近。
+  String _withTone(String situation, String characterId) {
+    final scene = _seesScreen ? SceneTone.of(_mode) : null;
+    return scene == null
+        ? situation
+        : '$situation\n\n${SceneTone.describe(characterId, scene)}';
+  }
+
+  /// 她说话该用多大的声音：陪你工作时压低一点，别吓你一跳。
+  double get speechVolume => _mode == CompanionMode.work ? quietVolume : 1;
+  static const quietVolume = 0.7;
 
   /// 她现在能不能看到屏幕：开着工作陪伴或游戏陪伴，并且没有暂停。
   bool get _seesScreen => _mode.watchesScreen && !_settings.paused;
@@ -978,13 +1522,19 @@ class CompanionController extends ChangeNotifier {
       '我这句话问的是屏幕上的东西，消息里附了一张当前屏幕的高清截图。'
       '先在截图里找到我说的那块（我提到的位置、窗口、按钮、文字、行号；没说位置就找和问题最相关的部分），'
       '看清楚再回答：具体说出那里是什么，文字、数字照原样说出来；看不清或找不到就直说，别编。'
+      '$checkItYourself'
+      '截图里纯灰的一块是你自己的窗口，别提它。'
       '这次可以多说几句，150字以内，还是用你平时的口吻。';
+
+  /// 问的是对不对、结果是多少、为什么报错时：要给结论，不能只说“我不敢乱说”。
+  static const checkItYourself = '我问对不对、结果是多少、哪里错了，你就自己把那一步重新算一遍、查一遍，'
+      '直接告诉我结论和错在哪；不懂行也没关系，按你的性格说出来就行，别推给我自己去核对。';
 
   /// 识图模型替她仔细看过之后，补给她的说明。
   static String askScreenLooked(String answer) => '=== 你刚仔细看了屏幕 ===\n'
       '我这句话问的是屏幕上的东西，你刚刚凑近仔细看了一眼，看到的是：$answer\n'
       '用你自己的口吻把我问的那块告诉我：具体、准确，文字和数字照原样说；'
-      '上面没提到的就说没看清，别编。这次可以多说几句，150字以内。';
+      '上面没提到的就说没看清，别编。$checkItYourself这次可以多说几句，150字以内。';
 
   static const askScreenMissed = '=== 这句话在问屏幕 ===\n'
       '我这句话问的是屏幕上的东西，但你这次没看清（可能是不让看的应用，或者截图失败了）。'
@@ -994,18 +1544,57 @@ class CompanionController extends ChangeNotifier {
   static bool mentionsScreen(String text) =>
       _screenWords.hasMatch(text) || _screenPointing.hasMatch(text);
 
-  /// 用户发消息前调用：返回要附加的情境说明，以及需要时的一张当前截图。
-  Future<ChatPreparation> prepareChat(String userText, String characterId) async {
-    if (!_started) return (context: null, image: null);
+  /// 你跟她说话了：主动搭话的节奏从这时重新算。
+  void noteUserSpoke() {
+    if (!_started) return;
     _lastUserMessageAt = _clock();
     _ignoredCount = 0;
     // 你已经先开口了，她不用再打“刚打开应用”的招呼
     _appOpenedAt = null;
+  }
+
+  /// 你多半说完了、但还没确定时，先把这一轮要带的东西备好。不留任何痕迹（不记时间、不写记忆）；
+  /// 不适合提前想的返回 null。
+  Future<ChatPreparation?> prepareAhead(
+      String userText, String characterId) async {
+    if (!_started) return null;
+    // “记住……”要等确定的原话，听到一半就记会记错
+    if (_settings.memory && MemoryService.rememberRequest(userText) != null) {
+      return null;
+    }
+    // 要请另一个识图模型去看高清图的（三五秒、另算用量），等确定了再看
+    if (_mode.watchesScreen &&
+        mentionsScreen(userText) &&
+        !_useDirectVision(_apiOf(), _visionOf())) {
+      return null;
+    }
+    return _prepareReply(userText, characterId, ahead: true);
+  }
+
+  /// 用户发消息前调用：返回要附加的情境说明，以及需要时的当前截图序列。
+  Future<ChatPreparation> prepareChat(
+      String userText, String characterId) async {
+    if (!_started) {
+      return (
+        context: null,
+        image: null,
+        images: const <Uint8List>[],
+        tuning: null
+      );
+    }
+    noteUserSpoke();
+    return _prepareReply(userText, characterId);
+  }
+
+  Future<ChatPreparation> _prepareReply(String userText, String characterId,
+      {bool ahead = false}) async {
     Uint8List? image;
+    var images = const <Uint8List>[];
     String? extra;
+    String? imageNote;
     // 你说“记住……”：当场记下，不等攒够一批对话再整理
     String? remembered;
-    if (_settings.memory) {
+    if (_settings.memory && !ahead) {
       final content = MemoryService.rememberRequest(userText);
       if (content != null) {
         try {
@@ -1019,19 +1608,74 @@ class CompanionController extends ChangeNotifier {
     final api = _apiOf();
     final vision = _visionOf();
     final asksScreen = mentionsScreen(userText);
-    // 只有开着工作陪伴、游戏陪伴才会看屏幕；打游戏时说的话多半在指画面，每句都看
+    final activeVisualMode =
+        _mode == CompanionMode.game || _mode == CompanionMode.watch;
+
+    // 工作模式优先用本机 UI Automation + 离线 OCR + 剪贴板拿到清晰原文，延迟 < 150ms、免模糊猜字；
+    // 仅在视觉/设计类软件、明确问视觉样式，或本机读不出正文时才回退上传截图。
+    var skipWorkScreenshot = false;
+    if (_mode == CompanionMode.work &&
+        _settings.workNativeText &&
+        !_settings.paused) {
+      // 随口一句话用刚读过的就行；问到屏幕上的东西才现场再读一遍
+      final recent = !asksScreen &&
+          workContext.readWithin(const Duration(seconds: 8), _clock());
+      final reading = recent
+          ? workContext.latest
+          : await workContext.refresh(sense.last, _settings, force: true);
+      final process =
+          reading?.process ?? sense.last?.foreground.process ?? '';
+      // 问到屏幕上的字：只有直接读到了原文才不看截图，认图认出来的靠不住
+      final hasText = asksScreen
+          ? reading?.hasExactText ?? false
+          : reading?.hasUsableText ?? workContext.hasFreshUsableText(_clock());
+      if (hasText &&
+          !WorkContextSense.isVisualApp(process) &&
+          !WorkContextSense.asksVisualAppearance(userText)) {
+        skipWorkScreenshot = true;
+        if (asksScreen) {
+          extra = '=== 已精准读取当前工作区原文 ===\n'
+              '上方「工作区实时原文」来自本机原生读取（代码、报错或网页文字准确无误），'
+              '请直接对照原文精准回答，150字以内，保持你的口吻。'
+              '$checkItYourself';
+        }
+      }
+    }
+
+    // 只有开着工作/游戏/看剧陪伴才会看屏幕；游戏与看剧时随口一句也多半在指画面
     if (api != null &&
-        vision != null &&
         _mode.watchesScreen &&
-        (_mode == CompanionMode.game || asksScreen)) {
+        !skipWorkScreenshot &&
+        (activeVisualMode || asksScreen)) {
+      final useDirect = _useDirectVision(api, vision);
       // 问到屏幕上的东西时截高清图：按模型会看的像素上限截，小字也能看清
-      final maxPixels = vision.provider.fineCapturePixels;
+      final maxPixels = (useDirect ? api.provider : (vision?.provider ?? api.provider))
+          .fineCapturePixels;
       try {
-        if (_sameModel(api, vision)) {
-          image = await sense.captureForChat(_effective,
-              fine: asksScreen, maxPixels: maxPixels);
+        // 有放大图的游戏，问到小字也够看清；别的游戏问到画面细节时仍走下面的高清图
+        if (useDirect &&
+            _mode == CompanionMode.game &&
+            (!asksScreen || gameProfile.crops.isNotEmpty)) {
+          final view = await sense.captureGameView(_effective, gameProfile,
+              keepSpeechFrame: ahead);
+          if (view != null) {
+            images = view.images;
+            image = view.current;
+            imageNote = view.note;
+          }
+        } else if (useDirect) {
+          final frames = await sense.captureSequenceForChat(
+            _effective,
+            fine: asksScreen,
+            maxPixels: maxPixels,
+            maxFrames: asksScreen ? 1 : 3,
+          );
+          if (frames.isNotEmpty) {
+            images = frames;
+            image = frames.last;
+          }
           if (asksScreen && image != null) extra = askScreenWithImage;
-        } else if (asksScreen) {
+        } else if (vision != null && asksScreen) {
           // 语言模型看不到截图：让识图模型带着你的原话去看（约 3~5 秒）
           final answer = await sense.lookCloser(
               _effective,
@@ -1039,8 +1683,8 @@ class CompanionController extends ChangeNotifier {
                   vision.lookCloser(jpeg, question: userText, hint: hint),
               maxPixels: maxPixels);
           extra = answer == null ? askScreenMissed : askScreenLooked(answer);
-        } else {
-          // 打游戏时随口一句：刚看过就直接用记录，否则现看一眼（约 2~3 秒）
+        } else if (vision != null) {
+          // 独立识图模式下打游戏/看剧随口一句：刚看过就直接用记录，否则现看一眼
           await sense.lookNow(_effective, _detailedLook(vision),
               maxAge: const Duration(seconds: 8));
         }
@@ -1048,11 +1692,18 @@ class CompanionController extends ChangeNotifier {
         debugPrint('[Companion] capture for chat failed: $error');
       }
     }
-    final situation = buildSituation(characterId);
+    final situation = buildSituation(characterId, query: userText);
     return (
-      context: [situation, if (extra != null) extra, if (remembered != null) remembered]
-          .join('\n\n'),
+      context: _withTone(
+          [
+            situation,
+            if (extra != null) extra,
+            if (remembered != null) remembered
+          ].join('\n\n'),
+          characterId),
       image: image,
+      images: images,
+      tuning: _mode == CompanionMode.game ? _gameTuning(imageNote) : null,
     );
   }
 
@@ -1171,10 +1822,12 @@ class CompanionController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    _gameStateTimer?.cancel();
     _overheardTimer?.cancel();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
+    unawaited(gameState.dispose());
     unawaited(voice.dispose());
     _mimoAsr.dispose();
     if (_started) unawaited(bridge.setTray(enabled: false));

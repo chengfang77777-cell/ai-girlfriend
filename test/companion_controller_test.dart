@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:ai_girlfriend/data/deepseek_api.dart';
 import 'package:ai_girlfriend/data/desktop_bridge.dart';
 import 'package:ai_girlfriend/data/llm_provider.dart';
+import 'package:ai_girlfriend/data/preset_characters.dart';
 import 'package:ai_girlfriend/domain/companion/companion_controller.dart';
 import 'package:ai_girlfriend/domain/companion/companion_mode.dart';
 import 'package:ai_girlfriend/domain/companion/companion_settings.dart';
@@ -18,17 +19,27 @@ import 'package:http/testing.dart';
 import 'companion_fakes.dart';
 
 class FakeHost implements CompanionHost {
+  final List<String> ahead = [];
+  int speechWarmUps = 0;
+
+  @override
+  void prepareVoiceReply(String text) => ahead.add(text);
+
+  @override
+  void warmUpSpeech() => speechWarmUps++;
+
   bool busy = false;
   bool muted = false;
   bool speaking = false;
   bool typing = false;
+  Character character = testCharacter;
   final delivered = <Message>[];
   final voiceTexts = <String>[];
   final notices = <String>[];
   int interruptions = 0;
 
   @override
-  Character? get companionCharacter => testCharacter;
+  Character? get companionCharacter => character;
   @override
   bool get companionBusy => busy;
   @override
@@ -93,7 +104,9 @@ void main() {
       bool dailyMoments = false,
       bool dailyLife = false,
       bool moods = false}) async {
-    await (settings ?? const CompanionSettings())
+    await (settings ??
+            const CompanionSettings(
+                proactiveMinSeconds: 480, proactiveMaxSeconds: 600))
         .copyWith(
             greetOnOpen: greetOnOpen,
             dailyMoments: dailyMoments,
@@ -160,6 +173,58 @@ void main() {
     expect(bodies, isEmpty);
   });
 
+  test('工作时同一个报错盯了几分钟：她轻轻说一句，起因里带着那个报错；短时间内不再插话', () async {
+    await create(
+        mode: CompanionMode.work,
+        settings: const CompanionSettings(
+            proactiveMinSeconds: 7200, proactiveMaxSeconds: 9000));
+    bridge.workContext = const WorkContextSnapshot(
+        focusedText: 'File "train.py", line 42\nRuntimeError: shapes do not match');
+    for (var i = 0; i < 36; i++) {
+      await tick(advance: const Duration(seconds: 5));
+    }
+    expect(host.delivered, isEmpty, reason: '才三分钟');
+    for (var i = 0; i < 24; i++) {
+      await tick(advance: const Duration(seconds: 5));
+    }
+    expect(host.delivered, hasLength(1));
+    expect(
+        bodies.where((b) => jsonEncode(b).contains('同一个报错我已经盯了好几分钟')).single
+            .toString(),
+        contains('RuntimeError: shapes'));
+    expect(host.speechWarmUps, greaterThan(0), reason: '写这句话时语音连接已经在建');
+
+    bridge.workContext =
+        const WorkContextSnapshot(focusedText: 'epoch 1 finished, loss 0.31');
+    for (var i = 0; i < 12; i++) {
+      await tick(advance: const Duration(seconds: 5));
+    }
+    expect(host.delivered, hasLength(1), reason: '八分钟内只说一次');
+  });
+
+  test('工作时随口一句话用刚读过的窗口文字；问到屏幕才现场再读', () async {
+    await create(mode: CompanionMode.work);
+    bridge.workContext = const WorkContextSnapshot(
+        focusedText: 'RuntimeError: shapes do not match at all');
+    await tick(advance: const Duration(seconds: 5));
+    final reads = bridge.workContextReads;
+    final casual = await controller.prepareChat('有点困', testCharacter.id);
+    expect(bridge.workContextReads, reads);
+    expect(casual.context, contains('shapes do not match'));
+    await controller.prepareChat('你看这个报错啥意思', testCharacter.id);
+    expect(bridge.workContextReads, reads + 1);
+  });
+
+  test('先想着：带的情境和正式的一样，但不当作你说过话；“记住……”不提前想', () async {
+    await create(mode: CompanionMode.work);
+    await tick();
+    await pumpEventQueue();
+    final ahead = await controller.prepareAhead('有点困', testCharacter.id);
+    final real = await controller.prepareChat('有点困', testCharacter.id);
+    expect(ahead!.context, real.context);
+    expect(await controller.prepareAhead('记住我不吃香菜', testCharacter.id), isNull);
+  });
+
   test('启动时把按键说话键和托盘交给系统', () async {
     await create();
     expect(controller.started, isTrue);
@@ -211,6 +276,7 @@ void main() {
     expect(bridge.visibility, isEmpty);
     expect(controller.windowHidden, isFalse);
     expect(host.notices.where((n) => n.contains('藏')), isEmpty);
+    expect(controller.yieldToGame, isTrue, reason: '她还显示着：画面少画一半');
 
     await controller.updateSettings(
         controller.settings.copyWith(hideInFullscreen: true));
@@ -369,8 +435,8 @@ void main() {
     }
   });
 
-  test('游戏陪伴：三秒后藏起来，像队友一样勤，每句话都带画面；退出后回来', () async {
-    await create();
+  test('游戏陪伴：三秒后藏起来，每句话都带画面；退出后回来', () async {
+    await create(settings: const CompanionSettings());
     expect(await controller.setMode(CompanionMode.game), isTrue);
     expect(controller.watchingScreen, isTrue);
     expect(bridge.visibility, isEmpty, reason: '先留三秒给提示');
@@ -381,14 +447,14 @@ void main() {
     expect(controller.windowHidden, isTrue);
     expect(bridge.captures, greaterThan(0));
 
-    // 两分多钟没说话就会开口，而且不因为没被搭理就退避
-    await tick(advance: const Duration(minutes: 3));
+    // 没适配的游戏按剧情类：安静几分钟才开口，但不因为没被搭理就退避
+    await tick(advance: const Duration(minutes: 4));
     expect(host.delivered, hasLength(1));
     final proactive = bodies.last['messages'] as List;
     expect(proactive[1]['content'], contains('游戏陪伴'));
     expect(proactive[1]['content'], contains('没有出现在屏幕上'));
     expect((proactive.last['content'] as List).first['type'], 'image_url');
-    await tick(advance: const Duration(minutes: 3));
+    await tick(advance: const Duration(minutes: 4));
     expect(host.delivered, hasLength(2));
 
     // 打游戏时说的话不用带“你看”也附截图
@@ -408,9 +474,10 @@ void main() {
     late List<Map<String, dynamic>> visionBodies;
     late String visionNote;
 
-    /// 语言模型用 DeepSeek，识图模型用豆包 2.1-lite：截图只该发给后者。
+    /// 语言模型用 DeepSeek，识图模型用豆包 2.1-lite：截图只该发给后者（关闭单跳极速直看）。
     Future<void> createSplit({CompanionSettings? settings}) async {
       await (settings ?? const CompanionSettings(proactive: false))
+          .copyWith(directGameVision: false)
           .save(storage);
       final chatApi = buildApi();
       final visionApi = DeepSeekApi(
@@ -541,14 +608,22 @@ void main() {
     });
 
     test('截图间隔限制在 3~300 秒，并且存得住', () async {
-      const settings =
-          CompanionSettings(workShotSeconds: 45, gameShotSeconds: 8);
+      const settings = CompanionSettings(
+          workShotSeconds: 45, gameShotSeconds: 8, watchShotSeconds: 12);
       await settings.save(storage);
       final loaded = CompanionSettings.load(storage);
       expect(loaded.workShotSeconds, 45);
       expect(loaded.gameShotSeconds, 8);
+      expect(loaded.watchShotSeconds, 12);
       expect(loaded.copyWith(gameShotSeconds: 1).gameShotSeconds, 3);
+      expect(loaded.copyWith(watchShotSeconds: 9999).watchShotSeconds, 300);
       expect(loaded.copyWith(workShotSeconds: 9999).workShotSeconds, 300);
+
+      await createSplit(settings: loaded);
+      await controller.setMode(CompanionMode.watch);
+      expect(controller.shotInterval, const Duration(seconds: 12));
+      await controller.updateSettings(loaded.copyWith(watchShotSeconds: 30));
+      expect(controller.shotInterval, const Duration(seconds: 30));
     });
   });
 
@@ -629,14 +704,14 @@ void main() {
     expect(plain.context, isNot(contains('这句话在问屏幕')));
   });
 
-  test('游戏陪伴里随口一句也带截图，但只是普通清晰度', () async {
+  test('游戏陪伴里随口一句也带截图：看得清的整张画面，不走“在问屏幕”那套', () async {
     await create(
         settings: const CompanionSettings(proactive: false),
         mode: CompanionMode.game);
     await pumpEventQueue();
     final preparation = await controller.prepareChat('冲冲冲', 'c1');
     expect(preparation.image, isNotNull);
-    expect(bridge.captureRequests.last.maxWidth, 1280);
+    expect(bridge.captureRequests.last.maxWidth, 1600);
     expect(preparation.context, isNot(contains('这句话在问屏幕')));
   });
 
@@ -936,7 +1011,7 @@ void main() {
     expect(host.delivered.single.content, '唔…头发要乱啦');
     expect(host.delivered.single.emotion, 'shy');
     var prompt = promptOf(bodies.last);
-    expect(prompt, contains('我刚刚碰了你一下'));
+    expect(prompt, contains('我刚刚跟你互动了一下'));
     expect(prompt, contains('我刚刚伸手摸了摸你的头'));
     expect(prompt, contains('speak 填 true'));
     expect(prompt, isNot(contains('主动开口的时机')));
@@ -959,6 +1034,24 @@ void main() {
         controller.settings.copyWith(touchReplies: false));
     await controller.reactToTouch('pat', 1);
     expect(host.delivered, hasLength(2));
+  });
+
+  test('点桌上的东西：说的和她正做的事有关，不带别的动作打断她；认不出来的不说话', () async {
+    nextReply = {
+      'speak': true,
+      'reply': '它今天可黏人了',
+      'emotion': 'happy',
+      'action': 'nod'
+    };
+    await create();
+    await controller.reactToTouch('use', 1, deed: 'sit_pet');
+    expect(host.delivered.single.content, '它今天可黏人了');
+    expect(host.delivered.single.action, 'talk');
+    expect(promptOf(bodies.last), contains('你就伸手去摸它了'));
+    now = now.add(const Duration(seconds: 30));
+    await controller.reactToTouch('use', 1, deed: 'sit_nothing');
+    await controller.reactToTouch('use', 1);
+    expect(host.delivered, hasLength(1));
   });
 
   test('她的作息：此刻在做什么写进情境；按作息在睡觉时不随便开口', () async {
@@ -1082,5 +1175,105 @@ void main() {
     ]) {
       expect(CompanionController.mentionsScreen(text), isFalse, reason: text);
     }
+  });
+
+  test('看剧模式 30 秒内围绕画面主动聊；游戏默认放慢，自己设了间隔就按设的来', () async {
+    await create(settings: const CompanionSettings(hideInFullscreen: false));
+    nextReply = {
+      'speak': true,
+      'reply': '这波反杀太帅了！',
+      'emotion': 'happy',
+      'action': 'talk'
+    };
+    expect(await controller.setMode(CompanionMode.watch), isTrue);
+    expect(controller.shotInterval, const Duration(seconds: 20));
+
+    // 全屏看剧下也照常在 30 秒内主动开口一次
+    bridge.foreground = const ForegroundInfo(
+        title: '热播剧第12集', process: 'bilibili.exe', fullscreen: true);
+    await tick(advance: const Duration(seconds: 30));
+    expect(host.delivered, hasLength(1));
+    expect(host.delivered.single.content, '这波反杀太帅了！');
+
+    // 再切游戏模式：连续 30 秒也能再次结合画面主动聊
+    await tick(advance: const Duration(seconds: 1));
+    expect(await controller.setMode(CompanionMode.game), isTrue);
+    expect(controller.shotInterval, const Duration(seconds: 20));
+    await tick(advance: const Duration(seconds: 30));
+    expect(host.delivered, hasLength(1));
+    await tick(advance: const Duration(minutes: 4));
+    expect(host.delivered, hasLength(2));
+
+    await controller.updateSettings(controller.settings
+        .copyWith(proactiveMinSeconds: 15, proactiveMaxSeconds: 25));
+    await tick(advance: const Duration(seconds: 40));
+    expect(host.delivered, hasLength(3));
+  });
+
+  test('主动开口间隔设置持久化与范围夹紧', () async {
+    const settings = CompanionSettings(
+      proactiveMinSeconds: 20,
+      proactiveMaxSeconds: 45,
+    );
+    await settings.save(storage);
+    final loaded = CompanionSettings.load(storage);
+    expect(loaded.proactiveMinSeconds, 20);
+    expect(loaded.proactiveMaxSeconds, 45);
+
+    // 低于最小值、或下限大于上限时自动夹紧整理
+    final clamped = loaded.copyWith(
+      proactiveMinSeconds: 2,
+      proactiveMaxSeconds: 5,
+    );
+    expect(clamped.proactiveMinSeconds, CompanionSettings.minProactiveSeconds);
+    expect(clamped.proactiveMaxSeconds, CompanionSettings.minProactiveSeconds);
+
+    final reversed = loaded.copyWith(
+      proactiveMinSeconds: 90,
+      proactiveMaxSeconds: 40,
+    );
+    expect(reversed.proactiveMinSeconds, 90);
+    expect(reversed.proactiveMaxSeconds, 90);
+  });
+
+  test('自定义主动间隔拖动条控制普通聊天开口频率', () async {
+    await create(
+      settings: const CompanionSettings(
+        proactiveMinSeconds: 15,
+        proactiveMaxSeconds: 25,
+      ),
+    );
+    await tick(advance: const Duration(seconds: 10));
+    expect(host.delivered, isEmpty, reason: '未满 15 秒最小间隔不开口');
+    await tick(advance: const Duration(seconds: 20));
+    expect(host.delivered, hasLength(1), reason: '超过 25 秒上限必已主动开口');
+  });
+
+  test('角色话多系数生效：邻家小妹比知性御姐更快主动开口', () async {
+    final presets = {
+      for (final c in PresetCharacters.getPresets()) c.id: c,
+    };
+    final wenNian = presets['preset_05']!;
+    final shenZhiyi = presets['preset_04']!;
+    const sharedSettings = CompanionSettings(
+      proactiveMinSeconds: 30,
+      proactiveMaxSeconds: 36,
+    );
+
+    // 邻家小妹（系数 0.65 -> 20~23 秒）：25 秒时必开口
+    host.character = wenNian;
+    await create(settings: sharedSettings);
+    await tick(advance: const Duration(seconds: 25));
+    expect(host.delivered, hasLength(1), reason: '邻家小妹温念更话多粘人');
+    live?.dispose();
+
+    // 知性御姐（系数 1.15 -> 35~41 秒）：25 秒仍克制安静，45 秒再开口
+    host = FakeHost()..character = shenZhiyi;
+    bodies.clear();
+    await create(settings: sharedSettings);
+    await tick(advance: const Duration(seconds: 25));
+    expect(host.delivered, isEmpty, reason: '知性御姐沈知意节奏更从容');
+    await tick(advance: const Duration(seconds: 20));
+    expect(host.delivered, hasLength(1));
   });
 }

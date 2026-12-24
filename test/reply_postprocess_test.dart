@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:ai_girlfriend/data/deepseek_api.dart';
+import 'package:ai_girlfriend/models/message.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -71,6 +72,82 @@ void main() {
     }
   });
 
+  group('主动开口', () {
+    final now = DateTime(2026, 12, 24, 23, 16);
+    Message said(String role, String text, int minutesAgo) => Message(
+        id: '$role$minutesAgo',
+        characterId: 'c',
+        role: role,
+        content: text,
+        timestamp: now.subtract(Duration(minutes: minutesAgo)));
+
+    test('你刚说的沉重的事还记着；过去了、说没事了就放下', () {
+      final heavy = said('user', '我妈住院了', 3);
+      expect(DeepSeekApi.recentTrouble([heavy, said('user', '嗯', 1)], now),
+          '我妈住院了');
+      expect(DeepSeekApi.recentTrouble([heavy, said('user', '没事了，出院了', 1)], now),
+          isNull);
+      expect(DeepSeekApi.recentTrouble([said('user', '我妈住院了', 600)], now),
+          isNull);
+      expect(DeepSeekApi.recentTrouble([said('assistant', '我想家了', 1)], now),
+          isNull);
+      expect(DeepSeekApi.recentTrouble([said('user', '晚上吃了火锅', 1)], now),
+          isNull);
+    });
+
+    test('连着几句都用同一个称呼开头时，后面的去掉', () {
+      expect(DeepSeekApi.dropRepeatedCall('COACH，外面好冷。', ['COACH，吃了吗。']),
+          '外面好冷。');
+      expect(DeepSeekApi.dropRepeatedCall('COACH，外面好冷。', ['吃了吗。']),
+          'COACH，外面好冷。');
+      expect(DeepSeekApi.dropRepeatedCall('外面好冷。', ['COACH，吃了吗。']), '外面好冷。');
+    });
+  });
+
+  test('流式回复：连着用同一个称呼开头时，交出去的字里就没有它', () async {
+    Future<String> stream(List<Message> history, List<String> pieces) async {
+      final api = DeepSeekApi(
+        apiKey: 'k',
+        maxRetries: 1,
+        client: MockClient.streaming((request, body) async {
+          final lines = [
+            for (final piece in pieces)
+              'data: ${jsonEncode({
+                    'choices': [
+                      {
+                        'delta': {'content': piece}
+                      }
+                    ]
+                  })}\n\n',
+            'data: [DONE]\n\n',
+          ];
+          return http.StreamedResponse(
+              Stream.fromIterable(lines.map(utf8.encode)), 200);
+        }),
+      );
+      final said = StringBuffer();
+      final result = await api.sendMessage(
+          character: testCharacter,
+          history: history,
+          userMessage: '在吗',
+          onReplyDelta: said.write);
+      expect(said.toString(), result['reply']);
+      return said.toString();
+    }
+
+    final before = Message(
+        id: '1',
+        characterId: testCharacter.id,
+        role: 'assistant',
+        content: '哥哥，吃了吗。',
+        timestamp: DateTime.now());
+    const head = '{"emotion":"neutral","action":"talk","reply":"';
+    expect(await stream([before], [head, '哥', '哥，', '我', '在呢。', '"}']), '我在呢。');
+    expect(await stream(const [], [head, '哥', '哥，', '我', '在呢。', '"}']),
+        '哥哥，我在呢。');
+    expect(await stream([before], [head, '嗯。', '"}']), '嗯。');
+  });
+
   group('表情修正只看整词', () {
     for (final user in [
       '麻烦你帮我看看这个',
@@ -92,6 +169,15 @@ void main() {
       test('“$user”时她不笑，但也不硬改成难过', () async {
         expect((await _reply(user, '过来，抱一下。', emotion: 'happy'))['emotion'],
             'neutral');
+      });
+    }
+
+    for (final user in ['唉有点想家了', '我妈住院了', '今天被老师骂了']) {
+      test('“$user”时她不眯眼笑', () async {
+        for (final smile in ['happy', 'thankful']) {
+          expect((await _reply(user, '过来，抱一下。', emotion: smile))['emotion'],
+              'neutral');
+        }
       });
     }
 

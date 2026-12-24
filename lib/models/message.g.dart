@@ -24,13 +24,15 @@ class MessageAdapter extends TypeAdapter<Message> {
       timestamp: fields[4] as DateTime,
       emotion: fields[5] as String,
       action: fields[6] as String?,
+      imagePath: fields[7] as String?,
+      toolJson: fields[8] as String?,
     );
   }
 
   @override
   void write(BinaryWriter writer, Message obj) {
     writer
-      ..writeByte(7)
+      ..writeByte(9)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -44,7 +46,11 @@ class MessageAdapter extends TypeAdapter<Message> {
       ..writeByte(5)
       ..write(obj.emotion)
       ..writeByte(6)
-      ..write(obj.action);
+      ..write(obj.action)
+      ..writeByte(7)
+      ..write(obj.imagePath)
+      ..writeByte(8)
+      ..write(obj.toolJson);
   }
 
   @override
@@ -70,6 +76,8 @@ Message _$MessageFromJson(Map<String, dynamic> json) => Message(
       timestamp: DateTime.parse(json['timestamp'] as String),
       emotion: json['emotion'] as String? ?? 'neutral',
       action: json['action'] as String?,
+      imagePath: json['imagePath'] as String?,
+      toolJson: json['toolJson'] as String?,
     );
 
 Map<String, dynamic> _$MessageToJson(Message instance) => <String, dynamic>{
@@ -80,4 +88,6 @@ Map<String, dynamic> _$MessageToJson(Message instance) => <String, dynamic>{
       'timestamp': instance.timestamp.toIso8601String(),
       'emotion': instance.emotion,
       'action': instance.action,
+      'imagePath': instance.imagePath,
+      'toolJson': instance.toolJson,
     };

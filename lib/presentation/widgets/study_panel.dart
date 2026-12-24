@@ -4,14 +4,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/theme.dart';
 import '../../data/storage_service.dart';
 import '../../data/study_companion.dart';
 import '../../data/user_profile.dart';
 import '../../domain/character_provider.dart';
+import '../../domain/companion/scene_tone.dart';
+import '../../domain/voice_provider.dart' show SpeechFeed;
 import '../../domain/chat_provider.dart';
 import '../../domain/study_session.dart';
 import '../../models/character.dart';
 import '../../models/message.dart';
+
+/// 主页把识别出的话交给陪学面板用：面板打开时登记 [send]，收起时清掉。
+class StudyPanelLink {
+  Future<void> Function(String text)? send;
+}
 
 /// A companion beside the existing avatar. Speech and avatar effects belong to
 /// HomePage so a study session never creates a second viewer or voice player.
@@ -25,6 +33,9 @@ class StudyPanel extends ConsumerStatefulWidget {
     this.scrollController,
     this.onOpenMusic,
     this.musicOpen = false,
+    this.link,
+    this.onSpeechBegin,
+    this.onReplyMeta,
   });
 
   final VoidCallback onClose;
@@ -35,6 +46,13 @@ class StudyPanel extends ConsumerStatefulWidget {
   final ScrollController? scrollController;
   final VoidCallback? onOpenMusic;
   final bool musicOpen;
+  final StudyPanelLink? link;
+
+  /// 边写边念：开始等她回话时调用，返回可以陆续送字的 [SpeechFeed]；不能边写边念时返回 null。
+  final SpeechFeed? Function()? onSpeechBegin;
+
+  /// 表情和动作先于第一句话到达。给了它才会边写边显示，开始、休息、学完时也由她自己说一句。
+  final void Function(String? emotion, String? action)? onReplyMeta;
   final Future<void> Function(
       String text, String emotion, bool celebrate, String action) onReply;
 
@@ -69,6 +87,16 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
   bool _closing = false;
   bool _recordCleared = false;
 
+  /// 她正在写的这句，边写边显示
+  String _live = '';
+  SpeechFeed? _feed;
+
+  /// 快学完时提前想好的那句：时间一到马上就能说
+  String? _praise;
+  bool _praiseAsked = false;
+
+  bool get _alive => widget.onReplyMeta != null;
+
   @override
   void initState() {
     super.initState();
@@ -87,6 +115,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
           saved['nextStep'] is String ? saved['nextStep'] as String : '';
     }
     _completionDelivered = _session.phase == StudyPhase.completed;
+    widget.link?.send = _sendVoice;
     _session.addListener(_onSessionChanged);
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_session.phase == StudyPhase.focusing && ++_ticksSinceSave >= 30) {
@@ -102,7 +131,8 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
       _completionDelivered = true;
       _cancelReply();
       widget.onQuietChanged(false);
-      final praise = studyCompletionPraise(
+      final praise = _praise ??
+          studyCompletionPraise(
         characterName: _character?.name ?? '我',
         goal: _session.goal,
         elapsedSeconds: _session.elapsed.inSeconds,
@@ -113,7 +143,73 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
       unawaited(_deliver(praise, 'happy', true, action: 'happy'));
       _scrollToLatest();
     }
+    if (_alive &&
+        !_praiseAsked &&
+        _session.phase == StudyPhase.focusing &&
+        _session.remaining <= const Duration(seconds: 60)) {
+      _praiseAsked = true;
+      unawaited(_ownWords('我这一段学习马上就要完成了，等你开口时时间刚好到：'
+              '${_session.duration.inMinutes} 分钟${_session.goal.isEmpty ? '' : '，做的是「${_session.goal}」'}。'
+              '用你自己的方式替我高兴一句，再叫我起来动一动。别说教，别夸大。')
+          .then((line) => _praise = line));
+    }
     setState(() {});
+  }
+
+  /// 让她用自己的话说一句（开始、休息、学完时）；没有模型、超时、出错都返回 null。
+  Future<String?> _ownWords(String reason) async {
+    final api = ref.read(llmApiProvider), character = _character;
+    if (!_alive || api == null || character == null) return null;
+    try {
+      final result = await api
+          .proactiveMessage(
+            character: character,
+            history: _history.length > 6
+                ? _history.sublist(_history.length - 6)
+                : List.of(_history),
+            situation: _situation(),
+            reason: reason,
+            seesScreen: false,
+            insist: true,
+          )
+          .timeout(const Duration(seconds: 6));
+      final line = result['reply']?.trim() ?? '';
+      return line.isEmpty ? null : line;
+    } catch (error) {
+      debugPrint('[Study] own words failed: $error');
+      return null;
+    }
+  }
+
+  /// 她先开口说一句：[reason] 是起因，模型没回来就用 [fallback]（空串就不说）。
+  Future<void> _sayFirst(String reason, String fallback) async {
+    final token = _generation;
+    final line = await _ownWords(reason) ?? fallback;
+    if (!mounted || _closing || token != _generation || _busy || line.isEmpty) {
+      return;
+    }
+    setState(() => _history.add(_message('assistant', line)));
+    _scrollToLatest();
+    if (_alive) unawaited(_deliver(line, 'neutral', false));
+  }
+
+  String _situation() =>
+      buildStudySystemPrompt(
+        goal: _session.goal.isEmpty ? _goal.text.trim() : _session.goal,
+        elapsedSeconds: _session.elapsed.inSeconds,
+      ) +
+      (_nextStep.text.trim().isEmpty
+          ? ''
+          : '\n用户主动留下的下次继续提示：${_nextStep.text.trim()}') +
+      _aboutUser() +
+      (_character == null
+          ? ''
+          : '\n\n${SceneTone.describe(_character.id, TalkScene.study)}');
+
+  /// 你说的话：她还在想上一句就先放下，听你这句。
+  Future<void> _sendVoice(String text) async {
+    if (_busy) _cancelReply();
+    await _send(text);
   }
 
   Message _message(String role, String text,
@@ -166,6 +262,9 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
 
   void _cancelReply() {
     _generation++;
+    _feed?.cancel();
+    _feed = null;
+    _live = '';
     _busy = false;
     _error = null;
     _failedText = null;
@@ -188,8 +287,17 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
       _validation = null;
       _completionDelivered = false;
       _recordCleared = false;
+      _praise = null;
+      _praiseAsked = false;
       _session.start(
           duration: Duration(minutes: minutes), goal: _goal.text.trim());
+      if (_alive) {
+        unawaited(_sayFirst(
+            '我刚按下开始，要学 $minutes 分钟'
+            '${_session.goal.isEmpty ? '' : '，做「${_session.goal}」'}。'
+            '用一句很短的话送我开始，15字以内，然后你也去做自己的事。',
+            ''));
+      }
     } else {
       _session.resume();
     }
@@ -208,21 +316,18 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
 
   void _rest() {
     _pause(phase: StudyPhase.resting);
-    setState(() {
-      _history.add(_message('assistant', '好，先歇一会儿。不用补回这段时间，想继续时我还在。'));
-    });
-    _scrollToLatest();
+    unawaited(_sayFirst('我想休息一下，刚把计时停了。陪我歇会儿，随口说一句。',
+        '好，先歇一会儿。不用补回这段时间，想继续时我还在。'));
   }
 
   void _end() {
     _cancelReply();
     _session.finish();
     widget.onQuietChanged(false);
-    setState(() {
-      _history.add(_message('assistant', '那今天就到这里。愿意的话，留一句下次从哪里继续；现在可以安心休息。'));
-    });
+    setState(() {});
     _persist();
-    _scrollToLatest();
+    unawaited(_sayFirst('我今天先学到这里。说一句收尾的话，可以提醒我记一下下次从哪里继续。',
+        '那今天就到这里。愿意的话，留一句下次从哪里继续；现在可以安心休息。'));
   }
 
   Future<void> _send(String raw,
@@ -250,6 +355,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     if (fromDraft) _draftFocus.requestFocus();
     _persist();
     _scrollToLatest();
+    final feed = _feed = _alive ? widget.onSpeechBegin?.call() : null;
     try {
       final api = ref.read(llmApiProvider);
       if (api == null || _character == null) {
@@ -259,33 +365,51 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
         character: _character,
         history: previous,
         userMessage: text,
-        additionalSystemPrompt: buildStudySystemPrompt(
-              goal: _session.goal.isEmpty ? _goal.text.trim() : _session.goal,
-              elapsedSeconds: _session.elapsed.inSeconds,
-            ) +
-            (_nextStep.text.trim().isEmpty
-                ? ''
-                : '\n用户主动留下的下次继续提示：${_nextStep.text.trim()}') +
-            _aboutUser(),
+        additionalSystemPrompt: _situation(),
+        onReplyDelta: !_alive
+            ? null
+            : (delta) {
+                if (!mounted || _closing || token != _generation) return;
+                feed?.add(delta);
+                setState(() => _live += delta);
+                _scrollToLatest();
+              },
+        onMeta: !_alive
+            ? null
+            : (emotion, action) {
+                if (!mounted || _closing || token != _generation) return;
+                feed?.emotion = emotion;
+                widget.onReplyMeta?.call(emotion, action);
+              },
       );
       if (!mounted || _closing || token != _generation) return;
       final reply = response['reply']?.trim() ?? '';
       if (reply.isEmpty) throw StateError('empty reply');
       final emotion = response['emotion'] ?? 'neutral';
       final action = response['action'] ?? 'talk';
+      final spoken = feed != null && _live.isNotEmpty;
       setState(() {
         _busy = false;
+        _live = '';
         _failedText = null;
         _failedHistory = null;
         _history.add(
             _message('assistant', reply, emotion: emotion, action: action));
       });
       _scrollToLatest();
-      unawaited(_deliver(reply, emotion, false, action: action));
+      _feed = null;
+      if (spoken) {
+        feed.finish();
+      } else {
+        feed?.cancel();
+        unawaited(_deliver(reply, emotion, false, action: action));
+      }
     } catch (_) {
+      feed?.cancel();
       if (!mounted || _closing || token != _generation) return;
       setState(() {
         _busy = false;
+        _live = '';
         _error = '暂时没能收到回复。可以重试，也可以先安静待一会儿。';
       });
       _scrollToLatest();
@@ -351,6 +475,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
   void dispose() {
     _closing = true;
     _generation++;
+    widget.link?.send = null;
     _ticker?.cancel();
     _session.removeListener(_onSessionChanged);
     _session.pause();
@@ -385,9 +510,10 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     final colors = Theme.of(context).colorScheme;
     final focusing = _session.phase == StudyPhase.focusing;
     return LayoutBuilder(builder: (context, constraints) {
-      final compact = constraints.maxHeight < 480;
+      // 默认窗口大小下计时那块要让出地方，不然聊天只剩一行多
+      final compact = constraints.maxHeight < 620;
       return Material(
-        color: Colors.white,
+        color: AppTheme.popup,
         borderRadius: BorderRadius.circular(24),
         clipBehavior: Clip.antiAlias,
         child: Padding(
@@ -436,7 +562,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                   ? '${_minutes.text.padLeft(2, '0')}:00'
                                   : _clock(_session.remaining),
                               style: TextStyle(
-                                  fontSize: compact ? 30 : 42,
+                                  fontSize: compact ? 26 : 42,
                                   fontWeight: FontWeight.w300,
                                   color: colors.onSurface,
                                   height: 1.25,
@@ -468,7 +594,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                 : (_session.elapsed.inMilliseconds /
                                         _session.duration.inMilliseconds)
                                     .clamp(0.0, 1.0),
-                            backgroundColor: Colors.white.withOpacity(.7))),
+                            backgroundColor: AppTheme.primarySoft)),
                     const SizedBox(height: 8),
                     Align(
                         alignment: Alignment.centerLeft,
@@ -579,7 +705,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                             _persist(clear: _recordCleared),
                                         child: const Text('重试保存')),
                                   ]),
-                                const SizedBox(height: 14),
+                                SizedBox(height: compact ? 8 : 14),
                                 if (_history.isEmpty)
                                   Container(
                                       padding: const EdgeInsets.all(16),
@@ -593,7 +719,11 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                               color: colors.onSurfaceVariant,
                                               height: 1.8,
                                               fontSize: 13))),
-                                for (final message in _history)
+                                for (final message in [
+                                  ..._history,
+                                  if (_live.isNotEmpty)
+                                    _message('assistant', _live),
+                                ])
                                   Padding(
                                       padding:
                                           const EdgeInsets.only(bottom: 12),
@@ -618,7 +748,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                                       color: colors.onSurface,
                                                       fontSize: 13,
                                                       height: 1.7))))),
-                                if (_busy)
+                                if (_busy && _live.isEmpty)
                                   Padding(
                                       padding: const EdgeInsets.symmetric(
                                           vertical: 10),

@@ -65,7 +65,7 @@ Future<void> until(FutureOr<bool> Function() ready,
 }
 
 /// 把麦克风数据转发出去，同时每秒记一次收到多少块、音量多大。
-class _MeteredBridge implements DesktopBridge {
+class _MeteredBridge extends NoopDesktopBridge {
   _MeteredBridge(this.inner) {
     _sub = inner.micChunks.listen((chunk) {
       _chunks++;
@@ -154,8 +154,18 @@ class _MeteredBridge implements DesktopBridge {
           maxWidth: maxWidth, quality: quality, maxPixels: maxPixels);
   @override
   Future<void> setPetMode(bool enabled,
-          {int width = 340, int height = 500, int? x, int? y}) =>
-      inner.setPetMode(enabled, width: width, height: height, x: x, y: y);
+          {int width = 340,
+          int height = 500,
+          int? x,
+          int? y,
+          bool seeThrough = false}) =>
+      inner.setPetMode(enabled,
+          width: width, height: height, x: x, y: y, seeThrough: seeThrough);
+  @override
+  Future<void> setHitRegions(List<Rect> regions) =>
+      inner.setHitRegions(regions);
+  @override
+  Stream<bool> get petHover => inner.petHover;
   @override
   Future<void> setWindowVisible(bool visible) => inner.setWindowVisible(visible);
   @override
@@ -248,7 +258,7 @@ Future<void> main() async {
     }
     Hive.init(temp.path);
     final storage = StorageService();
-    await storage.init();
+    await storage.init(keyDirectoryProvider: () async => temp);
     app.globalStorageService = storage;
     const doubaoKey = String.fromEnvironment('DOUBAO_KEY');
     if (doubaoKey.isEmpty) throw StateError('DOUBAO_KEY is required');

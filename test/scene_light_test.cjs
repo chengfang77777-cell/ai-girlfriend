@@ -63,9 +63,22 @@ test('换背景时 1.2 秒过渡过去，过渡完就不再变；不认识的背
 test('页面把光套到灯上、给卡通材质加轮廓光，脚下有阴影、脸上能脸红', () => {
   assert.match(html, /const sceneLight = window\.SceneLight\.create\(/);
   assert.match(html, /updateSceneLight\(dt\);/);
-  assert.match(html, /parametricRimColorFactor\.copy\(entry\.own\)\.add\(_edgeColor\)/);
+  assert.match(html, /parametricRimColorFactor\.copy\(entry\.own\);\s+rim\.r \+= _edgeColor\.r \* edge/);
   assert.match(html, /const groundShadow = /);
   assert.match(html, /updateBlush\(Math\.max\(emotionDriver\.blush, pose\.flush\)\)/);
   // 模型换掉时不再拿着旧模型的材质
   assert.match(html, /function _onModelRemoved\(\) \{\s*_edgeMaterials = \[\];/);
+});
+
+test('房间里四个时段的皮肤都接近白光下的颜色：黄昏不发橘，深夜不发蓝也不发黑', () => {
+  const linear = c => Math.pow(c, 2.2), rooms = Object.keys(SceneLight.ROOM_PRESETS);
+  assert.ok(rooms.length >= 4);
+  const lit = (v, k) => ['r', 'g', 'b'].map((c, i) => k[i] * (.32 * linear(v.ambient[c]) * v.ambient.intensity + .27 * linear(v.key[c]) * v.key.intensity + .20 * linear(v.rim[c]) * v.rim.intensity));
+  for (const id of rooms) {
+    const v = SceneLight.create({theme: id}).update(0);
+    const raw = lit(v, [1, 1, 1]), kept = lit(v, SceneLight.balance(v, .84, .74));
+    const cast = c => Math.max(...c) / Math.min(...c);
+    assert.ok(cast(kept) < 1.25, `${id} 偏色 ${cast(kept).toFixed(2)}（没处理时 ${cast(raw).toFixed(2)}）`);
+    assert.ok(Math.min(...kept) > .6 && Math.max(...kept) < 1.3, `${id} 明暗 ${kept.map(x => x.toFixed(2))}`);
+  }
 });

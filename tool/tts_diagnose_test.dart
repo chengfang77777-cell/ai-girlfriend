@@ -21,7 +21,7 @@ void main() {
     Hive.init(temp.path);
     try {
       final storage = StorageService();
-      await storage.init();
+      await storage.init(keyDirectoryProvider: () async => temp);
       for (final key in storage.settingsBox.keys
           .where((k) => k.toString().startsWith('tts_voice_reference_v1:'))) {
         final reference = storage.settingsBox.get(key);

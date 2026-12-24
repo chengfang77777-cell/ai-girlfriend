@@ -54,6 +54,11 @@ class CharacterNotifier extends StateNotifier<List<Character>> {
     await _storage.deleteCharacter(id);
     state = _storage.getAllCharacters();
   }
+
+  /// 从底层存储重新加载角色列表（例如导入备份后）
+  void refresh() {
+    state = _storage.getAllCharacters();
+  }
 }
 
 // 角色管理Provider

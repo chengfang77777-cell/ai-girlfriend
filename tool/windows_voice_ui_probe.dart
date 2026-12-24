@@ -110,7 +110,7 @@ Future<void> main() async {
   try {
     await Hive.initFlutter();
     final storage = StorageService();
-    await storage.init();
+    await storage.init(bridge: bridge);
     app.globalStorageService = storage;
     // PROBE_UI_ONLY=1 skips every network call and only walks the UI states.
     const uiOnly = String.fromEnvironment('PROBE_UI_ONLY') == '1';
@@ -268,10 +268,15 @@ Future<void> main() async {
     final settingsPage = findElement((e) => e.widget is SettingsPage);
     ScrollableState? settingsScroll;
     void findScroll(Element e) {
-      if (settingsScroll != null) return;
+      // The page has several scrollables (search box, section list): take the
+      // longest vertical one, which is the content of the open section.
       if (e is StatefulElement && e.state is ScrollableState) {
-        settingsScroll = e.state as ScrollableState;
-        return;
+        final state = e.state as ScrollableState;
+        if (state.position.axis == Axis.vertical &&
+            state.position.maxScrollExtent >
+                (settingsScroll?.position.maxScrollExtent ?? 0)) {
+          settingsScroll = state;
+        }
       }
       e.visitChildren(findScroll);
     }

@@ -4,24 +4,25 @@
   else root.EmotionDriver = api;
 })(typeof window !== 'undefined' ? window : globalThis, function() {
   'use strict';
-  // Visible, partial blends: bundled VRM0 presets deform the whole face.
+  // Warm, layered partial blends: avoid harsh single-channel VRM distortion and give each mood distinct eye/brow nuance.
+  // 笑一律用 relaxed（抿嘴笑）。模型的 happy 是闭着眼张大嘴的大笑，只推到三四成时嘴半张、眼神发空，看着很怪。
   const PROFILES = {
     neutral: {},
-    happy: {happy: .42},
-    shy: {happy: .26, relaxed: .06, shy: .24, blush: .20},
-    angry: {angry: .42},
-    sad: {sad: .40},
-    surprised: {surprised: .40},
-    refuse: {angry: .30},
-    thankful: {happy: .34, relaxed: .06},
+    happy: {relaxed: .72},
+    shy: {relaxed: .42, shy: .24, blush: .20},
+    angry: {angry: .35, relaxed: .04},
+    sad: {sad: .36, relaxed: .07},
+    surprised: {surprised: .35},
+    refuse: {angry: .28, sad: .09},
+    thankful: {relaxed: .60},
   };
   const ALIASES = {
     happy: ['happy', 'joy'], sad: ['sad', 'sorrow'], angry: ['angry'],
     relaxed: ['relaxed', 'fun'], surprised: ['surprised', 'surprise'],
     shy: ['shy'], blush: ['blush'],
   };
-  const SPEAKING = {happy: .70, relaxed: .70, sad: .80, angry: .80,
-    surprised: .70, shy: .75, blush: 1};
+  const SPEAKING = {happy: .66, relaxed: .76, sad: .78, angry: .76,
+    surprised: .66, shy: .74, blush: 1};
   // 脸红是画在脸颊上的（模型本身没有脸红的表情），不走上面这些表情通道：哪种心情红多少。
   const BLUSH = {shy: 1, thankful: .3};
   // 表情怎么随时间走（原来是一下短暂的反应，3.3 秒后不管还在不在说话都回到面无表情）：
@@ -35,7 +36,11 @@
   const SILENT_SPEECH = 2;
   // 心情底色：她这阵子的心情（Flutter 按聊天算好，用 setMood 传过来）。脸上没有别的表情时留一点：
   // 被凶了还没消气是一点点不高兴，难过时有点低落，很开心时嘴角带一点笑；别的表情来了就让给它。
-  const MOOD_FACE = {happy: {happy: .14}, sad: {sad: .18}, angry: {angry: .16}};
+  const MOOD_FACE = {
+    happy: {relaxed: .24},
+    sad: {sad: .16},
+    angry: {angry: .14},
+  };
   const smooth = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
   function normalize(value) {
     const name = String(value || '').trim().toLowerCase();
@@ -52,6 +57,8 @@
     let blush = 0;
     // 心情底色：每个表情通道的目标值
     let undertone = {};
+    // 开头那一下满多久：击掌、拍照时要比平时久
+    let pulseHold = PULSE_HOLD;
     function restart() { startedAt = clock; spokeAt = null; }
     return {
       /**
@@ -67,9 +74,10 @@
       },
       /** 心情底色（测试用） */
       get undertone() { return {...undertone}; },
-      setEmotion(value, replyId) {
+      /** hold：完整的表情保持几秒（拍照时是 Infinity），不给就是平常那一下 */
+      setEmotion(value, replyId, hold) {
         if (now) clock = now();
-        mood=normalize(value); pendingReply=replyId || null; restart();
+        mood=normalize(value); pendingReply=replyId || null; pulseHold=hold > 0 ? hold : PULSE_HOLD; restart();
       },
       startSpeech(replyId) {
         // Synthesis can take tens of seconds. Renew once at real playback start,
@@ -86,14 +94,14 @@
         const age = Math.max(0, clock - startedAt);
         if (speaking) spokeAt = clock;
         // 开头那一下
-        const pulse = 1 - smooth((age - PULSE_HOLD) / PULSE_FADE);
+        const pulse = 1 - smooth((age - pulseHold) / PULSE_FADE);
         // 说完之后过了多久（没出过声的按固定时长算）
         const quiet = clock - (spokeAt === null ? startedAt + SILENT_SPEECH : spokeAt);
         const glow = AFTERGLOW * (1 - smooth((quiet - GLOW_HOLD) / GLOW_FADE));
         const level = mood === 'neutral' ? 0 : Math.max(pulse, speaking ? HOLD : glow);
         // 完全收干净之后又过了多久（卡顿很久再回来时，直接归零而不是慢慢滑下去）
         const settledFor = mood === 'neutral' ? age - 1
-          : speaking ? -1 : Math.min(age - (PULSE_HOLD + PULSE_FADE), quiet - (GLOW_HOLD + GLOW_FADE));
+          : speaking ? -1 : Math.min(age - (pulseHold + PULSE_FADE), quiet - (GLOW_HOLD + GLOW_FADE));
 
         const blushTarget = (BLUSH[mood] || 0) * level;
         blush += (blushTarget - blush) * (1 - Math.exp(-3 * dt));
@@ -108,16 +116,21 @@
             if (actual) { channels[semantic] = actual; weights[actual] = 0; }
           }
         }
-        const alpha = 1 - Math.exp(-5 * dt);
+        const riseAlpha = 1 - Math.exp(-4.5 * dt);
+        const fallRate = mood === 'neutral' ? 5.5 : 3.0;
+        const fallAlpha = 1 - Math.exp(-fallRate * dt);
+        // Subtle organic facial breathing keeps held/reacting expressions alive rather than static.
+        const breath = mood !== 'neutral' && level > .15 ? 1 + .03 * Math.sin(age * 1.8) : 1;
         const profile = PROFILES[mood];
         for (const [semantic, actual] of Object.entries(channels)) {
           let target = profile[semantic] || 0;
           // Missing custom surprise: retain a subtle alert/concerned face.
-          if (mood === 'surprised' && !channels.surprised && semantic === 'sad') target=.12;
-          target *= level * (speaking ? SPEAKING[semantic] : 1);
+          if (mood === 'surprised' && !channels.surprised && semantic === 'sad') target = .12;
+          target *= level * breath * (speaking ? SPEAKING[semantic] : 1);
           // 心情底色：表情越满让得越多，表情收干净之后留下来
           const base = (undertone[semantic] || 0) * (1 - level) * (speaking ? SPEAKING[semantic] : 1);
           target = Math.max(target, base);
+          const alpha = target > weights[actual] ? riseAlpha : fallAlpha;
           weights[actual] += (target - weights[actual]) * alpha;
           if (target === 0 && (weights[actual] < .0008 || settledFor >= 1)) weights[actual] = 0;
           // Own only mood channels. Never reset mouth, blink or gaze channels.

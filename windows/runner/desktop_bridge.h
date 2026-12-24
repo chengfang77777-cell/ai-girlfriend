@@ -3,19 +3,28 @@
 
 #include <windows.h>
 
+#include <commdlg.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #include <mmsystem.h>
 #include <shellapi.h>
+#include <wincrypt.h>
 
 #include <flutter/binary_messenger.h>
 #include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <queue>
 #include <string>
 #include <vector>
+
+#include "native_perception.h"
 
 // Desktop companion bridge ("ai_girlfriend/desktop").
 //
@@ -60,10 +69,46 @@ class DesktopBridge {
                      std::vector<uint8_t>* jpeg,
                      std::vector<uint8_t>* thumb,
                      int* out_width,
-                     int* out_height);
+                     int* out_height,
+                     const std::vector<int>& crops = {},
+                     std::vector<uint8_t>* detail = nullptr);
+  // The window the user is working in: the foreground one, or the first one
+  // behind ours while the user is typing to the companion.
+  HWND WorkTargetWindow() const;
+  // The parts of our own window that are really on screen (screen pixels),
+  // leaving out whatever other windows cover.
+  std::vector<RECT> OwnVisibleRects() const;
+  bool InitDxgiForMonitor(HMONITOR monitor);
+  void ReleaseDxgi();
+  bool CaptureMonitorDxgi(HMONITOR monitor,
+                          int target_width,
+                          int target_height,
+                          HBITMAP* out_bitmap);
+  bool CaptureMonitorBgra(HMONITOR monitor,
+                          bool mask_self,
+                          std::vector<uint8_t>* bgra,
+                          int* out_width,
+                          int* out_height);
+  void HandleReadWorkContext(
+      const flutter::EncodableMap* args,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+  void HandleCaptureApexHud(
+      const flutter::EncodableMap* args,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+  void EnqueueAsyncResult(
+      std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> result,
+      flutter::EncodableValue value);
+  void DrainAsyncResults();
 
   void SetPetMode(bool enabled, int width, int height, int x, int y,
-                  bool has_position);
+                  bool has_position, bool see_through);
+  // Removes the window background, so only what is drawn stays on the desktop.
+  void SetSeeThrough(bool enabled);
+  // Clicks outside these areas (client pixels) go to whatever is behind.
+  void SetHitRegions(std::vector<RECT> regions);
+  void PollPetCursor();
+  void SetClickThrough(bool enabled);
+  void SaveWindowState();
   void SetWindowVisible(bool visible);
 
   void SetTray(bool enabled, const std::wstring& tooltip);
@@ -79,6 +124,19 @@ class DesktopBridge {
   void MicStop();
   void OnMicData(WAVEHDR* header);
 
+  bool ProtectBytes(const std::vector<uint8_t>& plain,
+                    std::vector<uint8_t>* cipher);
+  bool UnprotectBytes(const std::vector<uint8_t>& cipher,
+                      std::vector<uint8_t>* plain);
+  std::optional<std::string> PickFile(const std::wstring& title,
+                                      const std::wstring& filter_spec);
+  std::optional<std::string> SaveFile(const std::wstring& title,
+                                      const std::wstring& default_name,
+                                      const std::wstring& filter_spec);
+  bool ReadClipboardImageJpeg(int max_width,
+                              int quality,
+                              std::vector<uint8_t>* jpeg);
+
   void Invoke(const char* method, flutter::EncodableValue argument);
 
   HWND window_;
@@ -90,6 +148,10 @@ class DesktopBridge {
   WINDOWPLACEMENT saved_placement_{};
   LONG_PTR saved_style_ = 0;
   LONG_PTR saved_ex_style_ = 0;
+  bool see_through_ = false;
+  bool click_through_ = false;
+  bool pet_hover_ = false;
+  std::vector<RECT> hit_regions_;
 
   // Tray.
   bool tray_added_ = false;
@@ -108,6 +170,32 @@ class DesktopBridge {
   bool mic_running_ = false;
   std::array<WAVEHDR, kMicBufferCount> mic_headers_{};
   std::array<std::vector<char>, kMicBufferCount> mic_buffers_;
+
+  // DXGI Desktop Duplication state (automatically falls back to GDI on error).
+  ID3D11Device* dxgi_device_ = nullptr;
+  ID3D11DeviceContext* dxgi_context_ = nullptr;
+  IDXGIOutputDuplication* dxgi_dupl_ = nullptr;
+  ID3D11Texture2D* dxgi_staging_ = nullptr;
+  HMONITOR dxgi_monitor_ = nullptr;
+  int dxgi_width_ = 0;
+  int dxgi_height_ = 0;
+  bool dxgi_has_frame_ = false;
+
+  // Native text perception (UIA / WinRT OCR / Apex HUD).
+  struct PendingAsyncResult {
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> result;
+    flutter::EncodableValue value;
+  };
+  std::shared_ptr<std::atomic<bool>> alive_ =
+      std::make_shared<std::atomic<bool>>(true);
+  std::atomic<bool> work_ocr_busy_{false};
+  std::atomic<bool> apex_hud_busy_{false};
+  std::mutex async_mutex_;
+  std::queue<PendingAsyncResult> async_results_;
+  uint32_t last_clipboard_seq_ = 0;
+  uint64_t last_apex_tr_hash_ = 0;
+  uint64_t last_apex_ct_hash_ = 0;
+  std::unique_ptr<NativePerception> perception_;
 };
 
 #endif  // RUNNER_DESKTOP_BRIDGE_H_

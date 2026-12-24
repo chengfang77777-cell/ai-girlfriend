@@ -163,7 +163,7 @@ test('页面接上了：待机小动作走 Presence，碰她时先有表情再�
   const played = [];
   const idle = vm.createContext({
     window: {Presence}, ANIMATIONS: {idle: 'idle.vrma'}, ACTION_MAP: {yawn: {}, think: {}},
-    _studyQuiet: false, highFive: null, _isInConversation: false, _currentAnimName: 'idle.vrma',
+    _roomActive: false, _studyQuiet: false, highFive: null, _isInConversation: false, _studio: null, _currentAnimName: 'idle.vrma',
     _listening: false, _attentive: false, _thinkingUntil: 0, _lastVariant: null, _idleCycleTimer: null, _mood: 0,
     console: {log() {}}, setTimeout: () => 1, clearTimeout() {}, Math, Date,
     playAnimation: async name => { played.push(name); return true; }, playIdleAnimation() {},
@@ -171,6 +171,10 @@ test('页面接上了：待机小动作走 Presence，碰她时先有表情再�
   vm.runInContext(html.slice(html.indexOf('function clearIdleCycleTimer('), html.indexOf('// 动作名 -> 动画文件')), idle);
   vm.runInContext('insertIdleVariant()', idle);
   assert.equal(played.length, 1);
+  idle._studio = {};
+  vm.runInContext('insertIdleVariant()', idle);
+  assert.equal(played.length, 1, '拍照时不插小动作');
+  idle._studio = null;
   idle._listening = true;
   vm.runInContext('insertIdleVariant()', idle);
   assert.equal(played.length, 1, '你在说话时不插小动作');
@@ -194,6 +198,7 @@ test('页面接上了：待机小动作走 Presence，碰她时先有表情再�
   // 换背景
   const themes = [];
   const bg = vm.createContext({
+    _roomActive: false, _backgroundTheme: null,
     window: {companionBackground: {setTheme: id => id}},
     sceneLight: {setTheme: id => themes.push(id)},
   });

@@ -90,7 +90,7 @@ Future<void> main() async {
             headers: {'content-type': 'application/json; charset=utf-8'});
       }));
   try {
-    await storage.init();
+    await storage.init(keyDirectoryProvider: () async => temp);
     await storage.setSetting(AppConstants.autoPlayKey, false);
     runApp(ProviderScope(overrides: [
       storageServiceProvider.overrideWithValue(storage),

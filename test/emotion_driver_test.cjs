@@ -24,39 +24,39 @@ test('all eight moods: a restrained reaction, then a faint undertone, then exact
     const em=manager(), d=Emotion.createDriver(); d.setEmotion(mood);
     advance(d,em,1);
     const peak=Math.max(...faceValues(em));
-    assert.ok(peak > .20 && peak <= .45, `${mood}: ${peak}`);
+    assert.ok(peak > .20 && peak <= .75, `${mood}: ${peak}`);
     advance(d,em,1.7);
     assert.ok(Math.max(...faceValues(em)) < peak*.7, `${mood} should fade`);
     // 收下来之后留一层淡淡的底色，不是一下子变回面无表情
     advance(d,em,3);
     const tone=Math.max(...faceValues(em));
     assert.ok(tone > 0 && tone < peak*.5, `${mood} undertone: ${tone}`);
-    advance(d,em,6);
+    advance(d,em,7);
     assert.ok(faceValues(em).every(v => v === 0), `${mood} should settle`);
     assert.equal(em.values.aa,.4); assert.equal(em.values.blink,.2);
   }
 });
 test('the mood holds gently for the whole speech, lighter than the reaction, then settles', () => {
   const em=manager(), d=Emotion.createDriver(); d.setEmotion('happy'); advance(d,em,1);
-  const resting=em.values.happy; advance(d,em,.3,true);
-  assert.ok(em.values.happy < resting && em.values.happy > .20);
+  const resting=em.values.relaxed; advance(d,em,.3,true);
+  assert.ok(em.values.relaxed < resting && em.values.relaxed > .20);
   // 说了二十秒：一直带着淡淡的笑，不会说到一半变回面无表情
-  for(let i=0;i<1200;i++) { em.values.happy=.9; d.update(em,1/60,true); }
-  assert.ok(em.values.happy > .12 && em.values.happy < resting*.6, `${em.values.happy}`);
+  for(let i=0;i<1200;i++) { em.values.relaxed=.9; d.update(em,1/60,true); }
+  assert.ok(em.values.relaxed > .12 && em.values.relaxed < resting*.6, `${em.values.relaxed}`);
   assert.equal(em.values.aa,.4);
   // 说完：底色留一会儿再收干净
   advance(d,em,5);
-  assert.ok(em.values.happy > 0 && em.values.happy < .2);
+  assert.ok(em.values.relaxed > 0 && em.values.relaxed < .35);
   advance(d,em,5);
-  assert.equal(em.values.happy,0); assert.equal(em.values.aa,.4);
+  assert.equal(em.values.relaxed,0); assert.equal(em.values.aa,.4);
 });
 test('consecutive replies with the same mood each restart a reaction', () => {
   const em=manager(), d=Emotion.createDriver(); d.setEmotion('happy'); advance(d,em,12);
-  assert.equal(em.values.happy,0);
+  assert.equal(em.values.relaxed,0);
   d.setEmotion('happy'); d.update(em,1/60,false);
-  assert.ok(em.values.happy > 0 && em.values.happy < .05);
-  advance(d,em,1); assert.ok(em.values.happy > .15);
-  advance(d,em,12); assert.equal(em.values.happy,0);
+  assert.ok(em.values.relaxed > 0 && em.values.relaxed < .12);
+  advance(d,em,1); assert.ok(em.values.relaxed > .15);
+  advance(d,em,12); assert.equal(em.values.relaxed,0);
 });
 test('a new message clears the undertone at once', () => {
   const em=manager(), d=Emotion.createDriver(); d.setEmotion('sad'); advance(d,em,5);
@@ -85,9 +85,9 @@ test('shy and thankful moods bring a blush; other moods and neutral do not', () 
 test('case insensitive surprise alias and shy fallback still work', () => {
   const em=manager(), d=Emotion.createDriver();
   d.setEmotion(' SURPRISED '); advance(d,em,1); assert.ok(em.values.Surprised > .1);
-  const fallback=manager(['JOY','SORROW','aa','blink']), shy=Emotion.createDriver();
+  const fallback=manager(['FUN','SORROW','aa','blink']), shy=Emotion.createDriver();
   shy.setEmotion(' SHY '); advance(shy,fallback,1);
-  assert.ok(fallback.values.JOY > .05);
+  assert.ok(fallback.values.FUN > .05);
   shy.setEmotion('bad input'); advance(shy,fallback,2);
   assert.ok(faceValues(fallback).every(v => v === 0));
 });
@@ -114,9 +114,9 @@ test('wall clock expires an expression despite rendering stalls', () => {
   const em=manager(), d=Emotion.createDriver({now:()=>time});
   d.setEmotion('happy');
   for(let i=0;i<60;i++) { time+=1/60; d.update(em,1/60,false); }
-  assert.ok(em.values.happy>.15);
+  assert.ok(em.values.relaxed>.15);
   time=20; d.update(em,1/60,false);
-  assert.equal(em.values.happy,0);
+  assert.equal(em.values.relaxed,0);
 });
 
 test('every mood is visible during speech without touching mouth or blink', () => {
@@ -134,15 +134,15 @@ test('delayed audio renews the matching reply once, holds while speaking, settle
     const em=manager(), d=Emotion.createDriver({now:()=>time});
     d.setEmotion('happy','reply-1');
     time=delay; d.update(em,1/60,false);
-    assert.equal(em.values.happy,0);
+    assert.equal(em.values.relaxed,0);
     assert.equal(typeof d.startSpeech, 'function');
     assert.equal(d.startSpeech('reply-1'),true);
     for(let i=0;i<60;i++) {time+=1/60;d.update(em,1/60,true);}
-    assert.ok(em.values.happy>.20);
+    assert.ok(em.values.relaxed>.20);
     time+=30; for(let i=0;i<120;i++) {time+=1/60;d.update(em,1/60,true);}
-    assert.ok(em.values.happy>.1, 'still speaking: the mood stays');
+    assert.ok(em.values.relaxed>.1, 'still speaking: the mood stays');
     time+=10; d.update(em,1/60,false);
-    assert.equal(em.values.happy,0);
+    assert.equal(em.values.relaxed,0);
     assert.equal(d.startSpeech('reply-1'),false, 'replay cannot revive the old mood');
   }
 });
@@ -209,13 +209,13 @@ test('心情底色：没有别的表情时留一点，表情来了让给它，�
   d.setMood(-0.7, 'angry');
   advance(d,em,3);
   assert.ok(em.values.angry > .08 && em.values.angry < .2, `angry undertone ${em.values.angry}`);
-  assert.equal(em.values.happy, 0);
+  assert.equal(em.values.relaxed, 0);
   // 她笑了一下：底色让开，笑完又回来
   d.setEmotion('happy');
   advance(d,em,1);
-  assert.ok(em.values.happy > .3 && em.values.angry < .03, `${em.values.happy} / ${em.values.angry}`);
+  assert.ok(em.values.relaxed > .3 && em.values.angry < .03, `${em.values.relaxed} / ${em.values.angry}`);
   advance(d,em,15);
-  assert.equal(em.values.happy, 0);
+  assert.equal(em.values.relaxed, 0);
   assert.ok(em.values.angry > .08);
   // 心情平复：完全收掉
   d.setMood(0.1, '');
@@ -224,4 +224,9 @@ test('心情底色：没有别的表情时留一点，表情来了让给它，�
   // 只是有点（|valence| 不到 0.2）不带
   d.setMood(-0.15, 'sad');
   assert.deepEqual(d.undertone, {sad: 0});
+});
+test('笑只用抿嘴笑：模型的 happy 是张大嘴的大笑，推到一半嘴会半张着，很怪', () => {
+  for (const mood of ['happy','shy','thankful','surprised','neutral']) assert.ok(!Emotion.PROFILES[mood].happy, mood);
+  const em=manager(), d=Emotion.createDriver(); d.setEmotion('happy'); advance(d,em,1);
+  assert.equal(em.values.happy,0); assert.ok(em.values.relaxed > .5);
 });

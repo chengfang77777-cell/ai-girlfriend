@@ -16,22 +16,28 @@ class Glass {
   static const double saturation = 1.6;
 
   /// 浮在形象上的面板
-  static const Color panel = Color(0x8FFFFFFF);
+  static Color get panel => _pick(0x8FFFFFFF, 0xCC202024);
 
   /// 导航条、状态条这类小块，更透
-  static const Color bar = Color(0x75FFFFFF);
+  static Color get bar => _pick(0x75FFFFFF, 0xBF202024);
 
   /// 背景偏暗（夜空、黄昏）时用的面板和小块：白得更实，深色文字才有足够对比
-  static const Color panelOnDark = Color(0xB8FFFFFF);
-  static const Color barOnDark = Color(0xC2FFFFFF);
+  static Color get panelOnDark => _pick(0xB8FFFFFF, 0xB8202024);
+  static Color get barOnDark => _pick(0xC2FFFFFF, 0xAD202024);
 
   /// 普通页面上的卡片（下面是柔和的渐变底，不需要再做模糊）
-  static const Color card = Color(0xA8FFFFFF);
+  static Color get card => AppTheme.card;
 
   /// 控件的底（分段选择的轨道、未选中的按钮）
-  static const Color fill = Color(0x1F767680);
+  static Color get fill => _pick(0x1F767680, 0x3D767680);
 
-  static const Color hairline = Color(0x1F3C3C43);
+  static Color get hairline => AppTheme.border;
+
+  /// 分段选择里选中的那一格
+  static Color get thumb => _pick(0xFFFFFFFF, 0xFF636369);
+
+  static Color _pick(int light, int dark) =>
+      Color(AppTheme.isDark ? dark : light);
 
   static const List<BoxShadow> shadow = [
     BoxShadow(color: Color(0x1A000000), blurRadius: 40, offset: Offset(0, 16)),
@@ -62,7 +68,7 @@ class GlassSurface extends StatelessWidget {
     required this.child,
     this.radius = 24,
     this.padding,
-    this.color = Glass.panel,
+    this.color,
     this.blur = true,
     this.shadow = true,
   });
@@ -70,15 +76,19 @@ class GlassSurface extends StatelessWidget {
   final Widget child;
   final double radius;
   final EdgeInsetsGeometry? padding;
-  final Color color;
+
+  /// 不给时用 [Glass.panel]
+  final Color? color;
   final bool blur;
   final bool shadow;
 
   @override
   Widget build(BuildContext context) {
     final borderRadius = BorderRadius.circular(radius);
+    final color = this.color ?? Glass.panel;
+    final dark = AppTheme.isDark;
     Widget body = CustomPaint(
-      foregroundPainter: _RimPainter(radius),
+      foregroundPainter: _RimPainter(radius, dark),
       child: DecoratedBox(
         decoration: BoxDecoration(
           gradient: LinearGradient(
@@ -86,7 +96,9 @@ class GlassSurface extends StatelessWidget {
             end: Alignment.bottomCenter,
             colors: [
               // 顶部多一点白，像光从上面打下来
-              Color.alphaBlend(const Color(0x33FFFFFF), color),
+              Color.alphaBlend(
+                  dark ? const Color(0x0FFFFFFF) : const Color(0x33FFFFFF),
+                  color),
               color,
             ],
             stops: const [0, .55],
@@ -113,9 +125,10 @@ class GlassSurface extends StatelessWidget {
 
 /// 玻璃边缘的高光：一像素宽，左上最亮，中间几乎看不见，右下再亮一点。
 class _RimPainter extends CustomPainter {
-  const _RimPainter(this.radius);
+  const _RimPainter(this.radius, this.dark);
 
   final double radius;
+  final bool dark;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -123,40 +136,55 @@ class _RimPainter extends CustomPainter {
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1
-      ..shader = const LinearGradient(
+      ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-        colors: [
-          Color(0xE6FFFFFF),
-          Color(0x40FFFFFF),
-          Color(0x26FFFFFF),
-          Color(0x8CFFFFFF),
-        ],
-        stops: [0, .35, .7, 1],
+        colors: dark
+            ? const [
+                Color(0x40FFFFFF),
+                Color(0x1AFFFFFF),
+                Color(0x0FFFFFFF),
+                Color(0x24FFFFFF),
+              ]
+            : const [
+                Color(0xE6FFFFFF),
+                Color(0x40FFFFFF),
+                Color(0x26FFFFFF),
+                Color(0x8CFFFFFF),
+              ],
+        stops: const [0, .35, .7, 1],
       ).createShader(rect);
     canvas.drawRRect(
         RRect.fromRectAndRadius(rect, Radius.circular(radius - .5)), paint);
   }
 
   @override
-  bool shouldRepaint(_RimPainter oldDelegate) => oldDelegate.radius != radius;
+  bool shouldRepaint(_RimPainter oldDelegate) =>
+      oldDelegate.radius != radius || oldDelegate.dark != dark;
 }
 
 /// 普通页面（设置、角色列表等）的底：浅灰白上有几团很淡的冷暖色光晕，
 /// 让半透明的卡片有颜色可透。静态绘制，没有动画。
 class GlassBackdrop extends StatelessWidget {
-  const GlassBackdrop({super.key, required this.child});
+  const GlassBackdrop({super.key, required this.child, this.visible = true});
 
   final Widget child;
 
+  /// 桌宠去掉背景时为 false：什么都不画，透出桌面。
+  final bool visible;
+
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(painter: const _BackdropPainter(), child: child);
+    return CustomPaint(
+        painter: visible ? _BackdropPainter(AppTheme.isDark) : null,
+        child: child);
   }
 }
 
 class _BackdropPainter extends CustomPainter {
-  const _BackdropPainter();
+  const _BackdropPainter(this.dark);
+
+  final bool dark;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -173,13 +201,19 @@ class _BackdropPainter extends CustomPainter {
             ).createShader(rect));
     }
 
+    if (dark) {
+      glow(const Alignment(-.9, -1), 1.1, const Color(0x4D34406B));
+      glow(const Alignment(1, -.6), 1.0, const Color(0x40693347));
+      glow(const Alignment(.2, 1.1), 1.2, const Color(0x332A4A43));
+      return;
+    }
     glow(const Alignment(-.9, -1), 1.1, const Color(0x8CDCE3FF));
     glow(const Alignment(1, -.6), 1.0, const Color(0x80FFE1E8));
     glow(const Alignment(.2, 1.1), 1.2, const Color(0x73E2F1EC));
   }
 
   @override
-  bool shouldRepaint(_BackdropPainter oldDelegate) => false;
+  bool shouldRepaint(_BackdropPainter oldDelegate) => oldDelegate.dark != dark;
 }
 
 /// 圆形图标按钮：平时透明，选中时带一层浅色底。
@@ -314,7 +348,7 @@ class _SegmentButton<T> extends StatelessWidget {
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOutCubic,
           decoration: BoxDecoration(
-            color: selected ? Colors.white : Colors.transparent,
+            color: selected ? Glass.thumb : Colors.transparent,
             borderRadius: BorderRadius.circular(17),
             boxShadow: selected
                 ? const [
@@ -367,7 +401,7 @@ class GlassPill extends StatelessWidget {
     this.dot,
     this.onTap,
     this.trailing,
-    this.color = Glass.bar,
+    this.color,
   });
 
   final IconData icon;
@@ -375,13 +409,13 @@ class GlassPill extends StatelessWidget {
   final Color? dot;
   final VoidCallback? onTap;
   final Widget? trailing;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
     return GlassSurface(
       radius: 18,
-      color: color,
+      color: color ?? Glass.bar,
       shadow: false,
       child: InkWell(
         onTap: onTap,
@@ -402,7 +436,7 @@ class GlassPill extends StatelessWidget {
               child: Text(text,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 12, height: 1.3, color: AppTheme.textPrimary)),
             ),
             if (trailing != null) ...[const SizedBox(width: 8), trailing!],

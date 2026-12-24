@@ -134,6 +134,27 @@ class TtsService {
     return (audio: reference, text: text);
   }
 
+  /// 重新按描述生成这个角色的固定音色。先生成好再替换，失败时原来的还在。
+  Future<void> regenerateReference(
+    String text, {
+    required String characterId,
+    required String voiceDescription,
+  }) async {
+    final description = voiceDescription.trim();
+    final reference =
+        await speakWithVoiceDesign(text, voiceDescription: description);
+    if (reference == null || !_isValidReference(reference)) {
+      throw const TtsException('音色生成失败，请重试');
+    }
+    final storage = StorageService();
+    await storage.setSetting('tts_voice_reference_v1:$characterId', {
+      'version': 1,
+      'description': description,
+      'audio': reference,
+    });
+    await storage.settingsBox.flush();
+  }
+
   static bool _isValidReference(Uint8List bytes) {
     // MiMo limits the base64 sample to 10 MB. Keep some room below that limit.
     if (bytes.length < 44 || bytes.length > 7000000) return false;

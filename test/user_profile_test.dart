@@ -16,11 +16,12 @@ void main() {
 
     test('名字和称呼', () {
       final now = DateTime(2026, 11, 14);
-      expect(const UserProfile(name: '阿哲').describe(now), '关于我：我叫阿哲。');
+      expect(const UserProfile(name: '阿哲').describe(now),
+          allOf(startsWith('关于我：我叫阿哲。'), contains('别拿称呼当每句话的开头')));
       expect(const UserProfile(nickname: '小哲').describe(now),
-          '关于我：你平时叫我「小哲」。');
+          startsWith('关于我：你平时叫我「小哲」。'));
       expect(const UserProfile(name: '阿哲', nickname: '小哲').describe(now),
-          '关于我：我叫阿哲，你平时叫我「小哲」。');
+          startsWith('关于我：我叫阿哲，你平时叫我「小哲」。'));
     });
 
     test('生日：当天、前一天、一周内、平时', () {

@@ -16,9 +16,13 @@ body>canvas:not(#bg-canvas){position:relative;z-index:1}
 <script src="js/eye-life.js"></script>
 <script src="js/presence.js"></script>
 <script src="js/scene-light.js"></script>
+<script src="js/room-weather.js"></script>
+<script src="js/room-decor.js"></script>
+<script src="js/room-scene.js"></script>
 <script src="js/high-five.js"></script>
 <script src="js/gesture-library.js"></script>
 <script src="js/companion-background.js"></script>
+<script src="js/ambient-noise.js"></script>
 <script type="module">
 import * as THREE from 'three';
 import {OrbitControls} from '/js/OrbitControls.js';
@@ -38,6 +42,7 @@ let _idleTimer = null;
 let _idleCount = 0;
 let _isGreetingDone = false;
 let _isInConversation = false;
+let _studio = null;             // 照相棚开着时：选的动作、表情、取景（见 window.setStudio）
 let _emotion = 'neutral';
 let highFive = null;
 let _pendingBodyAnimationLoads = 0;
@@ -46,7 +51,7 @@ let _studyQuiet = false;
 const _clipCache = {};
 // 平滑交叉淡入（smoothstep 缓动）相关
 const CROSSFADE = 0.6;        // 切换过渡时长（秒），复用最丝滑的 crossFadeFrom（略长更柔）
-const GESTURE_FADE = 0.2;     // 程序化动作进出的过渡时长（秒），和 gesture-library.js 的 LEAD_IN 一样长
+const GESTURE_FADE = 0.24;    // 程序化动作进入时的过渡时长（秒），保持起手利落
 let _idleCycleTimer = null;   // 待机变体插入计时器
 let _lastVariant = null;      // 上一次插入的待机变体，避免连续重复
 
@@ -126,7 +131,7 @@ async function _loadClipNow(animName) {
       const vrmAnim = await loadAnimation(baseUrl + '/animations/' + window.GestureLibrary.fileOf(gestureName));
       if (!vrmAnim || currentVrm !== targetVrm) return null;
       clip = await gestureLib.buildMocapClip(targetVrm, gestureName, createVRMAnimationClip(vrmAnim, targetVrm), idleClip,
-        {yieldEvery: 12});
+        {yieldEvery: 12, seat: _roomActive ? {desk: roomScene.info.desk} : null});
       if (currentVrm !== targetVrm) return null;
     } catch (e) {
       console.error('[Gesture] build failed:', animName, e);
@@ -134,8 +139,9 @@ async function _loadClipNow(animName) {
     }
     if (!clip) return null;
   } else {
-    const baseUrl = window._vrmBaseUrl || '';
-    const url = baseUrl + '/animations/' + animName;
+    // 坐姿动作是按这间房的桌椅做的，和房间放在一起
+    const url = animName.startsWith('sit_') ? '/scenes/' + roomScene.id + '/' + animName
+      : (window._vrmBaseUrl || '') + '/animations/' + animName;
     const vrmAnim = await loadAnimation(url);
     if (!vrmAnim || currentVrm !== targetVrm) return null;
     clip = createVRMAnimationClip(vrmAnim, targetVrm);
@@ -166,10 +172,14 @@ async function _loadClipNow(animName) {
   return clip;
 }
 
-// ===== 动作切换：smoothstep 缓动交叉淡入 =====
+// ===== 动作切换：五次方 smootherstep + 等能量弧线交叉淡入 =====
 // THREE 内置 crossFadeFrom 是线性插值，开始/结束瞬间速度有突变；
-// 这里手动驱动权重，用 smoothstep 曲线（两端导数为0）让过渡如真人般渐入渐出。
+// 这里采用 C² 连续五次方曲线配正余弦对称权重（w_new² + w_old² = 1），
+// 并在非循环动作接近尾声时提前触发回待机交叉淡入，彻底消除收尾定格与僵硬感。
 const _fades = [];
+const RETURN_IDLE_FADE = 0.85;
+const GESTURE_RETURN_FADE = 0.42;
+let _earlyReturn = null;
 function _startFade(action, from, to, dur, delay) {
   for (let i = _fades.length - 1; i >= 0; i--) {
     if (_fades[i].action === action) _fades.splice(i, 1); // 同一动作的旧淡变先移除
@@ -183,12 +193,25 @@ function _updateFades(dt) {
     const f = _fades[i];
     f.t += dt;
     if (f.t < 0) continue; // 还在延迟期，权重保持 from
-    let k = f.dur > 0 ? Math.min(f.t / f.dur, 1) : 1;
-    k = k * k * (3 - 2 * k); // smoothstep 缓动
-    f.action.setEffectiveWeight(f.from + (f.to - f.from) * k);
+    const k = f.dur > 0 ? Math.min(f.t / f.dur, 1) : 1;
+    const s = k * k * k * (k * (k * 6 - 15) + 10); // 五次方 smootherstep（起止速度与加速度皆为0）
+    let w;
+    if (f.from === 0 && f.to === 1) w = Math.sin(s * Math.PI * 0.5);
+    else if (f.from === 1 && f.to === 0) w = Math.cos(s * Math.PI * 0.5);
+    else w = f.from + (f.to - f.from) * s;
+    f.action.setEffectiveWeight(w);
     if (f.t >= f.dur) {
       if (f.to === 0) f.action.stop();
       _fades.splice(i, 1);
+    }
+  }
+  if (_earlyReturn && !_earlyReturn.fired && _earlyReturn.action === _currentAction &&
+      _earlyReturn.request === _bodyRequest) {
+    const clip = _earlyReturn.clip;
+    const rem = clip ? (clip.duration - _earlyReturn.action.time) : Infinity;
+    if (rem <= _earlyReturn.lead) {
+      _earlyReturn.fired = true;
+      _earlyReturn.fire();
     }
   }
 }
@@ -200,7 +223,7 @@ let _prebuildToken = 0;
 function schedulePrebuild() {
   const token = ++_prebuildToken;
   const vrm = currentVrm;
-  const queue = [...new Set(Object.values(ACTION_MAP).map(e => e.anim).filter(a => a.startsWith('g:')))];
+  const queue = [...new Set(Object.values(ACTION_MAP).map(e => _seated(e.anim)).filter(a => a.startsWith('g:')))];
   // 还剩几个没生成（实机探针等它归零再量帧率，免得把预生成占的时间算进去）
   window._prebuildLeft = queue.length;
   const step = () => {
@@ -241,27 +264,41 @@ async function playAnimation(animName, loop = false, onComplete = null, clamp = 
   const action = mixer.clipAction(clip);
 
   // 同一段动作已经在播放（如待机循环），不重启以免跳动
-  if (prevAction === action) {
+  const again = prevAction === action, going = playAnimation.run;
+  // 正做着又叫她做一遍（或者刚好做完、还没回到待机）：没做完就接着做，做完时按这一次的安排收尾，
+  // 否则上一次的收尾已经作废，她会一直停在最后的姿势上；已经做完的重新做一遍
+  if (again && !loop && onComplete && going?.action === action && !going.done) {
+    going.request = request; going.onComplete = onComplete;
+  }
+  if (again && (loop || !onComplete || (going?.action === action && !going.done))) {
     _currentAction = action;
     _currentAnimName = animName;
     _isAnimationPlaying = true;
+    if (_earlyReturn?.action === action) _earlyReturn.request = request;
     return true;
   }
 
+  _earlyReturn = null;
   action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce);
   action.clampWhenFinished = clamp;  // 关键：动作播完“保持”最后一帧，避免双手回落张开（修复衔接跳变）
-  // 保持式交叉淡入：新动作先渐入(0→1)，原动作保持满权重，等新动作起来一半再渐出(1→0)。
-  // 全程权重和 ≥ 1，避免 THREE PropertyMixer 用绑定旧姿势（问候侧身）补齐差额导致“歪腰”。
-  // 动作库里的动作（'g:'）自己从待机 0 秒的姿势开始、回到这个姿势结束，进出的过渡都在片段里，
-  // 进出只用很短的淡入淡出；长淡入会把待机和伸到一半的手臂逐骨骼混在一起，中途手臂乱绕。
   const isGesture = c => !!c && c.name.startsWith('g:');
-  const fade = isGesture(clip) || isGesture(prevAction?.getClip()) ? GESTURE_FADE : CROSSFADE;
+  const returningToIdle = animName === ANIMATIONS.idle;
+  const gestureFade = typeof GESTURE_FADE !== 'undefined' ? GESTURE_FADE : 0.24;
+  let fade = CROSSFADE;
+  if (returningToIdle) {
+    fade = isGesture(prevAction?.getClip()) ? GESTURE_RETURN_FADE : RETURN_IDLE_FADE;
+  } else if (isGesture(clip) || isGesture(prevAction?.getClip())) {
+    fade = gestureFade;
+  }
   action.reset();
-  action.setEffectiveWeight(0);
+  action.setEffectiveWeight(again ? 1 : 0);
   action.play();
-  _startFade(action, 0, 1, fade, 0);
+  if (!again) _startFade(action, 0, 1, fade, 0);
   if (prevAction && prevAction !== action) {
-    _startFade(prevAction, 1, 0, fade, fade * 0.5);
+    const fromWeight = typeof prevAction.getEffectiveWeight === 'function'
+      ? Math.max(0.01, prevAction.getEffectiveWeight())
+      : 1;
+    _startFade(prevAction, fromWeight, 0, fade, 0);
   }
 
   _currentAction = action;
@@ -271,22 +308,36 @@ async function playAnimation(animName, loop = false, onComplete = null, clamp = 
   console.log('[VRMA] Started playing:', animName);
 
   if (!loop && onComplete) {
+    const run = playAnimation.run = {action, request, onComplete, done: false};
     const onFinished = event => {
       if (event.action !== action) return;
+      finishOnce();
+    };
+    const finishOnce = () => {
+      if (run.done) return;
+      run.done = true;
       mixer.removeEventListener('finished', onFinished);
-      if (_currentAction !== action || request !== _bodyRequest) return;
+      if (_earlyReturn && _earlyReturn.action === action) _earlyReturn = null;
+      if (_currentAction !== action || run.request !== _bodyRequest) return;
       console.log('[VRMA] Animation finished:', animName);
       _isAnimationPlaying = false;
       _currentAnimName = null;
-      onComplete();
+      run.onComplete();
     };
     mixer.addEventListener('finished', onFinished);
+    if (clip.duration > 0.65) {
+      const lead = isGesture(clip)
+        ? Math.min(clip.duration * 0.2, 0.22)
+        : Math.min(clip.duration * 0.22, 0.42);
+      _earlyReturn = { action, request, clip, lead, fired: false, fire: finishOnce };
+    }
   }
 
   return true;
 }
 
 function stopAnimation() {
+  _earlyReturn = null;
   if (_currentAction) {
     _currentAction.stop();
     _currentAction = null;
@@ -295,9 +346,9 @@ function stopAnimation() {
   _currentAnimName = null;
 }
 
-function setEmotion(emotion, replyId) {
+function setEmotion(emotion, replyId, hold) {
   _emotion = window.EmotionDriver.normalize(emotion);
-  emotionDriver.setEmotion(_emotion, replyId);
+  emotionDriver.setEmotion(_emotion, replyId, hold);
 }
 
 async function startGreeting() {
@@ -352,7 +403,8 @@ function clearIdleCycleTimer() {
 function scheduleIdleVariant() {
   clearIdleCycleTimer();
   if (_studyQuiet) return;
-  _idleCycleTimer = setTimeout(insertIdleVariant, window.Presence.idleGapSeconds() * 1000);
+  _idleCycleTimer = setTimeout(insertIdleVariant,
+    (_roomActive ? window.RoomScene.habitGap() : window.Presence.idleGapSeconds()) * 1000);
 }
 
 // 插入一个待机小动作，结束后回到主待机。挑哪个看现在几点（js/presence.js）：
@@ -361,12 +413,13 @@ async function insertIdleVariant() {
   if (_studyQuiet) return;
   // 仅在“纯主待机、无对话/无其他动作”时插入，避免打断情绪动作；
   // 你正在对她说话、正在打字，或者她在想怎么回你时也不插（那时候她该看着你）
-  if (highFive?.active || _isInConversation || _currentAnimName !== ANIMATIONS.idle ||
+  if (highFive?.active || _studio || _isInConversation || _currentAnimName !== ANIMATIONS.idle ||
       _listening || _attentive || _thinkingUntil > 0 || window._isLipSyncPlaying) {
     scheduleIdleVariant();
     return;
   }
-  const pick = window.Presence.pickIdleVariant(new Date().getHours(), _lastVariant, Math.random,
+  // 在自己房间里：喝咖啡、改论文、摸猫、看窗外……按现在是什么时段挑
+  const pick = _roomActive ? window.RoomScene.pickHabit(roomScene.mode, _lastVariant, null, Math.random, roomScene.habits) : window.Presence.pickIdleVariant(new Date().getHours(), _lastVariant, Math.random,
     name => !name.startsWith('g:') || !!ACTION_MAP[name.slice(2)], _mood);
   if (!pick) return;
   _lastVariant = pick;
@@ -390,11 +443,32 @@ for (const name of (window.GestureLibrary?.names || [])) {
   if (!ACTION_MAP[name]) ACTION_MAP[name] = {anim: 'g:' + name, emotion: window.GestureLibrary.emotionOf(name)};
 }
 
+// 只有在她自己房间里才做得出来的事（摸猫、看窗外……）：名字和 lib/domain/companion/room_sense.dart 里的一致
+for (const [name, clip] of Object.entries({pet_cat: 'sit_pet', look_out: 'sit_window', stretch_arms: 'sit_stretch', write_down: 'sit_write',
+  read_book: 'sit_read', swirl_wine: 'sit_swirl', water_plants: 'sit_water', play_shuttle: 'sit_shuttle', play_phone: 'sit_game',
+  wind_magic: 'sit_wind', knead_dough: 'sit_knead', stir_bowl: 'sit_stir'})) ACTION_MAP[name] = {anim: clip + '.vrma', room: clip, emotion: 'neutral'};
+
+// 有些动作照搬到椅子上不好看（抱臂会扫过脸、挥手会挡脸），坐着时换成专门做的坐姿版
+// 打哈欠、托腮想事情只有做过坐姿版的房间才换，没做过的照旧
+const SEATED_ACTIONS = {
+  'g:yawn': 'sit_yawn.vrma', 'g:think': 'sit_think.vrma',
+  'happy idle.vrma': 'sit_happy.vrma', 'sad idle.vrma': 'sit_sad.vrma', 'g:angry': 'sit_angry.vrma', 'g:shrug': 'sit_shrug.vrma',
+  'g:clap': 'sit_clap.vrma', 'g:clapping': 'sit_clap.vrma', 'g:wave_bye': 'sit_wave.vrma', 'g:greeting': 'sit_wave.vrma', 'g:agree': 'g:nod',
+};
+
 // 按“动作名”触发身体动画（合理、不过度）：
 // - action 命中 ACTION_MAP 且有动画文件 -> 播放该动作，播完回到待机
 // - 未命中（talk / 未知）-> 不打断，保持待机与口型（避免每句话都“演”一下，太浮夸）
 // 面部表情由 Emotion（setExpression）驱动，这里只负责身体动作
+function _seated(anim) {
+  const seated = _roomActive && SEATED_ACTIONS[anim];
+  return seated && (!seated.startsWith('sit_') || roomScene.has(seated)) ? seated : anim;
+}
+function _canDoHere(clip) {
+  return _roomActive && Object.values(roomScene.habits).some(set => clip in set);
+}
 async function triggerAction(actionName, emotion, replyId) {
+  if (typeof _dropHighFive === 'function') _dropHighFive();
   highFive?.cancel(true);
   if (typeof _stopThinking === 'function') _stopThinking();
   console.log('[VRMA] triggerAction called with:', actionName, 'emotion:', emotion);
@@ -406,7 +480,7 @@ async function triggerAction(actionName, emotion, replyId) {
   setEmotion(faceEmotion, replyId);
   if (!_isGreetingDone) return;
 
-  if (!map || !map.anim) {
+  if (!map || !map.anim || (map.room && !_canDoHere(map.room))) {
     // 无明确身体动作：保持待机，面部心情短暂展示后淡回中立
     console.log('[VRMA] No body action for:', key, '-> keep idle');
     return;
@@ -416,7 +490,7 @@ async function triggerAction(actionName, emotion, replyId) {
   stopIdleTimer();
   clearIdleCycleTimer();
   // 面部表情跟随身体动作（优先用调用方传入的 emotion，否则用映射里的情绪）
-  const anim = map.anim;
+  const anim = _seated(map.anim);
   console.log('[VRMA] Playing body action:', anim);
   // 情绪/身体动作交叉淡入；clampWhenFinished=true 让动作播完“保持”最后一帧，
   // 在“结束事件→切回待机”的异步间隙里仍持续驱动手臂，不会回落成张开姿势。
@@ -461,6 +535,7 @@ function onUserSendMessage() {
   highFive?.cancel(true);
   setEmotion('neutral');
   _thinkingUntil = performance.now() + 8000;
+  if (typeof putDownForYou === 'function') putDownForYou();
   console.log('[VRMA] User sent message, entering conversation');
   _isInConversation = true;
   stopIdleTimer();
@@ -566,16 +641,123 @@ const rl=new THREE.DirectionalLight(0xffd1dc,LIGHTING.rim);rl.position.set(-1,1,
 const sceneLight = window.SceneLight.create({theme: new URLSearchParams(location.search).get('background')});
 let _edgeMaterials = [], _lightDirty = true;
 const _edgeColor = new THREE.Color();
+// 坐在桌边时，宽袖口垂下来会插进桌子里。布碰到桌面本来该摊开，所以把陷进去的那一点点压平在桌面上
+// （x 桌面高度、y 桌子里侧的位置、z 开关：1 摊平袖子、2 收起裙摆、3 两样都做；只管桌面以下 11 厘米，不碰桌子底下的腿）。
+const _clothDesk = {value: new THREE.Vector3(0, 0, 0)};
+// 桌上的纸、本子、书有多厚（motion.json 的 top，来源是 tool/motion_author/desk_top.py）：袖子搭在书上时压到书面，不是压到桌面
+const _deskTop = {value: null}, _deskTopRect = {value: new THREE.Vector4(0, 0, 1, 1)};
+function _setDeskTop(top) {
+  _deskTop.value?.dispose();
+  const [w, h] = top?.size || [1, 1], data = top ? Uint8Array.from(atob(top.data), c => c.charCodeAt(0)) : new Uint8Array(1);
+  const map = new THREE.DataTexture(data, w, h, THREE.RedFormat, THREE.UnsignedByteType);
+  map.unpackAlignment = 1; map.minFilter = map.magFilter = THREE.LinearFilter; map.needsUpdate = true;
+  _deskTop.value = map; _deskTopRect.value.set(...(top?.rect || [0, 0, 1, 1]));
+}
+_setDeskTop(null);
+function layClothOnDesk(material) {
+  if (material.userData.clothOnDesk) return;
+  material.userData.clothOnDesk = true;
+  const compile = material.onBeforeCompile, key = material.customProgramCacheKey;
+  // 布有厚度，压到桌面时底下是慢慢变圆的；皮肤不能压扁，只挡住陷进去的那一点
+  const cloth = /CLOTH/i.test(material.name || '');
+  material.onBeforeCompile = function (shader, ...rest) {
+    compile.call(this, shader, ...rest);
+    shader.uniforms.uClothDesk = _clothDesk; shader.uniforms.uDeskTop = _deskTop; shader.uniforms.uDeskTopRect = _deskTopRect;
+    // 胳膊抬起来时，腋下有几片布的法线背对镜头，边缘光会在整片上算成满格，像一块灰斑。背对镜头的地方不要边缘光
+    shader.fragmentShader = shader.fragmentShader.replace(
+      'pow( saturate( 1.0 - dot( viewDir, normal ) + parametricRimLiftFactor ), parametricRimFresnelPowerFactor )',
+      '$& * smoothstep( -.12, .02, dot( viewDir, normal ) )');
+    shader.vertexShader = `uniform vec3 uClothDesk; uniform sampler2D uDeskTop; uniform vec4 uDeskTopRect;
+attribute vec3 cuffShift; attribute vec4 deskPart;      // deskPart 见 markDeskParts：描边收掉几成、胳膊、上身、盖在袖子底下
+// 离桌面（或桌上的纸、书）h 米的点该在多高：陷进去的压到表面上，过渡是圆的
+float layOnDesk(vec3 p) {
+  vec2 at = (vec2(p.x, -p.z) - uDeskTopRect.xy) / (uDeskTopRect.zw - uDeskTopRect.xy);
+  float desk = uClothDesk.x + texture2D(uDeskTop, clamp(at, 0., 1.)).r * .0255, h = p.y - desk;
+  // 身子靠到桌边时只挡住陷进去的部分，腿和裙子不归这里管
+  float torso = h < .004 ? desk + .004 + (h - .004) * .03 : p.y;
+  // 袖子里的皮肤跟着布一起让开，比布再高一点，不然会从袖子底下露出来
+  float k = ${cloth ? '1.' : 'deskPart.w'}, soft = .5 * (h + sqrt(h * h + mix(.000004, .000196, k))) + ${cloth ? '.0015' : 'mix(.0002, .0050, deskPart.w)'};
+  float arm = desk + mix(soft, h, smoothstep(.02, .05, h)), part = max(deskPart.y, deskPart.z);
+  if (part < .5) return p.y;
+  return mix(p.y, deskPart.y > deskPart.z ? arm : torso, smoothstep(uClothDesk.y - .012, uClothDesk.y + .003, p.z));
+}
+` + shader.vertexShader
+      // 胳膊肘弯起来时，肘窝的描边会从褶子里翻到外面，变成一块黑三角：褶子里不描边
+      .replace('#ifdef OUTLINE_WIDTH_SCREEN', 'outlineOffset *= 1. - deskPart.x;\n    #ifdef OUTLINE_WIDTH_SCREEN')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n transformed += cuffShift * min(uClothDesk.z, 1.);')
+      .replace('#include <project_vertex>', `
+      ${cloth ? '' : 'if (deskPart.y > .5) transformed -= normalize(objectNormal) * .006 * deskPart.w;      // 袖子里的皮肤再瘦一点，弯胳膊时不从布里透出来'}
+      if (uClothDesk.z > 1.5) {           // 短袖、蓬裙：裙摆（原始姿势里在腰以下的部分）不该铺在桌面上，收到桌子底下
+        vec4 cloth = modelMatrix * vec4(transformed, 1.);
+        float above = cloth.y - uClothDesk.x + .012;
+        float under = uClothDesk.x - cloth.y;
+        if (position.y >= 1.) {
+          if (uClothDesk.z > 2.5 && under > -.075 && under < .11 && cloth.z > uClothDesk.y - .012) {
+            cloth.y = layOnDesk(cloth.xyz);
+            transformed = (inverse(modelMatrix) * cloth).xyz;
+          }
+        } else if (above > 0. && above < .10 && cloth.z > uClothDesk.y) {
+          cloth.y = uClothDesk.x - .012 - above * .2;
+          transformed = (inverse(modelMatrix) * cloth).xyz;
+        }
+      } else if (uClothDesk.z > .5) {
+        vec4 cloth = modelMatrix * vec4(transformed, 1.);
+        float under = uClothDesk.x - cloth.y;
+        if (under > -.075 && under < .11 && cloth.z > uClothDesk.y - .012) {
+          cloth.y = layOnDesk(cloth.xyz);
+          transformed = (inverse(modelMatrix) * cloth).xyz;
+        }
+      }
+      #include <project_vertex>`);
+  };
+  material.customProgramCacheKey = function () { return key.call(this) + (cloth ? '|cloth' : '|skin'); };
+  material.needsUpdate = true;
+}
+// 盖过半只手的大袖口：在房间里她总在端杯子、托腮，抬手时袖口本来会往下滑。照房间说明里的 sleeve
+// [从手腕往回多少米开始收, 袖口最后停在手腕外多少米, 收窄几成] 把袖口往小臂方向收一截；出了房间就还原。
+// 动作检查用的是同一套形状（tool/motion_author/rig.py 的 fit）。
+function fitSleeves(vrm) {
+  const fit = roomScene?.ready && roomScene.info.sleeve;
+  if (!vrm || !fit || vrm.scene.userData.sleeves) return;
+  vrm.scene.userData.sleeves = true;
+  const [back, out, squeeze, reach] = fit, wrist = new THREE.Vector3(), elbow = new THREE.Vector3(), p = new THREE.Vector3(), axis = new THREE.Vector3();
+  const bones = ['left', 'right'].map(side => ['LowerArm', 'Hand'].map(name => vrm.humanoid.getRawBoneNode(side + name)));
+  const done = new Set();
+  vrm.scene.traverse(mesh => {
+    const position = mesh.geometry?.attributes.position, names = [].concat(mesh.material || []).map(m => m.name || '').join();
+    if (!mesh.isSkinnedMesh || !position || /SKIN/.test(names) || !/CLOTH/.test(names) || done.has(mesh.geometry)) return;
+    done.add(mesh.geometry);
+    const shift = new Float32Array(position.count * 3);
+    for (const [lower, hand] of bones) {
+      const i = mesh.skeleton.bones.indexOf(lower), j = mesh.skeleton.bones.indexOf(hand);
+      if (i < 0 || j < 0) continue;
+      elbow.setFromMatrixPosition(mesh.skeleton.boneInverses[i].clone().invert());
+      wrist.setFromMatrixPosition(mesh.skeleton.boneInverses[j].clone().invert());
+      axis.copy(wrist).sub(elbow).normalize();
+      for (let v = 0; v < position.count; v++) {
+        p.fromBufferAttribute(position, v).sub(wrist);
+        const along = p.dot(axis);
+        if (along < -back || along > .2 || p.addScaledVector(axis, -along).length() > .16) continue;
+        const t = Math.min(1, (along + back) / (back + reach)), k = -squeeze * t * t * (3 - 2 * t), to = -back + t * (back + out) - along;
+        shift[v * 3] = axis.x * to + p.x * k; shift[v * 3 + 1] = axis.y * to + p.y * k; shift[v * 3 + 2] = axis.z * to + p.z * k;
+      }
+    }
+    mesh.geometry.setAttribute('cuffShift', new THREE.BufferAttribute(shift, 3));
+  });
+}
 // 记下这个模型每个卡通材质原来的边缘光，在它上面加，换模型时重新记
 function collectEdgeMaterials(vrm) {
   _edgeMaterials = [];
+  if (_roomActive) fitSleeves(vrm);
   vrm.scene.traverse(object => {
     const list = Array.isArray(object.material) ? object.material : object.material ? [object.material] : [];
     for (const material of list) {
+      if (material.isMToonMaterial) layClothOnDesk(material);
       if (!material.isMToonMaterial || material.isOutline || !material.parametricRimColorFactor) continue;
       if (_edgeMaterials.some(entry => entry.material === material)) continue;
       const own = material.parametricRimColorFactor.clone();
-      _edgeMaterials.push({material, own, hasOwn: own.r + own.g + own.b > 0.001});
+      _edgeMaterials.push({material, own, hasOwn: own.r + own.g + own.b > 0.001,
+        skin: /SKIN|FACE|EYE/i.test(material.name || ''), lit: material.color?.clone(), shade: material.shadeColorFactor?.clone()});
     }
   });
   _lightDirty = true;
@@ -593,11 +775,19 @@ function updateSceneLight(dt) {
   rl.intensity = v.rim.intensity;
   rl.position.set(v.rim.x, v.rim.y, v.rim.z);
   _edgeColor.setRGB(v.edge.r, v.edge.g, v.edge.b, THREE.SRGBColorSpace).multiplyScalar(v.edge.strength);
+  // skin：有的模型皮肤贴图本来就白得发亮，房间说明里可以给她收一点、添点血色
+  const tone = _roomActive && roomScene.info?.skin || [1, 1, 1], keepSkin = window.SceneLight.balance(v, .84, .74).map((c, i) => c * tone[i]), keepRest = window.SceneLight.balance(v, .35, .10);
   for (const entry of _edgeMaterials) {
-    entry.material.parametricRimColorFactor.copy(entry.own).add(_edgeColor);
+    // 皮肤、眼睛尽量保持自己本来的颜色，不让黄昏和台灯染成橘的；头发衣服留着环境色
+    const [r, g, b] = !_roomActive ? [1, 1, 1] : entry.skin ? keepSkin : keepRest;
+    if (entry.lit) { const c = entry.material.color; c.setRGB(entry.lit.r * r, entry.lit.g * g, entry.lit.b * b, THREE.LinearSRGBColorSpace); }
+    if (entry.shade) { const c = entry.material.shadeColorFactor; c.setRGB(entry.shade.r * r, entry.shade.g * g, entry.shade.b * b, THREE.LinearSRGBColorSpace); }
+    // 房间里手臂动作大，袖子侧过来时亮边会糊成一整块灰白，所以收得更窄更淡
+    const edge = _roomActive ? .3 : 1, rim = entry.material.parametricRimColorFactor.copy(entry.own);
+    rim.r += _edgeColor.r * edge; rim.g += _edgeColor.g * edge; rim.b += _edgeColor.b * edge;
     // 模型自己没有边缘光的：用窄一点的亮边，只在轮廓上
     if (!entry.hasOwn) {
-      entry.material.parametricRimFresnelPowerFactor = 4.5;
+      entry.material.parametricRimFresnelPowerFactor = _roomActive ? 7 : 4.5;
       entry.material.parametricRimLiftFactor = 0;
     }
   }
@@ -625,6 +815,348 @@ const groundShadow = (() => {
 })();
 const _hipsWorld = new THREE.Vector3();
 
+// ===== 她的房间（js/room-scene.js）：3D 场景，坐在自己的书桌前 =====
+// 有房间时不画 2D 背景；她换成坐姿那一套动作（待机、打招呼、喝咖啡……），灯光跟着时段走。
+let _roomActive = false, _roomRequest = 0, _roomLoading = null, _backgroundTheme = new URLSearchParams(location.search).get('background');
+let _roomGazeWeight = 0;
+const roomScene = window.RoomScene?.create(THREE, {
+  GLTFLoader, renderer, scene,
+  load: async (url, kind) => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
+    return res[kind]();
+  },
+}) || null;
+// 这间房、这个时段打在她身上的光
+const _roomTheme = () => window.SceneLight.defineRoom(roomScene.id, roomScene.mode, roomScene.info.light?.[roomScene.mode]);
+const _roomSettled = () => _roomLoading || Promise.resolve();
+const STANDING = {idle: ANIMATIONS.idle, greeting: ANIMATIONS.greeting};
+const SEATED = {idle: 'sit_idle.vrma', greeting: 'sit_wave.vrma'};
+const _freeControls = {};
+
+// 进出房间：换动作套、换光、换取景。她已经在场时，在画面淡出的那一下里换，看不到她瞬间坐下
+// 正在进或出的时候又改了主意：以最后一次为准
+let _roomGoal = false, _roomMove = Promise.resolve();
+function _enterRoom(on) {
+  if (on && !roomScene?.ready) return Promise.resolve();
+  if (_roomGoal === on) return _roomMove;
+  _roomGoal = on;
+  return _roomMove = _moveRoom(on);
+}
+// 从一间房直接换到另一间（换了角色）：中间一直暗着，新房间好了再亮，不闪一下 2D 背景
+let _roomVeil = false;
+function _unveilRoom() {
+  if (!_roomVeil) return;
+  _roomVeil = false;
+  document.getElementById('bg-canvas').style.visibility = _roomActive || _petView ? 'hidden' : '';
+  const style = renderer.domElement.style;
+  style.transition = 'opacity .7s ease'; style.opacity = '1';
+}
+async function _moveRoom(on) {
+  const token = ++_roomRequest, style = renderer.domElement.style, shown = !!currentVrm && _isGreetingDone;
+  if (shown) {
+    style.transition = 'opacity .28s ease'; style.opacity = '0';
+    await new Promise(resolve => setTimeout(resolve, 300));
+    if (token !== _roomRequest) return _roomMove;
+  }
+  if (_roomActive === on) { style.transition = 'opacity .3s ease'; style.opacity = '1'; return; }
+  highFive?.cancel(true);
+  _roomActive = on;
+  _clothDesk.value.set(on ? roomScene.info.desk : 0, on ? roomScene.info.deskEdge || .2 : 0, on ? (Array.isArray(roomScene.info.skirt) ? 3 : roomScene.info.skirt ? 2 : 1) : 0);
+  if (on) { fitSleeves(currentVrm); _setDeskTop(roomScene.deskTop); }
+  _placeChair(on);
+  Object.assign(ANIMATIONS, on ? SEATED : STANDING);
+  ++_bodyRequest; _fades.length = 0; _earlyReturn = null; _clipLoading.clear();
+  for (const key of Object.keys(_clipCache)) delete _clipCache[key];
+  roomScene.visible = on;
+  document.getElementById('bg-canvas').style.visibility = on || _petView || _roomVeil ? 'hidden' : '';
+  sceneLight.setTheme(on ? _roomTheme() : _backgroundTheme, true); _lightDirty = true;
+  if (on) {
+    Object.assign(_freeControls, {minDistance: controls.minDistance, maxDistance: controls.maxDistance, minPolarAngle: controls.minPolarAngle, maxPolarAngle: controls.maxPolarAngle});
+    // 视角固定：只能左右挪、拉近拉远，拖动就是平移（见 _keepCameraInRoom）
+    Object.assign(controls, {minDistance: .85, maxDistance: ROOM_HOME, minPolarAngle: 0, maxPolarAngle: Math.PI, enableRotate: false});
+    controls.mouseButtons.LEFT = THREE.MOUSE.PAN; controls.touches.ONE = THREE.TOUCH.PAN;
+    _roomCameraMoved = false; _placeCamera(_roomView(ROOM_HOME));
+  } else {
+    Object.assign(controls, _freeControls, {enableRotate: true});
+    controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE; controls.touches.ONE = THREE.TOUCH.ROTATE;
+    if (!_petView) _placeCamera({pos: [0, 1.45, 2.5], target: [0, 1.4, 0]});
+  }
+  if (currentVrm && _animationMixer) {
+    _animationMixer.stopAllAction(); _currentAction = null; _currentAnimName = null; _isGreetingDone = true; _isInConversation = false;
+    const vrm = currentVrm, started = await playAnimation(ANIMATIONS.idle, true, null);
+    if (started && currentVrm === vrm) {
+      _fades.length = 0; _currentAction.setEffectiveWeight(1); _animationMixer.update(0);
+      vrm.springBoneManager?.reset();
+      for (let i = 0; i < 60; i++) vrm.update(1 / 60);
+      scheduleIdleVariant(); schedulePrebuild();
+    }
+  }
+  _restoreStudio();
+  if (_roomVeil && !on) { style.transition = 'none'; style.opacity = '0'; }
+  else if (shown) { style.transition = 'opacity .6s ease'; style.opacity = '1'; }
+}
+// 镜头只沿一条线走：离她多远，就定下镜头多高、看多高（拉远看到全身，拉近看脸），上下和转角都不能动，
+// 不会从低处看到裙底。[离她多远, 镜头高, 看的那点高]，坐着的房间；站着的蕾姆整体抬高
+// BEGIN ROOM_CAMERA
+const ROOM_TRACK = [[.85, 1.17, 1.12], [1.3, 1.16, 1.08], [2, 1.13, .98], [3.4, 1.06, .82]], ROOM_HOME = 3.4, ROOM_PRESETS = {closeup: 1.25, half: 2, full: ROOM_HOME};
+function _roomView(distance, x = 0) {
+  const lift = roomScene.info.view.half.target[1] - .995, last = ROOM_TRACK.length - 1;
+  const d = Math.min(ROOM_TRACK[last][0], Math.max(ROOM_TRACK[0][0], distance));
+  let i = 1; while (i < last && d > ROOM_TRACK[i][0]) i++;
+  const [d0, y0, t0] = ROOM_TRACK[i - 1], [d1, y1, t1] = ROOM_TRACK[i], k = (d - d0) / (d1 - d0);
+  const eye = y0 + (y1 - y0) * k, look = t0 + (t1 - t0) * k;
+  return {pos: [x, eye + lift, Math.sqrt(d * d - (eye - look) ** 2)], target: [x, look + lift, 0]};
+}
+// END ROOM_CAMERA
+let _roomCameraMoved = false;
+// 聊天框开合、窗口变大小：自己没动过镜头才跟着调
+function _refitRoom() {
+  if (_roomActive && !_petView && !_roomCameraMoved) window.setCameraPreset(_studio?.camera || 'home');
+}
+// 长头发垂下来会从椅面、椅背、桌面里穿过去：给桌椅放几根看不见的圆柱，头发碰到就搭在上面。
+// 站着的房间没有椅子；离开房间时把圆柱收走。
+const _chairRoot = new THREE.Group(), _chairGroup = {name: 'chair', colliders: []};
+scene.add(_chairRoot);
+let _chairFor = null;
+function _placeChair(on) {
+  const chair = on ? roomScene?.info?.chair : null, vrm = currentVrm, key = chair ? roomScene.id : null;
+  if (!vrm?.springBoneManager) return;
+  if (vrm.scene.userData.chairAt === key && _chairFor === vrm) return;
+  _chairFor = vrm; vrm.scene.userData.chairAt = key;
+  _chairRoot.clear(); _chairGroup.colliders.length = 0;
+  if (chair) {
+    const {seat, half, front, back, slope, top} = chair, add = (y, z, r) => {
+      const c = new VRMSpringBoneCollider(new VRMSpringBoneColliderShapeCapsule({
+        offset: new THREE.Vector3(-half, y, z), tail: new THREE.Vector3(half, y, z), radius: r}));
+      _chairRoot.add(c); _chairGroup.colliders.push(c);
+    };
+    for (let z = front; z > back - .07; z -= .05) add(seat - .05, z, .05);
+    for (let y = seat + .03; y < top - .03; y += .055) add(y, back - (y - .5) * slope - .035, .035);
+    // 桌子也一样：俯身时垂下来的长发搭在桌面上，不插进桌子里
+    const {desk, deskEdge = .2} = roomScene.info, table = (z, r) => {
+      const c = new VRMSpringBoneCollider(new VRMSpringBoneColliderShapeCapsule({
+        offset: new THREE.Vector3(-.6, desk - r, z), tail: new THREE.Vector3(.6, desk - r, z), radius: r}));
+      _chairRoot.add(c); _chairGroup.colliders.push(c);
+    };
+    table(deskEdge + .02, .02); for (let z = deskEdge + .07; z < .6; z += .06) table(z, .05);
+  }
+  _chairRoot.updateWorldMatrix(true, true);    // 碰撞体自己的位置只在 updateWorldMatrix 里算，updateMatrixWorld 不算
+  _sitSkirt(vrm, chair && Array.isArray(roomScene.info.skirt) ? roomScene.info.skirt : null);
+  for (const joint of vrm.springBoneManager.joints) {
+    if (!/hair/i.test(joint.bone.name)) continue;
+    joint.colliderGroups = joint.colliderGroups.filter(g => g !== _chairGroup);
+    if (chair) joint.colliderGroups.push(_chairGroup);
+  }
+}
+// 每帧把镜头放回那条线上：只留下左右挪了多少、离她多远；快要看到墙外时自动拉近
+const _roomCorner = new THREE.Vector3();
+let _dragHeight = null;         // 开始拖动时看的高度，换取景时作废
+let _roomFree = false;          // 自检要从背后、头顶看，不受这个限制
+function _keepCameraInRoom() {
+  const bounds = roomScene?.info?.bounds;
+  // 2D 背景前也不能上下挪
+  if (_dragHeight !== null && !_roomActive && !_petView && !_roomFree) { camera.position.y += _dragHeight - controls.target.y; controls.target.y = _dragHeight; }
+  if (!_roomActive || _petView || _roomFree || !bounds) return;
+  const x = THREE.MathUtils.clamp(controls.target.x, -.45, .45), wide = camera.position.distanceTo(controls.target);
+  const put = d => {
+    const {pos, target} = _roomView(d, x);
+    controls.target.set(...target); camera.position.set(...pos); camera.lookAt(controls.target); camera.updateMatrixWorld(true);
+    return !RoomScene.seesOutside(pos,
+      [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([u, v]) => _roomCorner.set(u, v, .5).unproject(camera).toArray()), bounds);
+  };
+  if (put(wide)) return;
+  let near = ROOM_TRACK[0][0], far = wide;
+  for (let i = 0; i < 9; i++) { const d = (near + far) / 2; if (put(d)) near = d; else far = d; }
+  put(near);
+}
+function _placeCamera(spec) {
+  window._cameraAnim = null; _dragHeight = null;
+  camera.position.set(...spec.pos); controls.target.set(...spec.target); controls.update();
+}
+
+/** 进哪个房间、什么时段（day / dusk / night / late）；id 为空就回到 2D 背景。Flutter 按作息调用。 */
+let _roomWant = null;
+window.setRoom = (id, mode) => {
+  if (!roomScene) return Promise.resolve(false);
+  _roomWant = id ? {id, mode} : null;
+  if (!_roomLoading) {
+    const job = _settleRoom().finally(() => { if (_roomLoading === job) _roomLoading = null; });
+    _roomLoading = job;
+  }
+  return _roomLoading;
+};
+// 一直做到和最后一次要求的一样为止：加载到一半又换了房间、又离开，都不会停在半路
+async function _settleRoom() {
+  for (;;) {
+    const want = _roomWant;
+    let ok = true;
+    try {
+      if (!want) {
+        await _enterRoom(false);
+        if (!_roomWant) roomScene.close();
+      } else {
+        if (roomScene.id !== want.id) {
+          if (_roomActive && !_petView) _roomVeil = true;
+          await _enterRoom(false);
+          ok = await roomScene.open(want.id, '/scenes/' + encodeURIComponent(want.id), want.mode);
+          if (ok) { roomScene.visible = false; sendToFlutter('room_loaded:' + want.id); }
+        }
+        if (ok && _roomWant === want) {
+          window.setRoomMode(want.mode);
+          if (!_petView) await _enterRoom(true);
+        }
+      }
+    } catch (e) {
+      ok = false;
+      console.error('[Room] load failed:', e); sendToFlutter('room_error:' + (e?.message || e));
+    }
+    if (_roomWant === want) { _unveilRoom(); return ok; }
+  }
+}
+window.setRoomMode = mode => {
+  if (_roomWant) _roomWant.mode = mode;
+  if (!roomScene?.ready) return;
+  roomScene.setMode(mode).catch(e => console.warn('[Room] mode failed:', e));
+  if (_roomActive) sceneLight.setTheme(_roomTheme());
+};
+// 窗外什么天、今天过什么节
+window.setRoomOutside = (weather, festival) => { roomScene?.setWeather(weather); roomScene?.setFestival(festival); };
+window.roomStatus = () => ({active: _roomActive, id: roomScene?.id || null, mode: roomScene?.mode || null, weather: roomScene?.weather, festival: roomScene?.festival, fading: !!roomScene?.fading, doing: _currentAnimName, at: _currentAction?.time || 0});
+
+// 自检用（tool/room_shots.py）：把某段动作停在第几秒，镜头摆到指定位置
+let _frozen = null;
+window.debugPose = async (name, at) => {
+  if (name) {
+    clearIdleCycleTimer(); stopIdleTimer(); _isGreetingDone = true;
+    if (!await playAnimation(name, false, null, true)) return false;
+    clearIdleCycleTimer(); _earlyReturn = null; _fades.length = 0;
+    const keep = _currentAction; _animationMixer.stopAllAction(); keep.reset().play(); keep.clampWhenFinished = true; keep.setEffectiveWeight(1); _currentAction = keep;
+  }
+  const end = Math.min(at, _currentAction.getClip().duration);
+  _currentAction.paused = true;
+  for (let t = _currentAction.time; t < end; t += 1 / 60) { _currentAction.time = t; _animationMixer.update(0); currentVrm.update(1 / 60); }
+  _frozen = at; _currentAction.time = end;
+  return true;
+};
+window.debugCamera = c => {
+  _roomFree = true;
+  // 自检要从背后、头顶、贴近了看，平时给用户的转动范围在这里不算数
+  Object.assign(controls, {minDistance: .05, maxDistance: 9, minPolarAngle: 0, maxPolarAngle: Math.PI});
+  _placeCamera({pos: c.slice(0, 3), target: c.slice(3)});
+};
+
+// 手在哪（画桌上的影子用）
+function _handAt(side, out, tips = false) {
+  const node = currentVrm?.humanoid?.getNormalizedBoneNode(side + (tips ? 'MiddleDistal' : 'MiddleProximal'));
+  return node ? node.getWorldPosition(out) : null;
+}
+// 她手上有事时看着手里的事；你跟她说话、她在说话时看着你
+const _gazePoint = new THREE.Vector3();
+function _roomGaze(dt) {
+  const at = _currentAction?.time || 0, g = roomScene.gaze(_currentAnimName, at);
+  const want = g && !_listening && !window._isLipSyncPlaying && !(_thinkingUntil > 0) ? 1 : 0;
+  _roomGazeWeight += (want - _roomGazeWeight) * Math.min(1, dt * 6);
+  if (g && _roomGazeWeight > .001) lookTarget.position.lerp(_gazePoint.set(g.x, g.y, g.z), g.w * _roomGazeWeight);
+  return {smile: roomScene.smile(_currentAnimName, at), closed: roomScene.eyesClosed(_currentAnimName, at), mouth: roomScene.mouth(_currentAnimName, at)};
+}
+// 告诉应用画面里她真的在哪间房、什么光线、手上在做什么：她说话时要知道自己身边有什么（见 room_sense.dart）
+let _roomTold = '';
+function _tellRoom() {
+  _serveRoomAsk();
+  const now = _roomActive && !_petView && roomScene.id
+    ? roomScene.id + '|' + roomScene.mode + '|' + (_currentAnimName || '').replace('.vrma', '') + '|' + roomScene.weather + '|' + roomScene.festival : '';
+  if (now === _roomTold) return;
+  _roomTold = now;
+  sendToFlutter('room:' + now);
+}
+function _roomSmile(k) {
+  const manager = currentVrm.expressionManager, name = 'relaxed';
+  const now = manager?.getValue(name);
+  if (now != null) manager.setValue(name, Math.max(now, k * .38));
+}
+// 吃东西张嘴咬、嚼，喝东西抿着杯沿，打哈欠张大嘴。她一说话嘴就归口型管
+const _roomMouth = {aa: 0, ou: 0};
+function _moveRoomMouth(mouth, dt) {
+  const manager = currentVrm.expressionManager, talking = window._isLipSyncPlaying;
+  for (const [name, want] of [['aa', mouth?.open || 0], ['ou', mouth?.purse || 0]]) {
+    const before = _roomMouth[name];
+    let now = talking ? 0 : before + (want - before) * (1 - Math.exp(-dt / .035));
+    if (now < .002) now = 0;
+    _roomMouth[name] = now;
+    if (!talking && (now || before)) manager?.setValue(name, now);
+  }
+}
+// 你发消息过来：她把手上的事收一收。杯子这类已经端起来的，快一点做完放下；别的直接停
+// 手肘正撑在桌上：直接淡回待机，手肘会从桌沿里穿过去。跳到这段动作自己放手的地方，和眼下的姿势淡一下接上
+function _takeElbowsOff() {
+  const span = roomScene.leaning(_currentAnimName), action = _currentAction;
+  if (!span || !action) return false;
+  const leave = span[1] + .3;
+  if (action.time < .5) return false;
+  if (action.time >= span[0] && action.time < leave) {
+    const clip = action.getClip(), still = _animationMixer.clipAction(clip.still || (clip.still = clip.clone()));
+    still.reset(); still.setLoop(THREE.LoopOnce); still.clampWhenFinished = true; still.time = action.time; still.setEffectiveTimeScale(0); still.play();
+    _startFade(still, 1, 0, .35, 0); _startFade(action, 0, 1, .35, 0);
+    action.time = leave;
+  } else if (action.time < span[0]) {      // 手肘正往桌上放：放稳了马上收
+    setTimeout(() => { if (_currentAction === action && _roomActive) _takeElbowsOff(); }, (span[0] - action.time) * 1000 + 60);
+    return true;
+  }
+  action.setEffectiveTimeScale(1.35);
+  return true;
+}
+function putDownForYou() {
+  if (!_roomActive || !_currentAnimName?.startsWith('sit_') || _currentAnimName === ANIMATIONS.idle || _currentAnimName === ANIMATIONS.greeting) return;
+  if (roomScene.holding(_currentAnimName, _currentAction?.time || 0)) _currentAction.setEffectiveTimeScale(1.9);
+  else if (!_takeElbowsOff()) void playIdleAnimation();
+}
+// ---- 点房间里的东西：点猫她就去摸，点杯子她就喝一口，点窗户她就看外面 ----
+const _bodyPoint = new THREE.Vector3(), _bodyWidth = [['head', .17, .08], ['neck', .09], ['chest', .17], ['hips', .17],
+  ['leftUpperArm', .07], ['rightUpperArm', .07], ['leftLowerArm', .06], ['rightLowerArm', .06], ['leftHand', .06], ['rightHand', .06]];
+// 点在她身上，就不算点她身后的窗户
+function _onHerBody(x, y) {
+  const w = window.innerWidth, h = window.innerHeight, scale = h / (2 * Math.tan(camera.fov * Math.PI / 360));
+  return _bodyWidth.some(([bone, r, up = 0]) => {
+    const node = currentVrm?.humanoid?.getNormalizedBoneNode(bone); if (!node) return false;
+    node.getWorldPosition(_bodyPoint).y += up; const reach = r * scale / Math.max(.2, _bodyPoint.distanceTo(camera.position));
+    _bodyPoint.project(camera); return Math.hypot((_bodyPoint.x + 1) / 2 * w - x, (1 - _bodyPoint.y) / 2 * h - y) < reach;
+  });
+}
+function roomThingAt(x, y) {
+  if (!_roomActive || _petView || _studyQuiet || !_isGreetingDone) return null;
+  const spot = roomScene.spotAt(x / window.innerWidth * 2 - 1, 1 - y / window.innerHeight * 2, camera, window.innerHeight);
+  if (!spot || !spot.clips.length || spot.clips.includes((_currentAnimName || '').replace('.vrma', '')) || (spot.back && _onHerBody(x, y))) return null;
+  return spot;
+}
+let _roomAsk = null, _roomTell = null, _roomAskTimes = [], _roomLastPick = '';
+function askHerTo(spot) {
+  if (highFive?.active) return false;
+  const now = performance.now(), picks = spot.clips.filter(c => c !== _roomLastPick || spot.clips.length < 2);
+  const clip = picks[Math.floor(Math.random() * picks.length)];
+  _roomAskTimes = _roomAskTimes.filter(t => now - t < 12000); _roomAskTimes.push(now);
+  _roomAsk = {clip, until: now + 14000}; _roomLastPick = clip;
+  putDownForYou();
+  return true;
+}
+// 手上的事收好、嘴里的话说完了再动手；等太久就算了
+function _serveRoomAsk() {
+  const doing = (_currentAnimName || '').replace('.vrma', ''), at = _currentAction?.time || 0;
+  if (_roomTell && _roomTell.clip !== doing) _roomTell = null;
+  if (_roomTell && at >= _roomTell.at) { sendToFlutter('touch:use:' + _roomAskTimes.length + ':' + _roomTell.clip); _roomTell = null; }
+  if (!_roomAsk) return;
+  if (!_roomActive || _petView || performance.now() > _roomAsk.until) { _roomAsk = null; return; }
+  const {clip} = _roomAsk, mouth = roomScene.mouthEnd(clip);
+  if (_currentAnimName !== ANIMATIONS.idle || _pendingBodyAnimationLoads || highFive?.active || (mouth && window._isLipSyncPlaying)) return;
+  _roomAsk = null; _isInConversation = true; _lastVariant = clip + '.vrma';
+  stopIdleTimer(); clearIdleCycleTimer();
+  const done = () => { _isInConversation = false; playIdleAnimation(); };
+  // 喝东西、吃东西：放下来了再说话，不然嘴里含着杯子讲话
+  _roomTell = {clip, at: mouth ? Math.max(.8, mouth - 1) : .8};
+  playAnimation(clip + '.vrma', false, done, true).then(ok => { if (ok === false) done(); });
+}
+window.roomThingAt = roomThingAt; window.askHerTo = askHerTo;
+
 camera=new THREE.PerspectiveCamera(30,window.innerWidth/window.innerHeight,0.1,20);
 camera.position.set(0,1.45,2.5);camera.lookAt(0,1.4,0);
 
@@ -636,8 +1168,11 @@ scene.add(lookTarget);
 controls=new OrbitControls(camera,renderer.domElement);
 controls.target.set(0,1.4,0);controls.enableDamping=true;controls.dampingFactor=0.08;
 controls.enableZoom=true;
-controls.minDistance=1.0;controls.maxDistance=4;controls.maxPolarAngle=Math.PI*0.6;
-controls.minPolarAngle=Math.PI*0.35;controls.update();
+// 2D 背景前可以左右转身，但不能上下转：从低处看会走光
+controls.minDistance=1.0;controls.maxDistance=4;controls.minPolarAngle=controls.maxPolarAngle=Math.PI*.494;
+controls.update();
+window._cameraAnim=null;
+controls.addEventListener('start',()=>{window._cameraAnim=null;});
 
 // BEGIN WHEEL_ROUTING
 // Windows receives the modifier in Flutter; its WebView plugin forwards raw
@@ -645,6 +1180,7 @@ controls.minPolarAngle=Math.PI*0.35;controls.update();
 const flutterWheelRouting = new URLSearchParams(window.location.search).get('wheelRouting') === 'flutter';
 window.zoomModelByWheel = function(deltaY) {
   if (!Number.isFinite(deltaY) || deltaY === 0) return;
+  window._cameraAnim = null;
   const offset = camera.position.clone().sub(controls.target);
   const distance = offset.length();
   if (distance === 0) return;
@@ -687,16 +1223,326 @@ highFive = window.HighFive.createRig(THREE, {
   getGreetingClip: () => _clipCache[ANIMATIONS.greeting],
   isReady: () => !!currentVrm && !_studyQuiet && _isGreetingDone && _pendingBodyAnimationLoads === 0 && !window._isLipSyncPlaying && _currentAnimName === ANIMATIONS.idle,
   onState: state => sendToFlutter('interaction:' + state),
-  onHit: () => setEmotion('happy'),
+  // 手落下来还要三秒多，这段时间都笑着
+  onHit: () => setEmotion('happy', null, 4),
   onRelease: finishHighFiveGreeting,
 });
-window.startHighFive = () => highFive.start();
-window.cancelHighFive = () => highFive.cancel();
+// 她正喝着东西、做着小动作，或者刚换过房间、抬手的动作还没备好：先答应下来，手上的事放下就抬手
+let _highFiveWant = 0;
+function _dropHighFive() { if (!_highFiveWant) return; _highFiveWant = 0; sendToFlutter('interaction:idle'); }
+window.startHighFive = () => {
+  if (highFive.start()) return true;
+  if (!currentVrm || _studyQuiet || _petView || !_isGreetingDone || window._isLipSyncPlaying || highFive.active) return false;
+  if (!_clipCache[ANIMATIONS.greeting]) void loadClip(ANIMATIONS.greeting);
+  if (_currentAnimName !== ANIMATIONS.idle) putDownForYou();
+  _highFiveWant = performance.now() + 14000;
+  sendToFlutter('interaction:preparing');
+  return true;
+};
+function _serveHighFive() {
+  if (!_highFiveWant) return;
+  if (performance.now() > _highFiveWant || _studyQuiet || _petView) { _dropHighFive(); return; }
+  if (highFive.start()) _highFiveWant = 0;
+}
+window.cancelHighFive = () => { _dropHighFive(); highFive.cancel(); };
 window.highFiveStatus = () => highFive.snapshot();
 
 const loader=new GLTFLoader();
 loader.register(p=>new VRMLoaderPlugin(p));
 loader.register(p=>new VRMAnimationLoaderPlugin(p));
+
+// BEGIN SKIN_TUCK
+// 衣服底下的胳膊、肩膀、胸口的皮肤和衣服只隔一两毫米，弯胳膊、抬胳膊时会从布里透出来。
+// 把确实被布盖着的皮肤往里收几毫米；离袖口、领口近的地方逐渐收到 0，露在外面的皮肤一点不动。只改内存里的顶点，不改模型文件
+const underCloth = new WeakMap();        // 每个网格的顶点表 -> {第几个点: 盖住几成}，markDeskParts 要用
+function tuckSkin(vrm, depth = .009) {
+  const skins = [], tri = [], V = (attr, i) => [attr.getX(i), attr.getY(i), attr.getZ(i)];
+  vrm.scene.traverse(o => {
+    if (!o.isSkinnedMesh || !o.geometry.index) return;
+    const name = [].concat(o.material)[0]?.name || '';
+    if (/Body.*SKIN/i.test(name)) skins.push(o);
+    else if (/(Tops|Onep[a-z]*|Bottoms).*CLOTH/i.test(name)) {
+      const {position} = o.geometry.attributes, index = o.geometry.index.array;
+      for (let i = 0; i < index.length; i += 3) {
+        const a = V(position, index[i]), b = V(position, index[i + 1]), c = V(position, index[i + 2]);
+        const center = [0, 1, 2].map(k => (a[k] + b[k] + c[k]) / 3);
+        tri.push({a, u: b.map((x, k) => x - a[k]), v: c.map((x, k) => x - a[k]), center,
+          reach: Math.max(...[a, b, c].map(q => Math.hypot(q[0] - center[0], q[1] - center[1], q[2] - center[2])))});
+      }
+    }
+  });
+  if (!tri.length) return 0;
+  // 从皮肤往外 REACH 米以内有布，就算盖着
+  const REACH = .07, dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2], cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+  const covered = (p, n) => tri.some(t => {
+    const dx = t.center[0] - p[0], dy = t.center[1] - p[1], dz = t.center[2] - p[2], far = REACH + t.reach;
+    if (dx * dx + dy * dy + dz * dz > far * far) return false;
+    const h = cross(n, t.v), det = dot(t.u, h);
+    if (Math.abs(det) < 1e-12) return false;
+    const s = p.map((x, k) => x - t.a[k]), u = dot(s, h) / det, q = cross(s, t.u), w = dot(n, q) / det, d = dot(t.v, q) / det;
+    return u >= -.02 && w >= -.02 && u + w <= 1.02 && d > -.002 && d < REACH;
+  });
+  const points = [];
+  for (const mesh of skins) {
+    const {position, normal, skinIndex, skinWeight} = mesh.geometry.attributes, upper = mesh.skeleton.bones.map(b => /(Shoulder|UpperArm|LowerArm|UpperChest|C_Chest)$/.test(b.name));
+    for (const i of new Set(mesh.geometry.index.array)) {
+      let weight = 0;
+      for (let k = 0; k < 4; k++) if (upper[skinIndex.getComponent(i, k)]) weight += skinWeight.getComponent(i, k);
+      if (weight < .5) continue;
+      const p = V(position, i), n = V(normal, i);
+      points.push({position, i, p, n, hidden: covered(p, n)});
+    }
+  }
+  // 布在胳膊肘这些地方有缝，个别点往外看不到布：周围 2.5 厘米内八成以上都盖着的，也算盖着
+  const lost = points.filter(q => {
+    if (q.hidden) return false;
+    let all = 0, under = 0;
+    for (const o of points) if ((o.p[0] - q.p[0]) ** 2 + (o.p[1] - q.p[1]) ** 2 + (o.p[2] - q.p[2]) ** 2 < .000625) { all++; if (o.hidden) under++; }
+    return under > all * .8;
+  });
+  for (const q of lost) q.hidden = true;
+  const bare = points.filter(q => !q.hidden).map(q => q.p), NEAR = .012, FULL = .045, done = new Map();
+  let moved = 0;
+  for (const {position, i, p, n, hidden} of points) {
+    if (!hidden) continue;
+    if (!done.has(position)) { done.set(position, new Set()); underCloth.set(position, new Map()); }
+    if (done.get(position).has(i)) continue;
+    done.get(position).add(i);
+    let near = FULL * FULL;
+    for (const q of bare) near = Math.min(near, (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2);
+    const amount = depth * Math.max(0, Math.min(1, (Math.sqrt(near) - NEAR) / (FULL - NEAR)));
+    if (!amount) continue;
+    underCloth.get(position).set(i, amount / depth);
+    position.setXYZ(i, p[0] - n[0] * amount, p[1] - n[1] * amount, p[2] - n[2] * amount); position.needsUpdate = true; moved++;
+  }
+  return moved;
+}
+// END SKIN_TUCK
+
+// 夏柠的两张贴图有画漏的地方，加载后在内存里补一笔（模型文件不动）。同一张图只补一次，亮部暗部共用
+const _repainted = new WeakMap();
+function repaint(material, paint) {
+  for (const texture of new Set([material.map, material.shadeMultiplyTexture])) {
+    const image = texture?.image;
+    if (!image?.width || image instanceof HTMLCanvasElement) continue;
+    let canvas = _repainted.get(image);
+    if (!canvas) {
+      canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
+      const g = canvas.getContext('2d');
+      g.drawImage(image, 0, 0);
+      paint(g, image, u => Math.round(u * image.width), v => Math.round(v * image.height));
+      _repainted.set(image, canvas);
+    }
+    texture.image = canvas; texture.needsUpdate = true;
+  }
+}
+// 画黑丝袜时，笔刷蹭到了旁边右手拇指的那一条，拇指根部有一小块灰：用紧挨着的干净颜色把那几列盖掉
+const cleanThumb = (g, image, x, y) => g.drawImage(image, x(.245), y(.7225), 2, y(.8095) - y(.7225), x(.2375), y(.7225), x(.245) - x(.2375), y(.8095) - y(.7225));
+// 两只袖子上有几个没涂到的小洞，袖缝也是空的，胳膊会从里面露出来：涂成和旁边一样的白（裙子的红色是材质乘上去的）
+function mendSleeves(g, image, x, y) {
+  for (const [from, to] of [[0, .258], [.742, 1]]) {
+    const patch = g.getImageData(x(from), y(.238), x(to) - x(from), y(.507) - y(.238)), d = patch.data;
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] < 250 || Math.max(d[i], d[i + 1], d[i + 2]) < 200) d[i] = d[i + 1] = d[i + 2] = d[i + 3] = 255;
+    g.putImageData(patch, x(from), y(.238));
+  }
+}
+
+// 摆动骨骼每次算完，把这一节相对出厂形状的弯曲限制在 degrees 度以内
+function limitBend(joint, degrees) {
+  const {bone} = joint, rest = bone.quaternion.clone(), most = degrees * Math.PI / 180, update = joint.update.bind(joint);
+  joint.update = delta => {
+    update(delta);
+    const angle = bone.quaternion.angleTo(rest);
+    if (angle <= most) return;
+    bone.quaternion.slerp(rest, 1 - most / angle);
+    bone.updateMatrix(); bone.matrixWorld.multiplyMatrices(bone.parent.matrixWorld, bone.matrix);
+  };
+}
+
+// BEGIN HAIR_GUARD
+// 后脑的长发（连两条辫子）在模型里只由脖子后面一两串骨头带着，两边的发片只是跟着走，和身体的碰撞也只算那一串：
+// 低头、俯身时那一串从脖子里穿到胸前，整把头发就像胡子一样挂在前面；转头时辫子跟着头甩到身子前面、横穿胳膊。
+// 所以给每一节划一条界：站直时它在后背外面多远，现在就不能比那更靠前（在胸口骨头自己的坐标里比，弯腰、转身都跟着）。
+// 鬓角也一样：不能比站直时更往脸里去，不然歪头时脸会从头发里透出来。
+class HairLimit {
+  // axis：不能往哪个方向的反面去；least(在骨头坐标里的位置)：沿这个方向至少在哪
+  constructor(axis, least) { Object.assign(this, {axis, least}); }
+  get type() { return 'limit'; }
+  calculateCollision(matrix, position, radius, target) {
+    const local = target.copy(position).applyMatrix4(HairLimit.inverse.copy(matrix).invert());
+    const gap = local.dot(this.axis) - this.least(local);
+    // 每帧只推回去一部分：一下推到位的话，会和椅背、手臂的碰撞来回打架，头发一跳一跳的
+    target.copy(this.axis).transformDirection(matrix);
+    return gap < 0 ? gap * HairLimit.ease : gap;
+  }
+}
+HairLimit.inverse = new THREE.Matrix4(); HairLimit.ease = .3;
+function guardHair(vrm, isHair) {
+  const mgr = vrm.springBoneManager, bone = n => vrm.humanoid?.getRawBoneNode(n), head = bone('head'), neck = bone('neck'), chest = bone('upperChest') || bone('chest');
+  if (!mgr || !head || !neck || !chest) return 0;
+  vrm.scene.updateMatrixWorld(true);
+  const at = (from, v) => v.clone().applyMatrix4(new THREE.Matrix4().copy(from.matrixWorld).invert()), neckY = neck.position.y;
+  // 后背的轮廓：在胸口骨头的坐标里，每 2 厘米高一格，这一格身子（含衣服）最靠后在哪
+  const back = new Float32Array(50).fill(-1), toChest = chest.matrixWorld.clone().invert(), row = y => Math.max(0, Math.min(49, Math.round((y + .7) / .02))), v = new THREE.Vector3();
+  vrm.scene.traverse(o => {
+    if (!o.isSkinnedMesh || !/Body|CLOTH/i.test([].concat(o.material)[0]?.name || '')) return;
+    o.skeleton.update();
+    for (const k of new Set(o.geometry.index?.array)) {
+      o.getVertexPosition(k, v).applyMatrix4(o.matrixWorld).applyMatrix4(toChest);
+      if (Math.abs(v.x) < .12 && v.y > -.7 && v.y < .28) back[row(v.y)] = Math.max(back[row(v.y)], v.z);
+    }
+  });
+  // 面数少的裙子，有几格里一个点都没有：用上下最近的补上
+  const empty = back.map(z => z < -.5 ? 1 : 0), known = [...back.keys()].filter(k => !empty[k]);
+  if (!known.length) return 0;
+  for (const k of back.keys()) if (empty[k]) back[k] = back[known.reduce((a, b) => Math.abs(b - k) < Math.abs(a - k) ? b : a)];
+  // 相邻几格抹平，格子之间连着算，头发上下动时界限不会一格一格地跳
+  const smooth = back.map((_, k) => { let sum = 0; for (let i = -3; i <= 3; i++) sum += back[Math.max(0, Math.min(49, k + i))]; return sum / 7; });
+  const surface = y => { const at = Math.max(0, Math.min(48.999, (y + .7) / .02)), k = Math.floor(at); return smooth[k] + (smooth[k + 1] - smooth[k]) * (at - k); };
+  const colliders = [], untwist = [];
+  const limit = (joint, parent, shape) => { const c = new VRMSpringBoneCollider(shape); parent.add(c); colliders.push(c); joint.colliderGroups = [...joint.colliderGroups, {name: 'hairLimit', colliders: [c]}]; };
+  for (const joint of mgr.joints) {
+    if (!isHair(joint.bone) || !joint.child) continue;
+    let root = joint.bone, depth = 0, length = 0;
+    while (isHair(root.parent)) { root = root.parent; depth++; }
+    for (let b = root.children?.[0]; b; b = b.children?.[0]) length += b.position.length();
+    const tail = joint.child.getWorldPosition(new THREE.Vector3());
+    // 模型原始朝向是 -z，所以 +z 是她背后
+    if (length > .3 && root.position.z > .02) {
+      const rest = at(chest, tail);
+      // 发束有厚度，中间那串骨头离背最多 6 厘米；胸口以下弯腰时后背是往前收的，放松一些让它自己垂；脖子以上跟着头低下去也是应该的
+      const off = Math.min(.06, Math.max(.01, rest.z - surface(rest.y) - .008));
+      limit(joint, chest, new HairLimit(new THREE.Vector3(0, 0, 1), p => Math.min(surface(p.y), .10) + off + Math.min(0, p.y + .12) * .45 - .025 * Math.max(0, Math.min(1, (p.y - neckY) / .06))));
+      if (depth < 2) untwist.push(joint);
+    } else if (Math.abs(root.position.x) > .045 && root.position.z < .02) {
+      const rest = at(head, tail), side = Math.sign(root.position.x);
+      if (rest.y > -.07) limit(joint, head, new HairLimit(new THREE.Vector3(side, 0, 0), () => Math.abs(rest.x) - (length < .2 && joint.bone === root && !joint.child.children.length ? .001 : .012)));
+      // 齐耳短发的鬓角只有一节，像一块板：歪头时晃大了，板的中间会陷进脸颊
+      if (length < .2 && !joint.child.children.length && joint.bone === root) limitBend(joint, 4);
+    }
+  }
+  // 转头时头发上半截跟着头、下半截搭在肩背上不动：把头相对胸口转过去的角度，在头两节里一点点转回来
+  const q = new THREE.Quaternion(), spin = new THREE.Quaternion(), axis = new THREE.Vector3();
+  let yaw = 0;
+  for (const joint of untwist) {
+    const update = joint.update.bind(joint), dir = joint.child.position.clone().normalize();
+    joint.update = delta => {
+      update(delta);
+      // 绕骨头自己转，末端位置不变；骨头朝下，方向和头的左右转相反
+      joint.bone.quaternion.multiply(spin.setFromAxisAngle(dir, yaw * .45));
+      joint.bone.updateMatrix(); joint.bone.matrixWorld.multiplyMatrices(joint.bone.parent.matrixWorld, joint.bone.matrix);
+    };
+  }
+  const update = mgr.update.bind(mgr);
+  mgr.update = delta => {
+    head.updateWorldMatrix(true, false);
+    for (const c of colliders) c.updateWorldMatrix(true, false);
+    if (untwist.length) {
+      q.setFromRotationMatrix(head.matrixWorld); spin.setFromRotationMatrix(chest.matrixWorld).invert(); q.premultiply(spin);
+      axis.set(0, 0, 1).applyQuaternion(q); yaw = Math.max(-1.1, Math.min(1.1, Math.atan2(axis.x, axis.z)));
+    }
+    update(delta);
+  };
+  return colliders.length;
+}
+// END HAIR_GUARD
+
+// BEGIN DESK_PARTS
+// 给每个顶点记四个数，layClothOnDesk 用：肘窝那一圈描边收掉几成（上臂和小臂各占一半的点，背面的肘尖除外）、
+// 有几成跟着胳膊、几成跟着上身、是不是盖在袖子底下的皮肤
+function markDeskParts(vrm) {
+  let count = 0;
+  vrm.scene.traverse(o => {
+    if (!o.isSkinnedMesh || o.geometry.attributes.deskPart || !o.geometry.attributes.normal) return;
+    const {position, normal, skinIndex, skinWeight} = o.geometry.attributes, under = underCloth.get(position);
+    const part = o.skeleton.bones.map(b => /_[LR]_UpperArm$/.test(b.name) ? 1 : /_[LR]_LowerArm$/.test(b.name) ? 2 : /_[LR]_(Hand|Thumb|Index|Middle|Ring|Little)/.test(b.name) ? 3 : /C_(Spine|Chest|UpperChest)$|_Bust/.test(b.name) ? 4 : 0);
+    if (!part.some(Boolean)) return;
+    const data = new Float32Array(normal.count * 4), index = o.geometry.index?.array || [], side = new Int8Array(normal.count), across = new Set();
+    // 面数少的袖子没有过渡的点：一个面有的角跟上臂、有的角跟小臂，弯起来就折在里面，这几个角也不描边
+    for (let i = 0; i < normal.count; i++) for (let k = 0; k < 4; k++) if (skinWeight.getComponent(i, k) >= .5) side[i] = part[skinIndex.getComponent(i, k)];
+    for (let t = 0; t < index.length; t += 3) {
+      const face = [index[t], index[t + 1], index[t + 2]];
+      if (face.some(i => side[i] === 1) && face.some(i => side[i] === 2)) for (const i of face) across.add(i);
+    }
+    for (let i = 0; i < normal.count; i++) {
+      const w = [0, 0, 0, 0, 0];
+      for (let k = 0; k < 4; k++) w[part[skinIndex.getComponent(i, k)] || 0] += skinWeight.getComponent(i, k);
+      const mixed = 4 * w[1] * w[2], cut = (across.has(i) ? 1 : Math.max(0, Math.min(1, (mixed - .04) / .2))) * (1 - Math.max(0, Math.min(1, (normal.getZ(i) - .8) / .18)));
+      data.set([cut, w[1] + w[2] + w[3], w[4], under?.get(i) || 0], i * 4); if (cut) count++;
+    }
+    o.geometry.setAttribute('deskPart', new THREE.BufferAttribute(data, 4));
+  });
+  return count;
+}
+// END DESK_PARTS
+
+// 模型出厂设置里要补的几处，加载后只做一次
+function _tuneModel(vrm) {
+  tuckSkin(vrm);
+  // 有的模型每个小部件各带一整套骨架（夏柠的有 69 套），每帧要重复算几万次。合成一套，画面不变
+  const skeletons = new Set();
+  vrm.scene.traverse(o => { if (o.isSkinnedMesh) skeletons.add(o.skeleton); });
+  if (skeletons.size > 20) VRMUtils.combineSkeletons(vrm.scene);
+  // 这些模型的头发出厂没设重力、或者设得太小：她低头、俯身时整把长发会跟着头斜着翘在空中。给够长的补上，让它往下垂；
+  // 刘海、鬓角这些短的不动，免得低头时挡住脸
+  const hair = b => /^(HairJoint|J_Sec_Hair)/.test(b?.name || '');
+  let paintedFringe = false;
+  vrm.scene.traverse(o => { if ([].concat(o.material || []).some(m => /Accessory_CatEar_01/.test(m.name || ''))) paintedFringe = true; });
+  for (const joint of vrm.springBoneManager?.joints || []) {
+    const {bone, settings} = joint;
+    if (!hair(bone)) continue;
+    let root = bone, length = 0;
+    while (hair(root.parent)) root = root.parent;
+    let tip = root.position.y;
+    for (let b = root.children?.[0]; b; b = b.children?.[0]) { length += b.position.length(); tip += b.position.y; }
+    // 短一些、但垂到下巴以下的鬓发也算长的：不然抬头伸懒腰时会硬邦邦地朝前支出来
+    if (length <= .18 && tip > .02) {
+      // 温念额头上的刘海影子是画在脸上的，刘海一甩开就只剩影子和悬空的发夹：每一节最多弯 4 度
+      if (paintedFringe && -root.position.z > .063) limitBend(joint, 4);
+      continue;
+    }
+    // 夏柠脸前有两缕长发，垂得太顺会在她低头写字时滑到眼睛前面：这种长在脸前的只给一点点重力（模型朝 -z）
+    const ahead = bone.name.startsWith('HairJoint') && root.parent && -root.position.z > .04;
+    settings.gravityPower = Math.max(settings.gravityPower || 0, settings.stiffness * (ahead ? .15 : 1));
+    // 她把手贴到脸上时，这两缕会被手顶得横过来，从脸上穿过去：每一节最多弯 16 度，始终是垂着的一缕
+    if (ahead) limitBend(joint, 16);
+    // 沈知意脸侧的两束短鬓发也一样：手托上脸时会被顶平，横着翘在外面。它们垂在手后面就好，不和手、小臂碰
+    else if (length < .17 && Math.abs(root.position.x) > .08 && root.position.z < 0) {
+      bone.userData.freeOfHands = true;          // 应用后加的那组手部碰撞也不挂（gesture-library.js）
+      joint.colliderGroups = joint.colliderGroups.map(g => ({...g, colliders: g.colliders.filter(c => !/_(Hand|LowerArm)$/.test(c.parent?.name || ''))}));
+    }
+  }
+  guardHair(vrm, b => /(^|[._])(HairJoint|J_Sec_Hair)/.test(b?.name || '')); markDeskParts(vrm);
+  // 深色头发上的高光是自发光贴图，在这里的光下比作者的原图亮得多，像一道道金线，收一收
+  vrm.scene.traverse(o => {
+    for (const m of [].concat(o.material || [])) {
+      // 夏柠的连衣裙：袖口被反光贴图洗成了粉白，收一收
+      if (m.isMToonMaterial && /Onepice.*CLOTH/.test(m.name)) m.matcapFactor.setScalar(.3);
+      if (/F00_002_Body.*SKIN/.test(m.name)) repaint(m, cleanThumb);
+      if (/F00_002_Onepice.*CLOTH/.test(m.name)) repaint(m, mendSleeves);
+      if (m.isMToonMaterial && /HAIR/i.test(m.name) && Math.max(m.color.r, m.color.g, m.color.b) < .3 && m.emissive.r > .3) m.emissive.multiplyScalar(.45);
+    }
+  });
+}
+
+// 裙子出厂只有站着的形状：前后片挂在大腿上，坐下时前片会翘到桌面上，后片从椅面里穿过去。
+// 坐着时换一个静止形状，摆动照旧。[前片, 侧片, 后片]，每片从腰往下逐节往里收多少度；出了房间还原
+function _sitSkirt(vrm, shape) {
+  const joints = vrm.springBoneManager.joints, turn = new THREE.Quaternion(), axis = new THREE.Vector3();
+  const swinging = new Set([...joints].map(j => j.bone));
+  for (const joint of joints) {
+    const bone = joint.bone, part = /_([LR])_Skirt(Front|Side|Back)/.exec(bone.name);
+    if (!part) continue;
+    const rest = bone.userData.standing ||= bone.quaternion.clone();
+    let depth = 0;
+    for (let b = bone.parent; swinging.has(b); b = b.parent) depth++;
+    const angle = (shape?.[{Front: 0, Side: 1, Back: 2}[part[2]]]?.[depth] || 0) * Math.PI / 180;
+    if (part[2] === 'Side') axis.set(0, 0, part[1] === 'L' ? 1 : -1); else axis.set(part[2] === 'Front' ? -1 : 1, 0, 0);
+    bone.quaternion.copy(rest).multiply(turn.setFromAxisAngle(axis, angle));
+    bone.updateMatrix(); joint.setInitState();
+  }
+  vrm.scene.updateMatrixWorld(true);
+}
 
 async function loadModel(path) {
   const seq = _beginModelLoad();
@@ -705,6 +1551,7 @@ async function loadModel(path) {
     if(!res.ok)throw new Error('HTTP '+res.status);
     const buf=await res.arrayBuffer();
     const gltf=await loader.parseAsync(buf,path);
+    await _roomSettled();
     if (seq !== _modelLoads) { _disposeVrm(gltf.userData.vrm); return; }
     if(path && path.includes('/')) window._vrmBaseUrl = path.substring(0, path.lastIndexOf('/'));
     await _installModel(gltf.userData.vrm, seq);
@@ -749,24 +1596,49 @@ function _beginModelLoad() {
   return seq;
 }
 
+// 第一次画一个新模型要现场编译着色器、把贴图和表情数据传进显存，画面会定住两三秒：模型刚露面就僵在那里。
+// 先让显卡在后台编译，再试画一帧（马上用没有她的画面盖掉，看不到），等显卡全干完才让她进场。最多等 8 秒，超时照常进场。
+async function _warmUp(vrm, current) {
+  const next = () => new Promise(done => setTimeout(done, 8)), until = performance.now() + 8000, waiting = () => current() && performance.now() < until;
+  // 这层处理会改着色器，得赶在编译之前加上，不然进场后又要编译一遍
+  vrm.scene.traverse(object => { for (const m of [object.material].flat()) if (m?.isMToonMaterial) layClothOnDesk(m); });
+  renderer.compile(vrm.scene, camera, scene);
+  // 双面的半透明材质一个有两个着色器，所以按显卡里的着色器数，不按材质数
+  for (const program of [...renderer.info.programs]) while (waiting() && !program.isReady()) await next();
+  if (!waiting()) return;
+  scene.add(vrm.scene);
+  try { renderer.render(scene, camera); } finally { scene.remove(vrm.scene); }
+  renderer.render(scene, camera);
+  const gl = renderer.getContext(), done = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  gl.flush();
+  while (done && waiting() && gl.getSyncParameter(done, gl.SYNC_STATUS) !== gl.SIGNALED) await next();
+  gl.deleteSync(done);
+}
+
 // 让加载好的模型进场：先摆成问候的第一帧再加进场景（不会闪一下 T 字站姿），头发裙子先稳住。
 async function _installModel(vrm, seq) {
   currentVrm=vrm;
+  _currentAnimName = null;      // 上一个人正在做的事不算在她头上（聊天时会告诉她自己正在做什么）
   currentVrm.scene.rotation.y=Math.PI;
+  // 引擎只按第一次画时的姿势记住每块网格的位置，姿势一变、镜头一近，就会把脸当成在画面外不画：人物一律都画
+  vrm.scene.traverse?.(object => { object.frustumCulled = false; });
+  _tuneModel(vrm); _placeChair(_roomActive);
   // 手上加摆动骨骼碰撞体：手伸到头发、裙子边上时把它们推开，不从手里穿过去
   gestureLib?.addHandColliders(currentVrm, {VRMSpringBoneCollider, VRMSpringBoneColliderShapeSphere, VRMSpringBoneColliderShapeCapsule});
   window.currentVrm = currentVrm;
 
   // 预加载问候动作（此刻模型尚未进入场景，不会渲染出 T-pose）
   const greetingClip = await loadClip(ANIMATIONS.greeting);
-  // 等动作文件的这一会儿又换了角色：这个模型已经被后一次加载撤掉了
+  // 着色器和贴图也在进场前备好，她一露面就是活的
+  await _warmUp(vrm, () => seq === _modelLoads);
+  // 等这些的一会儿又换了角色：这个模型已经被后一次加载撤掉了
   if (seq !== _modelLoads || currentVrm !== vrm) return;
   if (!greetingClip) throw new Error('问候动作加载失败');
 
   // 初始化动画系统，并立即把问候首帧应用到骨骼，覆盖默认 T-pose
   if (_animationMixer) _animationMixer.stopAllAction();
   _animationMixer = new THREE.AnimationMixer(currentVrm.scene);
-  _currentAction = null;
+  _currentAction = null; _currentAnimName = null;
   _isGreetingDone = false;
   _idleCount = 0;
 
@@ -789,6 +1661,9 @@ async function _installModel(vrm, seq) {
   for(let i=0; i<SETTLE_STEPS; i++){
     currentVrm.update(1/60);
   }
+  // 每块网格的位置（半透明的谁先画谁后画要看它）按现在这个姿势重记一遍：试画时她还站着，记下的不对
+  vrm.scene.updateMatrixWorld?.(true);
+  vrm.scene.traverse?.(object => { if (object.isSkinnedMesh) object.computeBoundingSphere(); });
 
   // 问候结束后直接进入待机（无 10 秒延迟）
   const mixer = _animationMixer;
@@ -812,6 +1687,7 @@ async function loadModelFromBuffer(buffer) {
   const seq = _beginModelLoad();
   try{
     const gltf=await loader.parseAsync(buffer,'model.vrm');
+    await _roomSettled();
     if (seq !== _modelLoads) { _disposeVrm(gltf.userData.vrm); return; }
     await _installModel(gltf.userData.vrm, seq);
   }catch(e){
@@ -999,6 +1875,16 @@ function touchHer(kind, side) {
   return true;
 }
 window.touchHer = touchHer;
+// 鼠标停在能点的东西上：变成小手，东西亮一点点
+let _hoverAt = 0;
+function _hoverThing(event, onFace) {
+  if (event.timeStamp - _hoverAt < 50) return;
+  _hoverAt = event.timeStamp;
+  let thing = roomThingAt(event.clientX, event.clientY);
+  if (thing?.back && onFace) thing = null;
+  roomScene?.hover(thing?.name);
+  renderer.domElement.style.cursor = thing ? 'pointer' : '';
+}
 {
   let press = null;
   window.addEventListener('pointerdown', event => {
@@ -1015,6 +1901,7 @@ window.touchHer = touchHer;
     const face = faceOnScreen();
     const where = window.Presence.classifyTouch({x: event.clientX, y: event.clientY}, face);
     const headH = face ? Math.hypot(face.top.x - face.chin.x, face.top.y - face.chin.y) : 0;
+    _hoverThing(event, where.kind);
     if (rubDetector.move(event.clientX, where.kind === 'pat', headH, event.timeStamp / 1000)) touchHer('pat', where.side);
   }, {passive: true});
   window.addEventListener('pointerup', event => {
@@ -1024,7 +1911,10 @@ window.touchHer = touchHer;
     // 点一下才算：按住拖动是在转镜头
     if (event.timeStamp - start.at > 500 || start.moved > 6) return;
     const where = window.Presence.classifyTouch({x: event.clientX, y: event.clientY}, faceOnScreen());
-    if (where.kind) touchHer(where.kind, where.side);
+    // 桌上的东西在她前面，先看点没点到；窗户在她身后，最后才看
+    const thing = roomThingAt(event.clientX, event.clientY);
+    if (thing && (!thing.back || !where.kind)) askHerTo(thing);
+    else if (where.kind) touchHer(where.kind, where.side);
   }, {passive: true});
   window.addEventListener('pointercancel', () => { press = null; }, {passive: true});
 }
@@ -1163,11 +2053,22 @@ function animate(now){
   }
 
   _renderStats.rendered++;
+  if (window._cameraAnim) {
+    window._cameraAnim.t = Math.min(1, window._cameraAnim.t + dt * 4.5);
+    const ease = window._cameraAnim.t * window._cameraAnim.t * (3 - 2 * window._cameraAnim.t);
+    camera.position.lerpVectors(window._cameraAnim.fromPos, window._cameraAnim.toPos, ease);
+    controls.target.lerpVectors(window._cameraAnim.fromTarget, window._cameraAnim.toTarget, ease);
+    if (window._cameraAnim.t >= 1) window._cameraAnim = null;
+  }
   controls.update();
+  _keepCameraInRoom();
+  _tellRoom();
+  _serveHighFive();
+  _holdStudioPose();
   updateSceneLight(dt);
 
   // Update background animation
-  window.companionBackground?.frame(performance.now());
+  if (!window._petFrame && !_roomActive) window.companionBackground?.frame(performance.now());
 
   if(currentVrm){
     highFive?.restore();
@@ -1194,10 +2095,11 @@ function animate(now){
     lookTarget.position.copy(camera.position)
       .addScaledVector(_camRight, Math.tan(eyes.x) * distance)
       .addScaledVector(_camUp, Math.tan(eyes.y) * distance);
+    const doing = _roomActive ? _roomGaze(dt) : null;
     if(currentVrm.lookAt)currentVrm.lookAt.target=lookTarget;
 
     // 被摸头时舒服地眯起眼
-    const blink=Math.max(eyes.blink, pose.squint * 0.72);
+    const blink=Math.max(eyes.blink, pose.squint * 0.72, doing ? doing.closed : 0);
     currentVrm.expressionManager?.setValue('blink',blink);
 
     _undoTalkMotion();
@@ -1213,6 +2115,8 @@ function animate(now){
     // Facial mood follows animation tracks; blink and mouth keep separate ownership.
     emotionDriver.update(currentVrm.expressionManager, dt, window._isLipSyncPlaying);
     currentVrm.expressionManager?.setValue('blink',blink);
+    if (doing && doing.smile > .01) _roomSmile(doing.smile);
+    _moveRoomMouth(doing?.mouth, dt);
     updateBlush(Math.max(emotionDriver.blush, pose.flush));
     // 脚下的阴影跟着她
     const hips = currentVrm.humanoid?.getNormalizedBoneNode('hips');
@@ -1220,14 +2124,17 @@ function animate(now){
       hips.getWorldPosition(_hipsWorld);
       groundShadow.position.x = _hipsWorld.x;
       groundShadow.position.z = _hipsWorld.z;
-      groundShadow.visible = true;
+      groundShadow.visible = !_roomActive;
     }
     // Apply mouth weights after animation tracks, once per rendered frame.
     if (window.updateLipSync) window.updateLipSync(dt);
     currentVrm.update(dt);
   }
+  if (_roomActive) roomScene.update(dt, _currentAnimName, _currentAction?.time || 0, _handAt, camera, renderer.domElement.height);
   renderer.render(scene,camera);
+  window._petFrame?.();
 }
+
 animate();
 
 // 右侧被聊天面板盖住时，把画面中心往左挪半个面板宽，让她站在露出来的那块中间
@@ -1238,11 +2145,13 @@ function applyStageInset(){
   else camera.clearViewOffset();
   camera.updateProjectionMatrix();
 }
-window.setStageInset=px=>{_stageInset=Math.max(0,Number(px)||0);applyStageInset();};
+controls.addEventListener('start', () => { _roomCameraMoved = true; _dragHeight = controls.target.y; });
+window.setStageInset=px=>{_stageInset=Math.max(0,Number(px)||0);applyStageInset();_refitRoom();};
 window.addEventListener('resize',()=>{
   camera.aspect=window.innerWidth/window.innerHeight;
   applyStageInset();
   renderer.setSize(window.innerWidth,window.innerHeight);
+  _refitRoom();
 });
 // Save default bone rotations so we can return to them
 let _defaultBoneRotations={};
@@ -1270,8 +2179,33 @@ window.companionBackground = window.CompanionBackground.create(document.getEleme
   theme: backgroundQuery.get('background'), motionMode: backgroundQuery.get('motion')
 });
 window.setBackground = id => {
-  sceneLight.setTheme(id);
+  _backgroundTheme = id;
+  if (!_roomActive) sceneLight.setTheme(id);
   return window.companionBackground.setTheme(id);
+};
+
+// 透明底的半身像（tool/render_portraits.py 用它给每个模型拍头像）。
+// 镜头对着头和肩膀，按头的高度定距离：高矮不同的角色取景一致。返回 PNG 的 data URL。
+window.capturePortrait = size => {
+  const head = currentVrm?.humanoid?.getNormalizedBoneNode('head');
+  if (!head) return null;
+  const at = head.getWorldPosition(new THREE.Vector3());
+  const h = at.y;
+  const shot = new THREE.PerspectiveCamera(22, 1, 0.1, 20);
+  shot.position.set(at.x + h * 0.07, at.y + h * 0.03, at.z + h * 0.84);
+  shot.lookAt(at.x, at.y + h * 0.014, at.z);
+  const before = renderer.getSize(new THREE.Vector2());
+  const ratio = renderer.getPixelRatio();
+  const shadow = groundShadow.visible;
+  groundShadow.visible = false;
+  renderer.setPixelRatio(1);
+  renderer.setSize(size, size, false);
+  renderer.render(scene, shot);
+  const url = renderer.domElement.toDataURL('image/png');
+  groundShadow.visible = shadow;
+  renderer.setPixelRatio(ratio);
+  renderer.setSize(before.x, before.y);
+  return url;
 };
 
 // Error logging
@@ -1281,6 +2215,193 @@ window.onerror=(msg,src,line,col,err)=>{
 window.addEventListener('unhandledrejection',e=>{
   sendToFlutter('vrm_error:Promise:'+(e.reason?.message||e.reason));
 });
+
+// ===== 照相棚 =====
+// 选了动作，她做到最好看的那一下就停住，表情也一直保持着，等你按快门；退出时接着把动作做完。
+window.setStudio = on => {
+  if (!!_studio === !!on) return;
+  if (on) { _studio = {name: 'talk', emotion: 'neutral', camera: null, action: null, at: 0, pick: 0}; return; }
+  const {action} = _studio;
+  _studio = null;
+  if (action && action === _currentAction) action.setEffectiveTimeScale(1);
+  setEmotion('neutral');
+  if (_currentAnimName === ANIMATIONS.idle) scheduleIdleVariant();
+};
+window.studioPose = async (name, emotion) => {
+  if (!_studio) return;
+  const studio = _studio, pick = ++studio.pick;
+  Object.assign(studio, {name, emotion});
+  studio.action = null;
+  const map = ACTION_MAP[name], anim = map && _seated(map.anim);
+  if (!anim) { _isInConversation = false; void playIdleAnimation(); }
+  else {
+    // 停在半路的那一次先作废，同一个动作再点一遍就重新做
+    if (_currentAnimName === anim) await playIdleAnimation();
+    if (_studio !== studio || studio.pick !== pick) return;
+    await triggerAction(name, emotion);
+    if (_studio !== studio || studio.pick !== pick) return;
+    if (_currentAnimName === anim && _currentAction) {
+      studio.at = _poseTime(_currentAction.getClip(), _clipCache[ANIMATIONS.idle], name === 'bow' ? .5 : 1); studio.action = _currentAction;
+    }
+  }
+  setEmotion(emotion, null, Infinity);
+};
+// 只换表情，姿势不动
+window.studioFace = emotion => { if (_studio) { _studio.emotion = emotion; setEmotion(emotion, null, Infinity); } };
+// 离开、进入房间会重新站好（坐好），把取景、姿势、表情摆回去
+function _restoreStudio() {
+  if (!_studio) return;
+  if (_studio.camera) window.setCameraPreset(_studio.camera);
+  void window.studioPose(_studio.name, _studio.emotion);
+}
+function _holdStudioPose() {
+  const action = _studio?.action;
+  if (!action || action !== _currentAction) return;
+  action.setEffectiveTimeScale(Math.max(0, Math.min(1, (_studio.at - action.time) / .22)));
+}
+// BEGIN POSE_TIME
+// 一段动作里最像“摆好姿势”的时刻：胳膊、身子离待机最远，而且那一下动得不快
+// share：不用做到底，做到几成就停（鞠躬到底只看得见头顶）
+function _poseTime(clip, idle, share = 1) {
+  const parts = /(shoulder|upperarm|lowerarm|spine|chest|neck|head)/i, rest = new Map();
+  for (const t of idle?.tracks || []) if (t.name.endsWith('.quaternion')) rest.set(t.name, t.values.slice(0, 4));
+  const tracks = clip.tracks.filter(t => rest.has(t.name) && parts.test(t.name)).map(t => ({t, at: t.createInterpolant(), rest: rest.get(t.name)}));
+  const angle = (a, b) => 2 * Math.acos(Math.min(1, Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3])));
+  const last = Math.max(0, clip.duration - .5), n = 60;
+  let best = 0, score = -Infinity, before = null; const scores = [];
+  for (let i = 0; i <= n; i++) {
+    const time = last * i / n, now = tracks.map(k => Array.from(k.at.evaluate(time)));
+    const away = now.reduce((s, q, j) => s + angle(q, tracks[j].rest), 0);
+    const speed = before ? now.reduce((s, q, j) => s + angle(q, before[j]), 0) / Math.max(1e-3, last / n) : 0;
+    scores.push([time, away]);
+    if (away - speed * .12 > score) { score = away - speed * .12; best = time; }
+    before = now;
+  }
+  if (share >= 1) return best;
+  const peak = scores.find(s => s[0] === best)[1];
+  return scores.find(s => s[1] >= peak * share)[0];
+}
+// END POSE_TIME
+
+// 取景按她的身高定：矮的角色头顶不会空出一大片，全身能看到脚
+function _standingView(preset) {
+  const head = currentVrm?.humanoid?.getNormalizedBoneNode('head');
+  if (!head || !['closeup', 'half', 'full'].includes(preset)) return {pos: [0, 1.45, 2.5], target: [0, 1.4, 0]};
+  // 上面留出顶栏的位置，头不会被挡住
+  const top = _standingTop(currentVrm) + {closeup: .08, half: .12, full: .24}[preset], tan = Math.tan(camera.fov * Math.PI / 360);
+  const low = {closeup: top - .66, half: top - 1.08, full: -.1}[preset], y = (top + low) / 2, d = (top - low) / 2 / tan;
+  return {pos: [0, y + d * .0188, d], target: [0, y, 0]};
+}
+// 她站直时头顶（含头饰、耳朵）有多高
+function _standingTop(vrm) {
+  const known = vrm.scene.userData.standingTop;
+  if (known) return known;
+  // 顺着骨架从腰加到头，不受此刻姿势影响；头骨到头顶（含耳朵、头饰）约 28 厘米
+  const rest = vrm.humanoid.normalizedRestPose || {};
+  const head = ['hips', 'spine', 'chest', 'upperChest', 'neck', 'head'].reduce((y, name) => y + (rest[name]?.position?.[1] || 0), 0);
+  return vrm.scene.userData.standingTop = THREE.MathUtils.clamp(head + .28, 1.2, 2.1);
+}
+window.setCameraPreset = preset => {
+  if (_studio) _studio.camera = preset;
+  const spec = _roomActive ? _roomView(ROOM_PRESETS[preset] || ROOM_HOME) : _standingView(preset);
+  _dragHeight = null;
+  window._cameraAnim = {
+    t: 0,
+    fromPos: camera.position.clone(),
+    fromTarget: controls.target.clone(),
+    toPos: new THREE.Vector3(...spec.pos),
+    toTarget: new THREE.Vector3(...spec.target),
+  };
+  return true;
+};
+window.capturePhoto = () => {
+  try {
+    renderer.render(scene, camera);
+    const glCanvas = renderer.domElement;
+    const bgCanvas = document.getElementById('bg-canvas');
+    const out = document.createElement('canvas');
+    out.width = glCanvas.width || window.innerWidth;
+    out.height = glCanvas.height || window.innerHeight;
+    const ctx = out.getContext('2d');
+    if (bgCanvas && bgCanvas.width > 0 && !_roomActive) ctx.drawImage(bgCanvas, 0, 0, out.width, out.height);
+    ctx.drawImage(glCanvas, 0, 0, out.width, out.height);
+    sendToFlutter('photo_data:' + out.toDataURL('image/png'));
+    return true;
+  } catch (e) {
+    sendToFlutter('vrm_error:Capture:' + (e?.message || e));
+    return false;
+  }
+};
+
+// ===== 桌宠：去掉背景，只留她站在桌面上 =====
+// 镜头退到能看到全身，背景画布藏起来（页面本来就是透明底）。她在画面里占的范围随时告诉外面，
+// 那以外的地方点下去落到后面的窗口。
+// 每帧由 animate 调用（window._petFrame），不在桌宠里时为 null。
+let _petView = null, _petBoxText = '', _petBoxAt = 0;
+const _petPoint = new THREE.Vector3();
+const PET_BONES = ['head','hips','leftHand','rightHand','leftLowerArm','rightLowerArm',
+  'leftUpperArm','rightUpperArm','leftFoot','rightFoot','leftLowerLeg','rightLowerLeg'];
+
+function _framePet() {
+  _dragHeight = null;
+  const head = currentVrm?.humanoid?.getNormalizedBoneNode('head');
+  if (!head) return;
+  // 头骨在下巴的高度，头顶、发饰大约再高出 18%
+  const height = head.getWorldPosition(_petPoint).y * 1.18;
+  const distance = height * 1.1 / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+  controls.minDistance = distance * 0.7;
+  controls.maxDistance = distance * 1.3;
+  controls.target.set(0, height * 0.49, 0);
+  camera.position.set(0, height * 0.56, distance);
+  controls.update();
+}
+
+function _reportPetBox() {
+  const now = performance.now();
+  const bones = currentVrm?.humanoid;
+  if (!bones || now - _petBoxAt < 200) return;
+  _petBoxAt = now;
+  let left = 1, right = -1, top = -1, bottom = 1;
+  for (const name of PET_BONES) {
+    const node = bones.getNormalizedBoneNode(name);
+    if (!node) continue;
+    node.getWorldPosition(_petPoint).project(camera);
+    left = Math.min(left, _petPoint.x); right = Math.max(right, _petPoint.x);
+    top = Math.max(top, _petPoint.y); bottom = Math.min(bottom, _petPoint.y);
+  }
+  if (right < left) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  // 骨头在身体中间：四周留出头顶、头发和衣服的宽度
+  const tall = (top - bottom) / 2 * h, pad = tall * 0.07;
+  const x = (left + 1) / 2 * w - pad, y = (1 - top) / 2 * h - tall * 0.17;
+  const box = [x, y, (right - left) / 2 * w + pad * 2, tall * 1.2]
+    .map(v => Math.round(v / 6) * 6).join(',');
+  if (box !== _petBoxText) { _petBoxText = box; sendToFlutter('petbox:' + box); }
+}
+
+window.setPetView = on => {
+  const canvas = document.getElementById('bg-canvas');
+  if (on) {
+    _petView = _petView || {
+      position: camera.position.clone(), target: controls.target.clone(),
+      min: controls.minDistance, max: controls.maxDistance,
+    };
+    canvas.style.visibility = 'hidden';
+    _petBoxText = '';
+    _framePet();
+    window._petFrame = _reportPetBox;
+    // 桌宠只有她自己、站着：从房间里出来，站好以后再按站着的身高取景
+    if (_roomActive) void _enterRoom(false).then(() => { if (_petView) _framePet(); });
+  } else if (_petView) {
+    canvas.style.visibility = '';
+    controls.minDistance = _petView.min; controls.maxDistance = _petView.max;
+    controls.target.copy(_petView.target); camera.position.copy(_petView.position);
+    controls.update();
+    _petView = null;
+    window._petFrame = null;
+    if (roomScene?.ready) void _enterRoom(true);
+  }
+};
 
 // Send ready message after page is fully loaded
 function sendReady() {
@@ -1305,6 +2426,12 @@ if (document.readyState === 'complete') {
   var mouthNames = window.LipSync.NAMES;
   var audioEl = null, audioCtx = null, analyser = null, mediaSrc = null;
   var waveform = null, spectrumDb = null;
+  var speechGain = null, speechVolume = 1;
+  // How loud she talks: lowered while you work or study.
+  window.setSpeechVolume = function(value) {
+    speechVolume = Math.max(0, Math.min(1, value));
+    if (speechGain) speechGain.gain.setTargetAtTime(speechVolume, audioCtx.currentTime, 0.08);
+  };
   var emptyWaveform = new Float32Array(0), emptySpectrum = new Float32Array(0);
   var ownsMouth = false;
   var session = 0;
@@ -1398,10 +2525,18 @@ if (document.readyState === 'complete') {
     analyser.fftSize = 1024;
     // Smoothing belongs to the driver; avoid a second, hidden layer of FFT lag.
     analyser.smoothingTimeConstant = 0;
-    analyser.connect(audioCtx.destination);
+    // Volume sits after the analyser, so a quieter voice moves the mouth just the same.
+    speechGain = audioCtx.createGain();
+    speechGain.gain.value = speechVolume;
+    analyser.connect(speechGain);
+    speechGain.connect(audioCtx.destination);
     waveform = new Float32Array(analyser.fftSize);
     spectrumDb = new Float32Array(analyser.frequencyBinCount);
   }
+
+  // How much speech to hold before the first word, in seconds. Grows after a
+  // reply that ran dry (slow network) and eases back once replies play through.
+  var CUSHION_MIN = 0.65, CUSHION_MAX = 1.3, cushion = CUSHION_MIN;
 
   // Raw 16-bit little-endian mono PCM streamed over HTTP: every chunk is queued
   // back to back on the audio clock as it arrives, so the first words play as
@@ -1412,7 +2547,7 @@ if (document.readyState === 'complete') {
     var ticket = session;
     ownsMouth = true;
     setSpeaking(true);
-    var state = { sources: [], nextTime: 0, started: false, done: false, reader: null };
+    var state = { sources: [], nextTime: 0, started: false, done: false, rebuffering: false, reader: null };
     pcm = state;
     function finished() {
       if (pcm !== state || ticket !== session) return;
@@ -1422,14 +2557,24 @@ if (document.readyState === 'complete') {
       // Keep mouth ownership while it releases; updateLipSync hands it back.
     }
     function schedule(samples) {
+      var now = audioCtx.currentTime;
+      var recoveredGap = false;
+      if (!state.started || state.nextTime === 0) {
+        state.nextTime = now + 0.10;
+      } else if (state.nextTime < now + 0.005) {
+        // Real starvation/underrun: restart cleanly ahead with a 5ms ramp so no click occurs.
+        state.nextTime = now + 0.06;
+        recoveredGap = true;
+      }
+      if (recoveredGap && samples.length > 0) {
+        var ramp = Math.min(samples.length, Math.round(rate * 0.005));
+        for (var r = 0; r < ramp; r++) samples[r] *= r / ramp;
+      }
       var buffer = audioCtx.createBuffer(1, samples.length, rate);
       buffer.copyToChannel(samples, 0);
       var source = audioCtx.createBufferSource();
       source.buffer = buffer;
       source.connect(analyser);
-      var now = audioCtx.currentTime;
-      // A small lead absorbs scheduling jitter; after a network gap restart just ahead of now.
-      if (state.nextTime < now + 0.02) state.nextTime = now + 0.05;
       source.start(state.nextTime);
       state.nextTime += buffer.duration;
       state.sources.push(source);
@@ -1456,10 +2601,25 @@ if (document.readyState === 'complete') {
       if (!response.ok || !response.body) throw new Error('HTTP ' + response.status);
       var reader = response.body.getReader();
       state.reader = reader;
-      var minSamples = Math.round(rate * 0.06);
+      var initialSamples = Math.round(rate * cushion), stalls = 0;
+      var minSamples = Math.round(rate * 0.18);
+      // One longer pause beats a word cut up twice: wait for enough to finish the phrase.
+      var rebufferSamples = Math.round(rate * 0.85);
       var pending = [], pendingSamples = 0, carry = -1;
-      function flush() {
+      function flush(force) {
         if (!pendingSamples) return;
+        if (!force && state.started) {
+          if (state.rebuffering) {
+            if (pendingSamples < rebufferSamples) return;
+            state.rebuffering = false;
+          } else if (state.nextTime > 0 && state.nextTime < audioCtx.currentTime + 0.005) {
+            state.rebuffering = true;
+            if (++stalls > 1) rebufferSamples = Math.round(rate * 1.4);
+            cushion = Math.min(CUSHION_MAX, cushion + 0.25);
+            if (pendingSamples < rebufferSamples) return;
+            state.rebuffering = false;
+          }
+        }
         var samples = new Float32Array(pendingSamples), offset = 0;
         pending.forEach(function(part) { samples.set(part, offset); offset += part.length; });
         pending = [];
@@ -1486,10 +2646,14 @@ if (document.readyState === 'complete') {
         for (var i = 0; i < count; i++) part[i] = view.getInt16(i * 2, true) / 32768;
         pending.push(part);
         pendingSamples += count;
-        if (pendingSamples >= minSamples) flush();
+        var threshold = !state.started
+          ? initialSamples
+          : (state.rebuffering ? rebufferSamples : minSamples);
+        if (pendingSamples >= threshold) flush(false);
       }
-      flush();
+      flush(true);
       state.done = true;
+      if (!stalls) cushion = Math.max(CUSHION_MIN, cushion - 0.1);
       if (state.sources.length === 0) finished();
     } catch (error) {
       if (ticket !== session || pcm !== state) return;

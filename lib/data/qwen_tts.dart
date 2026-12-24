@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/character.dart';
+import 'llm_provider.dart' show qwenFreeTierMessage;
 import 'speech_engine.dart';
 import 'storage_service.dart';
 import 'voice_profiles.dart';
@@ -142,6 +143,7 @@ class QwenSpeechSession implements SpeechSession {
   }
 
   static String _friendlyError(String code, String message) {
+    if (code.contains('FreeTierOnly')) return qwenFreeTierMessage;
     if (message.contains('voice') || message.contains('411')) {
       return '这个音色暂时用不了，请在设置里重新生成音色';
     }
@@ -262,12 +264,20 @@ class QwenTts implements SpeechEngine {
     this.wsUrl = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference',
     this.autoIterations = 2,
     this.cleanupDelay = const Duration(seconds: 30),
+    this.modelId = model,
   })  : _apiKey = apiKey,
         _client = client ?? http.Client(),
         _connector = connector ??
             ((url, headers) => WebSocket.connect(url, headers: headers));
 
   static const model = 'qwen-audio-3.1-tts-flash';
+
+  /// 精品音色版：音质更好，贵一些。
+  static const plusModel = 'qwen-audio-3.1-tts-plus';
+
+  /// 这个实例用的模型。专属音色和模型绑定（官方：后续合成必须使用同一模型），
+  /// 所以两个模型各记各的音色。
+  final String modelId;
 
   /// 专属音色创建失败时临时顶上的系统音色（官方音色列表里的“龙安欢”）。
   static const fallbackVoice = 'longanhuan_v3.1';
@@ -304,7 +314,7 @@ class QwenTts implements SpeechEngine {
   final Map<String, Future<String>> _pendingVoices = {};
 
   @override
-  String get id => 'qwen';
+  String get id => modelId == plusModel ? 'qwen_plus' : 'qwen';
 
   @override
   bool get available => _apiKey().trim().isNotEmpty;
@@ -321,7 +331,9 @@ class QwenTts implements SpeechEngine {
 
   // ---------------------------------------------------------------- 音色
 
-  static String _cacheKey(String characterId) => 'qwen_voice_v1:$characterId';
+  String _cacheKey(String characterId) => modelId == plusModel
+      ? 'qwen_plus_voice_v1:$characterId'
+      : 'qwen_voice_v1:$characterId';
 
   static String _fnv(String text) {
     var hash = 0x811c9dc5;
@@ -418,6 +430,51 @@ class QwenTts implements SpeechEngine {
     }
   }
 
+  // 下面四个给实时语音（QwenRealtimeTts）用：它的音色要先设计、再复刻到实时模型上。
+
+  /// 按 [profile] 设计一次音色，只要试听录音（WAV），设计出来的音色本身随后删掉。
+  /// 复刻要求录音不短于 10 秒，所以把这个角色会说的几句话连起来念。
+  Future<Uint8List> designSample(VoiceProfile profile, String prefix) async {
+    var text = profile.designText ?? profile.lines.join();
+    if (text.length < 60) text = '$text我在这儿呢，今天过得怎么样？慢慢跟我说，我都想听。';
+    if (text.length > 200) text = text.substring(0, 200);
+    final created = await _createVoice(profile, prefix,
+        previewText: text, timeout: const Duration(seconds: 120));
+    unawaited(_deleteVoices([created.voiceId]));
+    final preview = created.preview;
+    if (preview == null) throw const QwenTtsException('音色创建失败，请稍后重试');
+    return preview;
+  }
+
+  /// 用一段录音给 [targetModel] 复刻音色，返回音色 ID。[mime] 是录音的格式。
+  Future<String> cloneVoice(
+      Uint8List sample, String targetModel, String prefix,
+      {String mime = 'audio/wav'}) async {
+    final data = await _customization({
+      'model': 'voice-enrollment',
+      'input': {
+        'action': 'create_voice',
+        'target_model': targetModel,
+        'prefix': prefix,
+        'audio': 'data:$mime;base64,${base64Encode(sample)}',
+        'language_hints': ['zh'],
+      },
+    });
+    final output = data['output'];
+    final voiceId = output is Map ? output['voice_id'] : null;
+    if (voiceId is! String || voiceId.isEmpty) {
+      throw const QwenTtsException('音色创建失败，请稍后重试');
+    }
+    return voiceId;
+  }
+
+  /// 账号里给 [targetModel] 复刻过、能用的音色。
+  Future<List<String>> clonedVoices(String targetModel, String prefix) =>
+      _listVoices(prefix, start: '$targetModel-$prefix-');
+
+  Future<void> deleteVoices(Iterable<String> voiceIds) =>
+      _deleteVoices(voiceIds);
+
   Future<void> _deleteVoices(Iterable<String> voiceIds) async {
     for (final voiceId in voiceIds) {
       try {
@@ -483,7 +540,7 @@ class QwenTts implements SpeechEngine {
   }
 
   Future<List<String>> _listVoices(String prefix,
-      {bool onlyUsable = true}) async {
+      {bool onlyUsable = true, String? start}) async {
     final data = await _customization({
       'model': 'voice-enrollment',
       'input': {
@@ -499,26 +556,29 @@ class QwenTts implements SpeechEngine {
       for (final item in list)
         if (item is Map &&
             item['voice_id'] is String &&
-            (item['voice_id'] as String).startsWith('$model-vd-$prefix-') &&
+            (item['voice_id'] as String)
+                .startsWith(start ?? '$modelId-vd-$prefix-') &&
             (!onlyUsable || item['status'] == 'OK'))
           item['voice_id'] as String,
     ];
   }
 
   Future<({String voiceId, Uint8List? preview})> _createVoice(
-      VoiceProfile profile, String prefix) async {
+      VoiceProfile profile, String prefix,
+      {String? previewText,
+      Duration timeout = const Duration(seconds: 40)}) async {
     final data = await _customization({
       'model': 'voice-enrollment',
       'input': {
         'action': 'create_voice',
-        'target_model': model,
+        'target_model': modelId,
         'voice_prompt': profile.prompt,
-        'preview_text': profile.previewText,
+        'preview_text': previewText ?? profile.previewText,
         'prefix': prefix,
         'language_hints': ['zh'],
       },
       'parameters': {'sample_rate': 24000, 'response_format': 'wav'},
-    });
+    }, timeout: timeout);
     final output = data['output'];
     final voiceId = output is Map ? output['voice_id'] : null;
     if (voiceId is! String || voiceId.isEmpty) {
@@ -538,7 +598,8 @@ class QwenTts implements SpeechEngine {
     return (voiceId: voiceId, preview: preview);
   }
 
-  Future<Map<String, dynamic>> _customization(Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> _customization(Map<String, dynamic> body,
+      {Duration timeout = const Duration(seconds: 40)}) async {
     final key = _apiKey().trim();
     if (key.isEmpty) throw const QwenTtsException('请在设置中填写阿里云百炼 API Key');
     final http.Response response;
@@ -552,12 +613,14 @@ class QwenTts implements SpeechEngine {
             },
             body: jsonEncode(body),
           )
-          .timeout(const Duration(seconds: 40));
+          .timeout(timeout);
     } on TimeoutException {
       throw const QwenTtsException('音色服务响应超时，请重试');
     } on http.ClientException {
       throw const QwenTtsException('连不上音色服务，请检查网络');
     } on SocketException {
+      throw const QwenTtsException('连不上音色服务，请检查网络');
+    } on HandshakeException {
       throw const QwenTtsException('连不上音色服务，请检查网络');
     }
     if (response.statusCode == 401 || response.statusCode == 403) {
@@ -652,7 +715,7 @@ class QwenTts implements SpeechEngine {
       'task_group': 'audio',
       'task': 'tts',
       'function': 'SpeechSynthesizer',
-      'model': model,
+      'model': modelId,
       'parameters': {
         'text_type': 'PlainText',
         'voice': voice,

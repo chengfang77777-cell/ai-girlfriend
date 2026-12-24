@@ -60,11 +60,18 @@ class JsonObjectSplitter {
 typedef DoubaoSynthesizer = Future<void> Function(
     String text, void Function(List<int> audio) onAudio, bool Function() stop);
 
-/// 第一段话写到逗号、已经有这么多个能念的字时就先送去合成，不等整句写完。
-const doubaoFirstClauseChars = 6;
+/// 第一段话写到逗号、已经有这么多个能念的字时就先送去合成，提供更充足的首段缓冲，避免紧接下一句前断档。
+const doubaoFirstClauseChars = 10;
+
+class _DoubaoPrefetch {
+  final List<List<int>> chunks = [];
+  bool forwardToAudio = false;
+  Object? error;
+  late final Future<void> future;
+}
 
 /// 豆包语音的一句话。单向流式接口要一次交齐整段文字，所以这里按句子攒文字：
-/// 凑够一句就发一次请求，音频按顺序接在同一条流里。
+/// 当前段在合成或播放时，在后台提前预取下一整句，消除句间卡顿并严格按序输出。
 class DoubaoSpeechSession implements SpeechSession {
   DoubaoSpeechSession(this._synthesize);
 
@@ -76,6 +83,8 @@ class DoubaoSpeechSession implements SpeechSession {
   bool _finished = false;
   bool _closed = false;
   bool _working = false;
+  bool _prefetchScheduled = false;
+  _DoubaoPrefetch? _prefetch;
 
   static final _sentenceEnd = RegExp(r'[。！？!?…～；;\n]');
   static final _clauseEnd = RegExp(r'[，,、：:]');
@@ -95,7 +104,11 @@ class DoubaoSpeechSession implements SpeechSession {
     if (_closed || _finished || text.isEmpty) return;
     _buffer.write(text);
     _cut(all: false);
-    unawaited(_pump());
+    if (_working) {
+      _schedulePrefetch();
+    } else {
+      unawaited(_pump());
+    }
   }
 
   @override
@@ -103,7 +116,42 @@ class DoubaoSpeechSession implements SpeechSession {
     if (_closed || _finished) return;
     _finished = true;
     _cut(all: true);
-    unawaited(_pump());
+    if (_working) {
+      _schedulePrefetch();
+    } else {
+      unawaited(_pump());
+    }
+  }
+
+  void _schedulePrefetch() {
+    if (!_working ||
+        _closed ||
+        _prefetch != null ||
+        _queue.isEmpty ||
+        _prefetchScheduled) {
+      return;
+    }
+    _prefetchScheduled = true;
+    // Defer via microtask so synchronous batches in the same turn coalesce into one request.
+    scheduleMicrotask(() {
+      _prefetchScheduled = false;
+      if (!_working || _closed || _prefetch != null || _queue.isEmpty) return;
+      final text = _queue.join();
+      _queue.clear();
+      final task = _DoubaoPrefetch();
+      _prefetch = task;
+      task.future = _synthesize(text, (audio) {
+        if (_closed) return;
+        if (task.forwardToAudio) {
+          if (!_ready.isCompleted) _ready.complete();
+          _audio.add(audio);
+        } else {
+          task.chunks.add(audio);
+        }
+      }, () => _closed).catchError((Object error) {
+        task.error = error;
+      });
+    });
   }
 
   /// 把攒够的整句从缓冲里切出来排队；[all] 为 true 时剩下的半句也一起送。
@@ -140,7 +188,23 @@ class DoubaoSpeechSession implements SpeechSession {
     if (_working || _closed) return;
     _working = true;
     try {
-      while (_queue.isNotEmpty && !_closed) {
+      while (!_closed && (_queue.isNotEmpty || _prefetch != null)) {
+        final prefetched = _prefetch;
+        if (prefetched != null) {
+          _prefetch = null;
+          // If more sentences queued while prefetched was running, overlap the next one now.
+          if (_queue.isNotEmpty) _schedulePrefetch();
+          for (final chunk in prefetched.chunks) {
+            if (_closed) break;
+            if (!_ready.isCompleted) _ready.complete();
+            _audio.add(chunk);
+          }
+          prefetched.chunks.clear();
+          prefetched.forwardToAudio = true;
+          await prefetched.future;
+          if (prefetched.error != null) throw prefetched.error!;
+          continue;
+        }
         // 等上一段合成的工夫里又攒了几句：合成一次发出去
         final text = _queue.join();
         _queue.clear();
@@ -160,7 +224,7 @@ class DoubaoSpeechSession implements SpeechSession {
     } finally {
       _working = false;
     }
-    if (_finished && _queue.isEmpty) _close();
+    if (_finished && _queue.isEmpty && _prefetch == null) _close();
   }
 
   void _close({Object? error, bool silent = false}) {
@@ -375,14 +439,12 @@ class DoubaoTts implements SpeechEngine {
   }
 
   Iterable<String> _otherCharacters(Character character) {
+    final ids = <String>{...VoiceProfiles.presets.keys};
     try {
-      return storage
-          .getAllCharacters()
-          .map((c) => c.id)
-          .where((id) => id != character.id);
-    } catch (_) {
-      return VoiceProfiles.presets.keys.where((id) => id != character.id);
-    }
+      ids.addAll(storage.getAllCharacters().map((c) => c.id));
+    } catch (_) {}
+    ids.remove(character.id);
+    return ids;
   }
 
   /// 取这个角色的音色：设计过就直接用；有空槽位就按声音描述设计一个；

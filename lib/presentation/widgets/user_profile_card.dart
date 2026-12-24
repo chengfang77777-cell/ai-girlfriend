@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme.dart';
 import '../../data/user_profile.dart';
+import '../../domain/background_provider.dart';
 import '../../domain/character_provider.dart';
 
 /// 设置页的「关于你」：名字、她怎么叫你、生日、在一起的日子。
@@ -85,6 +86,8 @@ class _UserProfileCardState extends ConsumerState<UserProfileCard> {
     await draft.save(storage);
     if (!mounted) return;
     setState(() => _saved = UserProfile.load(storage));
+    // 今天正好是生日、纪念日的话，房间马上布置起来
+    ref.invalidate(roomFestivalProvider);
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('已保存，她下一句话就知道了'),
         behavior: SnackBarBehavior.floating));
@@ -178,7 +181,7 @@ class _UserProfileCardState extends ConsumerState<UserProfileCard> {
                 : Column(children: [name, const SizedBox(height: 12), nickname]);
           }),
           const SizedBox(height: 18),
-          const Text('你的生日',
+          Text('你的生日',
               style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
           const SizedBox(height: 8),
           Row(children: [
@@ -215,7 +218,7 @@ class _UserProfileCardState extends ConsumerState<UserProfileCard> {
                     onChanged: (day) => _birthdayDay = day)),
           ]),
           const SizedBox(height: 18),
-          const Text('你们在一起的那一天',
+          Text('你们在一起的那一天',
               style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
           const SizedBox(height: 8),
           Row(children: [

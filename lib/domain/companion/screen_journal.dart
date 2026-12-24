@@ -8,7 +8,7 @@ class JournalEntry {
     this.private = false,
   });
 
-  final DateTime time;
+  DateTime time;
 
   /// 进程名（小写，带 .exe）
   final String app;
@@ -64,6 +64,11 @@ class ScreenJournal {
     'telegram.exe': 'Telegram',
     'steam.exe': 'Steam',
     'steamwebhelper.exe': 'Steam',
+    'r5apex.exe': 'Apex Legends',
+    'r5apex_dx12.exe': 'Apex Legends',
+    'league of legends.exe': '英雄联盟',
+    'cs2.exe': 'CS2',
+    'dota2.exe': 'Dota 2',
     'blender.exe': 'Blender',
     'photoshop.exe': 'Photoshop',
     'cloudmusic.exe': '网易云音乐',
@@ -110,6 +115,7 @@ class ScreenJournal {
     if (cleanNote.isEmpty) return;
     final last = latest;
     if (last != null && last.app == app && last.note == null) {
+      last.time = now;
       last.note = cleanNote;
       return;
     }
@@ -139,18 +145,42 @@ class ScreenJournal {
     return buffer.toString();
   }
 
+  static String _ageText(DateTime now, DateTime time) {
+    final sec = now.difference(time).inSeconds;
+    if (sec <= 5) return '刚刚';
+    if (sec < 60) return '$sec秒前';
+    final min = sec ~/ 60;
+    return '$min分钟前';
+  }
+
   /// 渲染成提示词里的几行文字，只取最近 [window] 内的最多 [max] 条。
-  String render(DateTime now,
-      {Duration window = const Duration(minutes: 30), int max = 8}) {
-    final recent = _entries
+  ///
+  /// [showAge] 为 true 时附加相对时间（如 `刚刚` / `18秒前`），避免把旧画面当此刻；
+  /// [latestAppOnly] 为 true 时仅保留当前最新前台应用段的记录，防止切应用串台。
+  String render(
+    DateTime now, {
+    Duration window = const Duration(minutes: 30),
+    int max = 8,
+    bool showAge = false,
+    bool latestAppOnly = false,
+  }) {
+    var recent = _entries
         .where((entry) => now.difference(entry.time) <= window)
         .toList();
     if (recent.isEmpty) return '';
+    if (latestAppOnly) {
+      final latestApp = recent.last.app;
+      recent = recent.where((entry) => entry.app == latestApp).toList();
+      if (recent.isEmpty) return '';
+    }
     final shown =
         recent.length > max ? recent.sublist(recent.length - max) : recent;
-    return shown
-        .map((entry) => '- ${_clock(entry.time)} ${describe(entry)}')
-        .join('\n');
+    return shown.map((entry) {
+      final stamp = showAge
+          ? '${_clock(entry.time)}（${_ageText(now, entry.time)}）'
+          : _clock(entry.time);
+      return '- $stamp ${describe(entry)}';
+    }).join('\n');
   }
 
   /// 给记忆整理用的当天概览：每个应用一条，带最近一次的画面描述。

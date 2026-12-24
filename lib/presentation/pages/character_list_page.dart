@@ -1,11 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme.dart';
+import '../../data/backup_service.dart';
 import '../../models/character.dart';
 import '../../models/character_names.dart';
 import '../../domain/character_provider.dart';
 import '../../domain/chat_provider.dart';
+import '../../domain/data_safety.dart';
 import '../widgets/character_card.dart';
+import '../widgets/character_portrait.dart';
+import '../widgets/confirm_dialog.dart';
+import '../widgets/page_route.dart';
 import 'character_create_page.dart';
 
 class CharacterListPage extends ConsumerWidget {
@@ -15,67 +20,42 @@ class CharacterListPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final allCharacters = ref.watch(allCharactersProvider);
     final currentId = ref.watch(currentCharacterIdProvider);
+    ref.watch(messageRefreshProvider);
     final presets = allCharacters.where((c) => c.isPreset).toList();
     final custom = allCharacters.where((c) => !c.isPreset).toList();
 
     return Scaffold(
-      appBar: AppBar(title: const Text('角色管理')),
+      appBar: AppBar(
+        title: const Text('她们'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 20),
+            child: FilledButton.icon(
+              onPressed: () => Navigator.of(context)
+                  .push(softRoute(const CharacterCreatePage())),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('创建新角色'),
+            ),
+          ),
+        ],
+      ),
       body: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1120),
+          constraints: const BoxConstraints(maxWidth: 1160),
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 40),
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 40),
             children: [
-              Text('找到合拍的陪伴',
-                  style: Theme.of(context).textTheme.headlineMedium),
-              const SizedBox(height: 8),
-              const Text('选择熟悉的她，或为一段新的对话创造专属角色。',
-                  style: TextStyle(color: AppTheme.textSecondary)),
-              const SizedBox(height: 28),
-              _sectionTitle(context, '预设角色', presets.length),
-              const SizedBox(height: 16),
-              _characterGrid(context, ref, presets, currentId),
-              const SizedBox(height: 32),
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 20,
-                runSpacing: 12,
-                children: [
-                  _sectionTitle(context, '自定义角色', custom.length),
-                  FilledButton.icon(
-                    onPressed: () =>
-                        Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => const CharacterCreatePage(),
-                    )),
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('创建新角色'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              if (custom.isEmpty)
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 24, vertical: 36),
-                    child: Column(
-                      children: [
-                        const Icon(Icons.person_add_alt_1_outlined, size: 32),
-                        const SizedBox(height: 16),
-                        Text('还没有自定义角色',
-                            style: Theme.of(context).textTheme.titleMedium),
-                        const SizedBox(height: 8),
-                        const Text('从名字、性格和声音开始，创造你期待的陪伴。',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: AppTheme.textSecondary)),
-                      ],
-                    ),
-                  ),
-                )
-              else
+              // 自己创造的排在前面：它们才是你特意花过心思的
+              if (custom.isNotEmpty) ...[
+                _sectionTitle(context, '你创造的', custom.length),
+                const SizedBox(height: 14),
                 _characterGrid(context, ref, custom, currentId),
+                const SizedBox(height: 32),
+                _sectionTitle(context, '预设角色', presets.length),
+                const SizedBox(height: 14),
+              ],
+              _characterGrid(context, ref, presets, currentId),
             ],
           ),
         ),
@@ -92,102 +72,93 @@ class CharacterListPage extends ConsumerWidget {
               ?.copyWith(fontWeight: FontWeight.w600)),
       const SizedBox(width: 10),
       Text('$count',
-          style: const TextStyle(color: AppTheme.textSecondary, fontSize: 13)),
+          style: TextStyle(color: AppTheme.textSecondary, fontSize: 13)),
     ]);
+  }
+
+  /// 卡片上那行“上次聊到哪”。
+  String? _lastLineOf(WidgetRef ref, String characterId) {
+    final messages = ref.read(storageServiceProvider).getMessages(characterId);
+    if (messages.isEmpty) return null;
+    final last = messages.last;
+    final text = last.content.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return last.isUser ? '你：$text' : text;
+  }
+
+  void _choose(BuildContext context, WidgetRef ref, Character character) {
+    ref.read(currentCharacterIdProvider.notifier).state = character.id;
+    ref.read(messageRefreshProvider.notifier).state++;
+    Navigator.of(context).pop();
   }
 
   Widget _characterGrid(BuildContext context, WidgetRef ref,
       List<Character> characters, String? currentId) {
     if (characters.isEmpty) return const Text('暂无预设角色');
     return LayoutBuilder(builder: (context, constraints) {
-      final columns = (constraints.maxWidth / 250).floor().clamp(1, 4);
-      final width = (constraints.maxWidth - (columns - 1) * 16) / columns;
+      final columns = (constraints.maxWidth / 240).floor().clamp(1, 4);
+      final width = (constraints.maxWidth - (columns - 1) * 18) / columns;
       return Wrap(
-        spacing: 16,
-        runSpacing: 16,
-        children: characters
-            .map((character) => SizedBox(
-                  width: width,
-                  child: CharacterCard(
-                    name: CharacterNames.nameOf(character),
-                    role: CharacterNames.roleOf(character),
-                    age: character.age,
-                    personalityTags: character.personalityTags
-                        .map((tag) => PersonalityTag(label: tag))
-                        .toList(),
-                    isSelected: character.id == currentId,
-                    onTap: () {
-                      ref.read(currentCharacterIdProvider.notifier).state =
-                          character.id;
-                      ref.read(messageRefreshProvider.notifier).state++;
-                      Navigator.of(context).pop();
-                    },
-                    onEdit: character.isPreset
-                        ? null
-                        : () => Navigator.of(context).push(
-                              MaterialPageRoute(
-                                  builder: (_) => CharacterCreatePage(
-                                      editingCharacter: character)),
-                            ),
-                    onDelete: character.isPreset
-                        ? null
-                        : () => _showDeleteConfirmation(
-                              context,
-                              ref,
-                              character.id,
-                              character.name,
-                            ),
-                    onClearChat: () async {
-                      await ref
-                          .read(chatNotifierProvider.notifier)
-                          .clearChat(character.id);
-                      ref.read(messageRefreshProvider.notifier).state++;
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                              content: Text('已清除与「${character.name}」的聊天记录')),
-                        );
-                      }
-                    },
-                  ),
-                ))
-            .toList(),
+        spacing: 18,
+        runSpacing: 18,
+        children: [
+          for (final character in characters)
+            SizedBox(
+              width: width,
+              child: CharacterCard(
+                name: CharacterNames.nameOf(character),
+                role: CharacterNames.roleOf(character),
+                age: character.age,
+                model: CharacterPortrait.modelOf(character),
+                lastLine: _lastLineOf(ref, character.id),
+                personalityTags: character.personalityTags
+                    .map((tag) => PersonalityTag(label: tag))
+                    .toList(),
+                isSelected: character.id == currentId,
+                onTap: () => _choose(context, ref, character),
+                onEdit: character.isPreset
+                    ? null
+                    : () => Navigator.of(context).push(softRoute(
+                        CharacterCreatePage(editingCharacter: character))),
+                onDelete: character.isPreset
+                    ? null
+                    : () => _delete(context, ref, character),
+                onClearChat: () => _clearChat(context, ref, character),
+              ),
+            ),
+        ],
       );
     });
   }
 
-  void _showDeleteConfirmation(
-    BuildContext context,
-    WidgetRef ref,
-    String characterId,
-    String characterName,
-  ) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除角色'),
-        content: Text('确定要删除角色"$characterName"吗？\n该角色的所有聊天记录也将被删除。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () {
-              ref
-                  .read(characterNotifierProvider.notifier)
-                  .deleteCharacter(characterId);
-              // If deleted character was current, clear selection
-              if (ref.read(currentCharacterIdProvider) == characterId) {
-                ref.read(currentCharacterIdProvider.notifier).state = null;
-              }
-              Navigator.of(ctx).pop();
-            },
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
-    );
+  Future<void> _clearChat(
+      BuildContext context, WidgetRef ref, Character character) async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    await backupNow(container, BackupReason.beforeClear);
+    await container.read(chatNotifierProvider.notifier).clearChat(character.id);
+    container.read(messageRefreshProvider.notifier).state++;
+    messenger.showSnackBar(SnackBar(
+        content: Text('已清除与「${CharacterNames.nameOf(character)}」的聊天记录')));
+  }
+
+  Future<void> _delete(
+      BuildContext context, WidgetRef ref, Character character) async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final confirmed = await confirmAction(context,
+        title: '删除角色',
+        message:
+            '确定要删除「${character.name}」吗？和她的聊天记录也会一起删除。\n删除前会自动备份一份，可以在「设置 - 数据」里恢复。',
+        confirmLabel: '删除',
+        danger: true);
+    if (!confirmed) return;
+    await backupNow(container, BackupReason.beforeClear);
+    await container
+        .read(characterNotifierProvider.notifier)
+        .deleteCharacter(character.id);
+    // 删掉的正好是当前角色：换回第一个，主页不至于空着
+    if (container.read(currentCharacterIdProvider) == character.id) {
+      final next = container.read(allCharactersProvider).firstOrNull?.id;
+      container.read(currentCharacterIdProvider.notifier).state = next;
+    }
   }
 }

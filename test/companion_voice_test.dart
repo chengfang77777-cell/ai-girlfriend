@@ -198,6 +198,42 @@ void main() {
       expect(bridge.micStops, 1, reason: '不用时关掉麦克风');
     });
 
+    test('一句话里停顿、按键松开：先把听到的交出去；接着说会再交一次', () async {
+      final likely = <String>[];
+      final streaming = _PartialRecognizer()
+        ..script(['晚上', '晚上吃', '晚上吃', '晚上吃火锅', '晚上吃火锅', '晚上吃火锅'], '晚上吃火锅。');
+      voice.dispose();
+      voice = VoiceInput(
+        bridge: bridge,
+        recognizer: () => streaming,
+        onText: (text) async => heard.add(text),
+        onError: errors.add,
+        onLikelyDone: likely.add,
+        isSpeaking: () => herTurn,
+        isBusy: () => herTurn || herBusy,
+        canListen: () => canListen,
+      );
+      await voice.setOpenMic(true);
+      Future<void> feed(int amplitude, int count) async {
+        for (var i = 0; i < count; i++) {
+          bridge.mic.add(pcmChunk(amplitude));
+          await pumpEventQueue();
+        }
+      }
+
+      await feed(5000, 6);
+      await feed(50, 2);
+      expect(likely, isEmpty, reason: '才停了 0.2 秒');
+      await feed(50, 1);
+      expect(likely, hasLength(1));
+      expect(likely.single, startsWith('晚上'));
+      await feed(5000, 6);
+      await feed(50, 10);
+      expect(likely, hasLength(2), reason: '接着说了新的，再想一次');
+      expect(likely.last, '晚上吃火锅');
+      expect(heard, ['晚上吃火锅。']);
+    });
+
     test('误触（按得太短）不发请求', () async {
       await voice.pushStart();
       bridge.mic.add(pcmChunk(4000));

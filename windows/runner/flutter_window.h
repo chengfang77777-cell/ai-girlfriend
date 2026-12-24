@@ -26,6 +26,9 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  // The window was maximized when the app was last closed.
+  bool start_maximized_ = false;
+
   // The project to run.
   flutter::DartProject project_;
 

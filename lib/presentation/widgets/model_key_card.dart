@@ -23,6 +23,14 @@ class ModelOption {
   /// 密钥归属的平台（见 [LlmProvider.vendorNames]）
   final String vendor;
 
+  /// 「自动（免费优先）」：不属于哪家平台，密钥在选具体模型时填。
+  const ModelOption.auto(this.description)
+      : id = LlmProvider.autoId,
+        name = '自动（免费优先）',
+        vendor = '';
+
+  bool get isAuto => id == LlmProvider.autoId;
+
   factory ModelOption.of(LlmProvider provider) => ModelOption(
         id: provider.id,
         name: provider.name,
@@ -111,7 +119,8 @@ class _ModelKeyCardState extends ConsumerState<ModelKeyCard> {
   /// 把输入框换成当前模型那家平台实际在用的密钥：这个用途下存过的优先，
   /// 没存过就显示沿用的那把（状态行会说明它是从哪儿来的）。
   void _load() {
-    _controller.text = _keys.read(widget.role, _option.vendor);
+    _controller.text =
+        _option.isAuto ? '' : _keys.read(widget.role, _option.vendor);
   }
 
   Future<void> _save() async {
@@ -132,7 +141,10 @@ class _ModelKeyCardState extends ConsumerState<ModelKeyCard> {
     final typed = _controller.text.trim();
     final key =
         typed.isNotEmpty ? typed : _keys.read(widget.role, _option.vendor);
-    if (key.isEmpty) {
+    final allowEmpty = _option.isAuto ||
+        _option.id == LlmProvider.customChatId ||
+        _option.id == LlmProvider.customVisionId;
+    if (key.isEmpty && !allowEmpty) {
       setState(() => _testResult = '还没有填密钥');
       return;
     }
@@ -155,6 +167,9 @@ class _ModelKeyCardState extends ConsumerState<ModelKeyCard> {
 
   /// 状态行：密钥是这里填的、沿用的，还是没有。
   ({String text, bool ok}) _status() {
+    if (_option.isAuto) {
+      return (text: '密钥沿用已经填过的；要补填，先在上面选那个模型', ok: true);
+    }
     final typed = _controller.text.trim();
     final resolved = _keys.resolve(widget.role, _option.vendor);
     if (typed != resolved.key) return (text: '有改动，点「保存」后生效', ok: false);
@@ -220,7 +235,8 @@ class _ModelKeyCardState extends ConsumerState<ModelKeyCard> {
             ),
             const SizedBox(height: 6),
             Text(option.description, style: noteStyle),
-            const SizedBox(height: 16),
+            if (!option.isAuto) ...[
+              const SizedBox(height: 16),
             TextField(
               controller: _controller,
               obscureText: _obscure,
@@ -237,6 +253,7 @@ class _ModelKeyCardState extends ConsumerState<ModelKeyCard> {
                 ),
               ),
             ),
+            ],
             const SizedBox(height: 12),
             Row(children: [
               Container(
@@ -267,8 +284,10 @@ class _ModelKeyCardState extends ConsumerState<ModelKeyCard> {
                       : const Text('测试连接'),
                 ),
               ],
-              const SizedBox(width: 8),
-              FilledButton.tonal(onPressed: _save, child: const Text('保存')),
+              if (!option.isAuto) ...[
+                const SizedBox(width: 8),
+                FilledButton.tonal(onPressed: _save, child: const Text('保存')),
+              ],
             ]),
             if (_testResult != null) ...[
               const SizedBox(height: 8),

@@ -55,7 +55,7 @@ Future<void> main() async {
   }
 
   try {
-    await storage.init();
+    await storage.init(keyDirectoryProvider: () async => temp);
     await storage.setSetting(AppConstants.autoPlayKey, false);
     for (final (index, role, text) in [
       (0, 'user', '今天有点累，想在这里待一会儿。'),

@@ -66,7 +66,7 @@ void main() {
           .lookCloser(fakeJpeg(1733, 975), question: '右下角是什么');
       expect(imageUrl().containsKey('detail'), isFalse);
       expect(LlmProvider.deepseek.fineCapturePixels, 1300 * 1300);
-      expect(LlmProvider.glmFlash.fineCapturePixels,
+      expect(LlmProvider.qwenMax.fineCapturePixels,
           LlmProvider.fallbackImagePixels);
     });
 

@@ -1,5 +1,7 @@
 import 'package:ai_girlfriend/data/api_keys.dart';
 import 'package:ai_girlfriend/data/llm_provider.dart';
+import 'package:ai_girlfriend/data/speech_recognizer.dart';
+import 'package:ai_girlfriend/data/storage_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'companion_fakes.dart';
@@ -17,10 +19,10 @@ void main() {
     test('每个用途、每家平台各存一格：换模型再换回来，密钥还在', () async {
       await keys.save(ModelRole.chat, 'deepseek', ' ds-key ');
       await keys.save(ModelRole.chat, 'ark', 'ark-chat');
-      await keys.save(ModelRole.vision, 'zhipu', 'glm-key');
+      await keys.save(ModelRole.vision, 'dashscope', 'bl-key');
       expect(keys.own(ModelRole.chat, 'deepseek'), 'ds-key');
       expect(keys.own(ModelRole.chat, 'ark'), 'ark-chat');
-      expect(keys.own(ModelRole.vision, 'zhipu'), 'glm-key');
+      expect(keys.own(ModelRole.vision, 'dashscope'), 'bl-key');
       expect(keys.own(ModelRole.vision, 'deepseek'), '');
       expect(storage.values['apikey.chat.deepseek'], 'ds-key');
     });
@@ -48,21 +50,22 @@ void main() {
       expect(keys.read(ModelRole.tts, 'dashscope'), 'old-bailian');
       expect(keys.read(ModelRole.asr, 'mimo'), 'old-mimo');
       expect(keys.has('mimo'), isTrue);
-      expect(keys.has('zhipu'), isFalse);
-      expect(keys.resolve(ModelRole.vision, 'zhipu').isEmpty, isTrue);
+      expect(keys.has('ark'), isFalse);
+      expect(keys.resolve(ModelRole.vision, 'ark').isEmpty, isTrue);
     });
   });
 
   group('模型目录', () {
     test('语言模型和识图模型各有各的清单，模型名与官方文档一致', () {
-      expect(LlmProvider.chatModels.map((p) => p.id),
-          ['deepseek', 'ark_evolving', 'mimo']);
+      expect(LlmProvider.chatModels.map((p) => p.model), [
+        'deepseek-v4.1-flash-1214',
+        'doubao-seed-2-2-turbo-261215',
+        'mimo-v2.6-flash',
+        'deepseek-flash',
+      ]);
       expect(LlmProvider.visionModels.map((p) => p.model), [
         'doubao-seed-2-1-lite-260915',
-        'deepseek-flash',
-        'doubao-seed-2-1-turbo-260628',
-        'doubao-seed-evolving',
-        'glm-4.6v-flash',
+        'deepseek-v4.1-flash-1214',
         'mimo-v2.6-flash',
       ]);
       for (final provider in LlmProvider.visionModels) {
@@ -73,23 +76,40 @@ void main() {
       expect(LlmProvider.chatModels.every((p) => p.supportsChat), isTrue);
       expect(LlmProvider.arkLite.baseUrl,
           'https://ark.cn-beijing.volces.com/api/v3');
-      expect(LlmProvider.glmFlash.baseUrl,
-          'https://open.bigmodel.cn/api/paas/v4');
-      expect(LlmProvider.arkLite.vendor, LlmProvider.arkEvolving.vendor);
-      expect(LlmProvider.visionFromId('ark_turbo'), LlmProvider.arkTurbo);
+      // 智谱已经去掉：以前选过它的，回到默认的识图模型
+      expect(LlmProvider.visionFromId('glm_46v_flash'), isNull);
+      expect(LlmProvider.vendorNames.containsKey('zhipu'), isFalse);
+      // 百炼关思考的写法和别家不一样
+      expect(LlmProvider.qwen35b.thinkingOffBody, {'enable_thinking': false});
+      expect(LlmProvider.deepseek.thinkingOffBody, {
+        'thinking': {'type': 'disabled'}
+      });
+      expect(LlmProvider.arkLite.vendor, LlmProvider.arkTurbo22.vendor);
+      // 只在「自动」里用的，不能单独选
+      expect(LlmProvider.visionFromId('ark_turbo'), isNull);
       expect(LlmProvider.visionFromId(null), isNull);
       // 只能看图的模型不会被当成语言模型
       expect(LlmProvider.fromId('ark_lite').id, 'deepseek');
     });
 
-    test('没选过识图模型时：挑推荐顺序里第一个有密钥的', () {
-      LlmProvider pick(Set<String> vendors) =>
-          LlmProvider.defaultVision(vendors.contains);
-      expect(pick({'ark', 'deepseek', 'mimo'}), LlmProvider.arkLite);
-      expect(pick({'deepseek', 'mimo'}), LlmProvider.deepseek);
-      expect(pick({'zhipu', 'mimo'}), LlmProvider.glmFlash);
-      expect(pick({'mimo'}), LlmProvider.mimo);
-      expect(pick({}), LlmProvider.arkLite);
+    test('去掉的智谱密钥仍然按密钥对待，不会被导出', () {
+      expect(StorageService.isSecretKey('zhipu_api_key'), isTrue);
+      expect(StorageService.isSecretKey('apikey.vision.zhipu'), isTrue);
+    });
+
+    test('没选过语音输入时：挑第一个填了密钥的；选过就按选的', () {
+      String pick(String? saved, Set<String> vendors) =>
+          AsrEngines.resolve(saved, vendors.contains, (_) => true);
+      expect(pick(null, {'doubao_speech', 'dashscope'}), AsrEngines.doubao);
+      expect(pick(null, {'dashscope', 'mimo'}), AsrEngines.paraformer);
+      expect(pick(null, {'mimo'}), AsrEngines.mimo);
+      expect(pick(null, {}), AsrEngines.mimo);
+      expect(pick(AsrEngines.mimo, {'doubao_speech'}), AsrEngines.mimo);
+      expect(pick('gone', {'dashscope'}), AsrEngines.paraformer);
+      // 免费额度都用完了：用 MiMo
+      expect(
+          AsrEngines.resolve(LlmProvider.autoId, (_) => true, (_) => false),
+          AsrEngines.mimo);
     });
   });
 }

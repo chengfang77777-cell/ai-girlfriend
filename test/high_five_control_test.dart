@@ -89,7 +89,7 @@ void main() {
     await mount(tester, onStart: () async => false);
     await tester.tap(find.text('击个掌'));
     await tester.pump();
-    expect(find.text('请等角色准备好再试'), findsOneWidget);
+    expect(find.text('她现在腾不出手，等一下再试'), findsOneWidget);
     expect(find.text('击个掌'), findsOneWidget);
   });
 

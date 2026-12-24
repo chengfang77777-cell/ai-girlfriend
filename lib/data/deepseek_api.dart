@@ -1,11 +1,49 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HttpClient;
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:flutter/foundation.dart';
 import '../core/constants.dart';
+import '../domain/companion/companion_tools.dart';
 import '../models/character.dart';
 import '../models/message.dart';
 import 'llm_provider.dart';
+
+/// 这一轮请求的特别要求（游戏、看剧陪伴用：要快、要准，不要被旧话带偏）。
+class ReplyTuning {
+  const ReplyTuning({
+    this.imageNote,
+    this.historyLimit,
+    this.historyWindow,
+    this.temperature,
+    this.maxTokens,
+  });
+
+  /// 每张图分别是什么，和你的话写在一起
+  final String? imageNote;
+
+  /// 最多带几条以前的聊天，以及多久以前的就不带了
+  final int? historyLimit;
+  final Duration? historyWindow;
+
+  final double? temperature;
+  final int? maxTokens;
+
+  List<Message> trim(List<Message> history, DateTime now) {
+    final window = historyWindow;
+    final recent = window == null
+        ? history
+        : [
+            for (final m in history)
+              if (now.difference(m.timestamp) <= window) m
+          ];
+    final limit = historyLimit;
+    return limit == null || recent.length <= limit
+        ? recent
+        : recent.sublist(recent.length - limit);
+  }
+}
 
 /// OpenAI 兼容 Chat API 封装（默认 DeepSeek，可通过 [provider] 切换到小米 MiMo）
 ///
@@ -44,10 +82,34 @@ class DeepSeekApi {
     int maxRetries = 3,
     Duration? baseTimeout,
     this.onUsage,
-  })  : _client = client ?? http.Client(),
+  })  : _client = client ??
+            IOClient(HttpClient()..idleTimeout = _connectionIdle),
         _maxRetries = maxRetries,
         _baseTimeout =
             baseTimeout ?? Duration(seconds: AppConstants.apiTimeout);
+
+  /// 空闲的连接留这么久：默认只留 15 秒，聊天的间隔往往更长，每句话都要重新握手。
+  static const _connectionIdle = Duration(seconds: 75);
+  DateTime? _lastRequestAt;
+
+  /// 你开始打字、开始说话时调用：先把连接建好，等会儿那句话少等一次握手。
+  /// 只取一次模型列表，不产生用量；失败不要紧。
+  Future<void> warmUp() async {
+    final last = _lastRequestAt;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(seconds: 60)) {
+      return;
+    }
+    _lastRequestAt = DateTime.now();
+    try {
+      final response = await _client.send(
+          http.Request('GET', Uri.parse('${provider.baseUrl}/models'))
+            ..headers.addAll(_buildHeaders()));
+      await response.stream.drain<void>();
+    } catch (error) {
+      debugPrint('Model warm-up failed: $error');
+    }
+  }
 
   /// 当前供应商能不能看图
   bool get supportsVision => provider.supportsVision;
@@ -73,39 +135,80 @@ class DeepSeekApi {
 
   /// 发送消息到AI，返回结构化回复
   ///
-  /// [imageJpeg] 不为空且供应商支持看图时，会把这张截图和用户的话一起发给模型。
+  /// [imageJpeg] / [images] 不为空且供应商支持看图时，会把截图和用户的话一起发给模型。
   Future<Map<String, String>> sendMessage({
     required Character character,
     required List<Message> history,
     required String userMessage,
     String? additionalSystemPrompt,
     Uint8List? imageJpeg,
+    List<Uint8List>? images,
     void Function(String delta)? onReplyDelta,
     void Function(String? emotion, String? action)? onMeta,
+    CancelToken? cancelToken,
+    ReplyTuning? tuning,
   }) async {
     _validateInput(character, userMessage);
     _resetCounterIfNeeded();
+    _lastRequestAt = DateTime.now();
 
     final url = Uri.parse(_buildApiUrl());
     final messages = _buildMessages(
-        character, history, userMessage, additionalSystemPrompt,
-        imageJpeg: imageJpeg);
-    final requestBody = _buildRequestBody(messages);
+        character,
+        tuning?.trim(history, DateTime.now()) ?? history,
+        userMessage,
+        additionalSystemPrompt,
+        imageJpeg: imageJpeg,
+        images: images,
+        imageNote: tuning?.imageNote);
+    final requestBody = _buildRequestBody(messages,
+        maxTokens: tuning?.maxTokens, temperature: tuning?.temperature);
 
     Map<String, String> result;
     int attempt = 0;
+
+    final lately = [
+      for (final m in history.reversed.where((m) => m.role == 'assistant').take(3))
+        m.content,
+    ];
 
     // 流式：一边收一边把 reply 里的字交出去（用来边写边读）。只试一次；
     // 还没交出任何字就失败时，退回下面普通的整段请求。
     if (onReplyDelta != null) {
       var emitted = false;
+      // 最近用称呼开过头：开头那几个字先扣住，看清是不是又一样
+      final calls = {
+        for (final line in lately)
+          if (_openingCall.firstMatch(line)?.group(1) case final call?) call,
+      };
+      StringBuffer? opening = calls.isEmpty ? null : StringBuffer();
+      void release() {
+        final held = opening;
+        opening = null;
+        if (held == null || held.isEmpty) return;
+        final text = dropRepeatedCall(held.toString(), lately);
+        if (text.isEmpty) return;
+        emitted = true;
+        onReplyDelta(text);
+      }
+
       try {
         result = await _executeStreamRequest(
             url,
             requestBody,
             (delta) {
-              emitted = true;
-              onReplyDelta(delta);
+              final held = opening;
+              if (held == null) {
+                emitted = true;
+                onReplyDelta(delta);
+                return;
+              }
+              held.write(delta);
+              final text = held.toString();
+              // 还可能是同一个称呼就接着等，不可能了马上放出去
+              final maybe = calls.any((call) =>
+                  '$call，'.startsWith(text) || '$call,'.startsWith(text));
+              if (!maybe) release();
             },
             // 表情按最终会用的结果交出去（只取决于模型给的值和你这句话），
             // 免得说到一半又被事后修正换一次脸
@@ -114,14 +217,19 @@ class DeepSeekApi {
                 : (emotion, action) => onMeta(
                     _correctEmotionWithContext(
                         emotion ?? 'neutral', userMessage),
-                    _sanitizeAction(action)));
+                    _sanitizeAction(action)),
+            cancelToken: cancelToken);
+        release();
         _requestCount++;
-        return _postProcess(result, userMessage);
+        return _postProcess(result, userMessage, lately);
+      } on CancelledException {
+        rethrow;
       } on ApiRequestException {
         // 密钥不对、请求被拒绝：换成整段请求再试也一样，直接报出去
         _errorCount++;
         rethrow;
       } catch (error) {
+        if (cancelToken?.isCancelled ?? false) throw const CancelledException();
         _errorCount++;
         debugPrint('Streaming request failed: $error');
         if (emitted) rethrow;
@@ -129,11 +237,12 @@ class DeepSeekApi {
     }
 
     while (attempt < _maxRetries) {
+      if (cancelToken?.isCancelled ?? false) throw const CancelledException();
       attempt++;
       try {
         result = await _executeRequest(url, requestBody, attempt);
         _requestCount++;
-        return _postProcess(result, userMessage);
+        return _postProcess(result, userMessage, lately);
       } on ApiRequestException {
         _errorCount++;
         rethrow;
@@ -159,9 +268,10 @@ class DeepSeekApi {
   }
 
   Map<String, String> _postProcess(
-      Map<String, String> result, String userMessage) {
+      Map<String, String> result, String userMessage, List<String> lately) {
     // 后处理：限制括号动作描写数量，避免长篇大论式的动作戏
-    result['reply'] = _limitBracketActions(result['reply'] ?? '');
+    result['reply'] = _limitBracketActions(
+        dropRepeatedCall(result['reply'] ?? '', lately));
     // 根据用户消息修正emotion（用户说难过时AI不应该开心）
     result['emotion'] = _correctEmotionWithContext(
         result['emotion'] ?? 'neutral', userMessage);
@@ -181,9 +291,11 @@ class DeepSeekApi {
     Uri url,
     Map<String, dynamic> requestBody,
     void Function(String delta) onDelta,
-    void Function(String? emotion, String? action)? onMeta,
-  ) async {
+    void Function(String? emotion, String? action)? onMeta, {
+    CancelToken? cancelToken,
+  }) async {
     for (;;) {
+      if (cancelToken?.isCancelled ?? false) throw const CancelledException();
       final withUsage = _streamUsageAccepted;
       final request = http.Request('POST', url)
         ..headers.addAll(_buildHeaders())
@@ -193,6 +305,11 @@ class DeepSeekApi {
           if (withUsage) 'stream_options': {'include_usage': true},
         });
       final response = await _client.send(request).timeout(_baseTimeout);
+      if (cancelToken?.isCancelled ?? false) {
+        // 不要了：把连接断开，别让它在后台接着写
+        unawaited(response.stream.listen(null).cancel());
+        throw const CancelledException();
+      }
       if (response.statusCode != 200) {
         final body = await response.stream.bytesToString();
         if (response.statusCode == 400 && withUsage) {
@@ -200,7 +317,8 @@ class DeepSeekApi {
           continue;
         }
         if (response.statusCode == 401 || response.statusCode == 403) {
-          throw ApiRequestException('API认证失败，请检查API Key',
+          throw ApiRequestException(
+              authFailureMessage(body),
               statusCode: response.statusCode);
         }
         throw http.ClientException(
@@ -214,6 +332,7 @@ class DeepSeekApi {
           .transform(const LineSplitter())
           .timeout(_baseTimeout);
       await for (final line in lines) {
+        if (cancelToken?.isCancelled ?? false) throw const CancelledException();
         if (!line.startsWith('data:')) continue;
         final payload = line.substring(5).trim();
         if (payload.isEmpty || payload == '[DONE]') continue;
@@ -270,12 +389,16 @@ class DeepSeekApi {
     required String reason,
     List<String> recentLines = const [],
     Uint8List? imageJpeg,
+    List<Uint8List>? images,
     bool seesScreen = true,
     bool insist = false,
     bool touch = false,
+    ReplyTuning? tuning,
   }) async {
     _resetCounterIfNeeded();
+    final trouble = touch ? null : recentTrouble(history, DateTime.now());
     final rules = [
+      '必须完全贴合你自己的人设性格、称呼和口癖说话，展现你独特的魅力与活人感，绝不要像通用客服那样平淡客套。',
       if (touch) ...[
         '只说一句，20字以内。',
         '按你的性格对这个动作做出反应：害羞、撒娇、嗔怪、开心都可以，别讲道理，也别问我在干嘛。',
@@ -288,6 +411,13 @@ class DeepSeekApi {
           '可以接着我们最近聊的说（隔了很久的就别接了），也可以只是关心我一句。'
               '你现在看不到我的屏幕，别提屏幕上的事。',
       ],
+      if (!touch)
+        '先看我们最近几句在聊什么、我是什么心情，接着那个说；别突然换成不相干的话题，也别每次都提节日、天气。',
+      if (trouble != null)
+        '我刚跟你说过「$trouble」，这件事还没过去：这时候开口就关心这件事，或者安静地陪一句；'
+            '不聊节日、吃喝玩乐这些轻松的，不开玩笑，emotion 不用 happy。'
+            '你要是还没有主动再问过我一次，这次就问，speak 填 true；已经问过了就别反复追问。',
+      if (!touch) '直接说话，别用名字或称呼开头。',
       if (insist)
         '这次要开口，speak 填 true。'
       else
@@ -297,7 +427,7 @@ class DeepSeekApi {
     final prompt = StringBuffer()
       ..writeln(situation.trim())
       ..writeln()
-      ..writeln(touch ? '=== 我刚刚碰了你一下 ===' : '=== 现在是你主动开口的时机 ===')
+      ..writeln(touch ? '=== 我刚刚跟你互动了一下 ===' : '=== 现在是你主动开口的时机 ===')
       ..writeln(touch
           ? '我没有说话。$reason'
           : '我没有跟你说话，是你自己想找我说句话。起因：$reason')
@@ -316,18 +446,26 @@ class DeepSeekApi {
     final recent =
         history.length > 12 ? history.sublist(history.length - 12) : history;
     final messages = _buildMessages(
-        character, recent, proactiveUserTurn, prompt.toString(),
-        imageJpeg: imageJpeg);
-    final body = _buildRequestBody(messages, maxTokens: 400);
+        character,
+        tuning?.trim(recent, DateTime.now()) ?? recent,
+        proactiveUserTurn,
+        prompt.toString(),
+        imageJpeg: imageJpeg,
+        images: images,
+        imageNote: tuning?.imageNote);
+    final body = _buildRequestBody(messages,
+        maxTokens: tuning?.maxTokens ?? 400, temperature: tuning?.temperature);
     final raw = await _postRaw(Uri.parse(_buildApiUrl()), body, 1);
     _requestCount++;
     final result = _parseResponse(raw);
     final speak = _parseSpeak(raw);
-    final reply = _limitBracketActions(result['reply'] ?? '');
+    final reply = dropRepeatedCall(
+        _limitBracketActions(result['reply'] ?? ''), recentLines);
     return {
       'speak': speak && reply.trim().isNotEmpty ? 'true' : 'false',
       'reply': reply,
-      'emotion': _correctEmotion(reply, result['emotion'] ?? 'neutral'),
+      'emotion': _correctEmotionWithContext(
+          result['emotion'] ?? 'neutral', trouble ?? ''),
       'action': _resolveAction(result['action'] ?? 'talk', reply, ''),
     };
   }
@@ -341,10 +479,9 @@ class DeepSeekApi {
     if (!provider.supportsVision) return null;
     final ask = detailed
         ? '用两三句话、总共不超过120字的中文说明我正在做什么，'
-            '并写出画面上关键的文字和数字（比如血量、比分、击杀提示、报错信息、标题）；'
+            '按「当前画面 + 关键数字/文字（血量护甲、剩余小队、击杀伤害、报错行号或对话标题）+ 刚发生的动作」客观写出；'
             '看不清的不要猜。'
-        : '用一句不超过40字的中文说明我正在做什么（什么应用、什么内容、'
-            '有没有值得注意的状态，比如游戏输赢、代码报错、视频主题）。';
+        : '用一句不超过50字的中文客观记录当前核心状态（应用/游戏、具体界面事件、明确可见的血量/比分/报错关键词），看不清的不要猜。';
     final text = await completeText(
       messages: [
         {
@@ -360,7 +497,7 @@ class DeepSeekApi {
               'text': '这是我电脑屏幕的截图${hint.trim().isEmpty ? '' : '，前台窗口是：$hint'}。'
                   '$ask'
                   '不要评价，不要抄录账号、密码、聊天原文等隐私内容，'
-                  '灰色的矩形是被遮住的窗口，忽略它。'
+                  '纯灰的矩形是她自己的窗口，忽略它。'
                   '${detailed ? '只输出这段话。' : '只输出这一句话。'}',
             },
           ],
@@ -396,7 +533,7 @@ class DeepSeekApi {
                   '先找到我说的那块地方（我提到的位置、窗口、按钮、文字、行号；没说位置就找和问题最相关的部分），'
                   '再针对我的问题具体回答：那里显示的是什么，上面的文字、数字、报错照原样写出来（太长就写关键部分），'
                   '能看出来的结论也写上。看不清或找不到就直说，不要猜。'
-                  '不要抄录密码、验证码、银行卡号这类敏感信息。灰色的矩形是被遮住的窗口，忽略它。'
+                  '不要抄录密码、验证码、银行卡号这类敏感信息。纯灰的矩形是她自己的窗口，忽略它。'
                   '用不超过300字的中文回答，只输出回答本身。',
             },
           ],
@@ -427,9 +564,7 @@ class DeepSeekApi {
     body[provider.useMaxCompletionTokens
         ? 'max_completion_tokens'
         : 'max_tokens'] = maxTokens;
-    if (provider.disableThinking) {
-      body['thinking'] = {'type': 'disabled'};
-    }
+    body.addAll(provider.thinkingOffBody);
     final raw = await _postRaw(Uri.parse(_buildApiUrl()), body, 1);
     _requestCount++;
     final data = jsonDecode(raw) as Map<String, dynamic>;
@@ -532,6 +667,8 @@ class DeepSeekApi {
     String userMessage,
     String? additionalSystemPrompt, {
     Uint8List? imageJpeg,
+    List<Uint8List>? images,
+    String? imageNote,
   }) {
     final messages = <Map<String, dynamic>>[];
 
@@ -586,14 +723,26 @@ class DeepSeekApi {
       messages.add({'role': 'system', 'content': modeContext});
     }
 
-    // 当前用户消息；带截图时改用内容块数组（仅支持看图的供应商）
-    final image = provider.supportsVision ? imageJpeg : null;
+    // 当前用户消息；带截图时改用内容块数组（仅支持看图的供应商），支持连续多帧按时间顺序输入
+    final frameList = <Uint8List>[
+      if (provider.supportsVision) ...[
+        if (images != null && images.isNotEmpty)
+          ...images.where((frame) => frame.isNotEmpty)
+        else if (imageJpeg != null && imageJpeg.isNotEmpty)
+          imageJpeg,
+      ],
+    ];
+    final userText = frameList.isNotEmpty && imageNote != null
+        ? '（$imageNote）\n$userMessage'
+        : frameList.length > 1
+        ? '（附带按时间从早到晚的最近 ${frameList.length} 帧屏幕画面，最后一张是此刻最新画面，请结合前后变化判断刚刚发生了什么）\n$userMessage'
+        : userMessage;
     messages.add({
       'role': 'user',
-      'content': image != null && image.isNotEmpty
+      'content': frameList.isNotEmpty
           ? [
-              _imagePart(image),
-              {'type': 'text', 'text': userMessage},
+              for (final frame in frameList) _imagePart(frame),
+              {'type': 'text', 'text': userText},
             ]
           : userMessage,
     });
@@ -613,11 +762,11 @@ class DeepSeekApi {
 
   /// 构建请求体（提示词内容对两家供应商完全一致）
   Map<String, dynamic> _buildRequestBody(List<Map<String, dynamic>> messages,
-      {int? maxTokens}) {
+      {int? maxTokens, double? temperature}) {
     final body = <String, dynamic>{
       'model': provider.model,
       'messages': messages,
-      'temperature': AppConstants.temperature,
+      'temperature': temperature ?? AppConstants.temperature,
       'response_format': {'type': 'json_object'},
     };
     // DeepSeek 使用 max_tokens；MiMo 官方示例使用 max_completion_tokens
@@ -625,9 +774,7 @@ class DeepSeekApi {
         ? 'max_completion_tokens'
         : 'max_tokens'] = maxTokens ?? AppConstants.maxTokens;
     // MiMo v2.6 默认开启深度思考：闲聊不需要，且会拖慢首句、吃掉输出额度
-    if (provider.disableThinking) {
-      body['thinking'] = {'type': 'disabled'};
-    }
+    body.addAll(provider.thinkingOffBody);
     return body;
   }
 
@@ -674,7 +821,8 @@ class DeepSeekApi {
       await Future.delayed(Duration(seconds: attempt * 5));
       throw http.ClientException('Rate limited', url);
     } else if (response.statusCode == 401 || response.statusCode == 403) {
-      throw ApiRequestException('API认证失败，请检查API Key',
+      throw ApiRequestException(
+          authFailureMessage(response.body),
           statusCode: response.statusCode);
     } else if (response.statusCode >= 500 || response.statusCode == 408) {
       throw http.ClientException('Server error: ${response.statusCode}', url);
@@ -707,11 +855,13 @@ class DeepSeekApi {
       'Accept': 'application/json',
       'User-Agent': 'AI-Girlfriend/1.0',
     };
-    // DeepSeek：Authorization: Bearer；MiMo：api-key
-    if (provider.useApiKeyHeader) {
-      headers['api-key'] = apiKey;
-    } else {
-      headers['Authorization'] = 'Bearer $apiKey';
+    if (apiKey.trim().isNotEmpty) {
+      // DeepSeek：Authorization: Bearer；MiMo：api-key；本地 Ollama 等允许空 Key 不发鉴权头
+      if (provider.useApiKeyHeader) {
+        headers['api-key'] = apiKey;
+      } else {
+        headers['Authorization'] = 'Bearer $apiKey';
+      }
     }
     return headers;
   }
@@ -721,6 +871,46 @@ class DeepSeekApi {
   static final _userLow = RegExp(r'(?<![不没别]|没有|不是|不算|不会)'
       r'(难过|伤心|难受|委屈|失望|崩溃|想哭|哭了|心累|好累|累死|太累|累坏|累瘫'
       r'|好烦|烦死|心烦|很烦|烦躁|糟透|太糟|不开心|不高兴|撑不住|受不了)');
+
+  /// 你在说一件沉重的事：家里人生病、想家、挨骂、分手、考砸……
+  static final _userTrouble = RegExp(r'(?<![不没别]|没有|不是|不算|不会)'
+      r'(想家|想我?爸|想我?妈|住院|生病|病了|做手术|去世|过世|分手|失恋|挂科|考砸|没考好'
+      r'|被[^，。！？]{0,6}骂|骂了我|被裁|丢了工作|撑不下去|熬不下去)');
+
+  /// 多久以内说过的沉重的事，她主动开口时还要放在心上。
+  static const troubleMemory = Duration(hours: 6);
+
+  /// 你最近说过、还没过去的一件沉重的事（原话）；没有时返回 null。
+  /// 说完它之后又明说没事了、好多了，就算过去了。
+  static String? recentTrouble(List<Message> history, DateTime now) {
+    for (final message in history.reversed.take(30)) {
+      if (now.difference(message.timestamp) > troubleMemory) return null;
+      if (message.role != 'user') continue;
+      if (_troubleOver.hasMatch(message.content)) return null;
+      if (_userTrouble.hasMatch(message.content) ||
+          _userLow.hasMatch(message.content)) {
+        final text = message.content.trim().replaceAll(RegExp(r'\s+'), ' ');
+        return text.length > 60 ? '${text.substring(0, 60)}…' : text;
+      }
+    }
+    return null;
+  }
+
+  static final _troubleOver =
+      RegExp(r'没事了|好多了|不难过了|不想家了|出院了|解决了|没那么难受|缓过来');
+
+  static final _openingCall =
+      RegExp(r'^\s*([^，,。！？!?…\s]{1,8})[，,]\s*(?=\S)');
+
+  /// 她刚用称呼开过头，这一句又用同一个开头时去掉它：连着几句都是“名字，……”听着像点名。
+  static String dropRepeatedCall(String reply, Iterable<String> recentLines) {
+    final match = _openingCall.firstMatch(reply);
+    if (match == null) return reply;
+    final call = match.group(1)!;
+    final repeated = recentLines.any((line) =>
+        RegExp('^\\s*${RegExp.escape(call)}[，,]').hasMatch(line));
+    return repeated ? reply.substring(match.end) : reply;
+  }
 
   /// 你在冲她发火、说伤人的话。“滚”只认单独成句或“给我滚”这类，不认“滚动”“摇滚”。
   static final _userHostile = RegExp(r'给我滚|滚开|滚蛋|滚远|滚吧|滚啊|滚出去'
@@ -737,6 +927,10 @@ class DeepSeekApi {
   String _correctEmotionWithContext(String emotion, String userMsg) {
     final value = _correctEmotion('', emotion);
     if (value == 'happy' && _userLow.hasMatch(userMsg)) return 'neutral';
+    if ((value == 'happy' || value == 'thankful') &&
+        _userTrouble.hasMatch(userMsg)) {
+      return 'neutral';
+    }
     if ((value == 'happy' || value == 'shy') &&
         _userHostile.hasMatch(userMsg)) {
       return 'angry';
@@ -766,7 +960,7 @@ class DeepSeekApi {
   /// 将AI返回的动作名收敛到受控词表，未知值一律回退为 'talk'（仅说话、不触发身体动作）
   String _sanitizeAction(String? action) {
     final a = (action ?? 'talk').trim().toLowerCase();
-    return allowedActions.contains(a) ? a : 'talk';
+    return allowedActions.contains(a) || roomActions.contains(a) ? a : 'talk';
   }
 
   /// 能触发的身体动作：talk（只说话）、happy / sad（带情绪的待机动作文件），其余都是
@@ -780,6 +974,12 @@ class DeepSeekApi {
     'nod', 'agree', 'think', 'shrug', 'laugh', 'blow_kiss', 'cheer', 'point', 'bow',
     'surprised', 'salute', 'explain', 'wave_bye', 'greeting', 'thankful', 'angry',
     'yawn', 'clap', 'clapping', 'refuse', 'shake_head',
+  };
+
+  /// 在自己房间里才做得出来的（见 room_sense.dart：她真的在房间里时才列给模型看，页面做不了就当没有）
+  static const roomActions = {
+    'pet_cat', 'look_out', 'stretch_arms', 'write_down', 'read_book', 'swirl_wine', 'water_plants',
+    'play_shuttle', 'play_phone', 'wind_magic', 'knead_dough', 'stir_bowl',
   };
 
   /// 解析最终使用的 action：
@@ -920,10 +1120,12 @@ class DeepSeekApi {
       final reply = (parsed['reply'] as String?) ?? content;
       final emotion =
           _correctEmotion(reply, (parsed['emotion'] as String?) ?? 'neutral');
+      final toolCall = CompanionToolParser.parse(parsed['tool']);
       return {
         'reply': reply,
         'emotion': emotion,
         'action': _sanitizeAction(parsed['action'] as String?),
+        if (toolCall != null) 'tool': jsonEncode(toolCall.toJson()),
       };
     } catch (_) {
       // Try to find a JSON object anywhere in the text
@@ -986,6 +1188,40 @@ class DeepSeekApi {
   /// 释放资源
   void dispose() {
     _client.close();
+  }
+}
+
+/// 用户主动中止当前正在流式输出的回复时抛出。
+class CancelledException implements Exception {
+  const CancelledException();
+  @override
+  String toString() => 'CancelledException: 已停止生成';
+}
+
+/// 轻量流式请求取消令牌：在聊天输入栏点击“停止生成”时触发。
+class CancelToken {
+  bool _cancelled = false;
+  final List<void Function()> _listeners = [];
+
+  bool get isCancelled => _cancelled;
+
+  void addListener(void Function() listener) {
+    if (_cancelled) {
+      listener();
+    } else {
+      _listeners.add(listener);
+    }
+  }
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    for (final fn in List<void Function()>.of(_listeners)) {
+      try {
+        fn();
+      } catch (_) {}
+    }
+    _listeners.clear();
   }
 }
 

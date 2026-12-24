@@ -124,7 +124,7 @@ class _StudyMusicControlsState extends State<StudyMusicControls> {
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
-          side: const BorderSide(color: AppTheme.border)),
+          side: BorderSide(color: AppTheme.border)),
       child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 8, 8, 6),
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -135,7 +135,7 @@ class _StudyMusicControlsState extends State<StudyMusicControls> {
                   decoration: BoxDecoration(
                       color: AppTheme.primarySoft,
                       borderRadius: BorderRadius.circular(12)),
-                  child: const Icon(Icons.music_note_rounded,
+                  child: Icon(Icons.music_note_rounded,
                       color: AppTheme.primaryColor, size: 21)),
               const SizedBox(width: 9),
               Expanded(
@@ -164,7 +164,7 @@ class _StudyMusicControlsState extends State<StudyMusicControls> {
                     child: Text(detail,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 11, color: AppTheme.textSecondary)))),
             Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               IconButton(
@@ -220,14 +220,14 @@ class _StudyMusicControlsState extends State<StudyMusicControls> {
                       width: 34,
                       child: Text(
                           state.canVolume ? '${(volume * 100).round()}%' : '—',
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 11, color: AppTheme.textSecondary))),
                 ])),
             SizedBox(
                 height: 32,
                 child: Row(children: [
                   Text(_time(position),
-                      style: const TextStyle(
+                      style: TextStyle(
                           fontSize: 11, color: AppTheme.textSecondary)),
                   Expanded(
                       child: Slider(
@@ -260,7 +260,7 @@ class _StudyMusicControlsState extends State<StudyMusicControls> {
                         : null,
                   )),
                   Text(state.duration > 0 ? _time(state.duration) : '--:--',
-                      style: const TextStyle(
+                      style: TextStyle(
                           fontSize: 11, color: AppTheme.textSecondary)),
                 ])),
           ])),

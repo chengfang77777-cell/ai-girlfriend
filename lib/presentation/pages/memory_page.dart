@@ -19,6 +19,8 @@ class MemoryPage extends ConsumerStatefulWidget {
 
 class _MemoryPageState extends ConsumerState<MemoryPage> {
   MemoryService get _memory => ref.read(companionControllerProvider).memory;
+  DateTime _diaryMonth = DateTime(DateTime.now().year, DateTime.now().month);
+  String? _selectedDiaryDay;
 
   static String _dateOf(int ms) {
     if (ms <= 0) return '';
@@ -31,8 +33,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
 
   void _notice(String text) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(text)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
   /// 加一条或改一条事实。[fact] 为 null 是新加。
@@ -161,7 +162,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
               child: const Text('取消')),
           TextButton(
               onPressed: () => Navigator.of(ctx).pop(true),
-              style: TextButton.styleFrom(foregroundColor: Colors.red),
+              style: TextButton.styleFrom(foregroundColor: AppTheme.angry),
               child: const Text('清除')),
         ],
       ),
@@ -177,19 +178,17 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
       padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
       child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
         Expanded(
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-              Text(title,
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 2),
-              Text(subtitle,
-                  style: const TextStyle(
-                      fontSize: 12.5, color: AppTheme.textSecondary)),
-            ])),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title,
+              style: Theme.of(context)
+                  .textTheme
+                  .titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 2),
+          Text(subtitle,
+              style: TextStyle(fontSize: 12.5, color: AppTheme.textSecondary)),
+        ])),
         if (trailing != null) trailing,
       ]),
     );
@@ -222,7 +221,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
           child: ListView(padding: const EdgeInsets.all(24), children: [
-            const Text('这些只存在这台电脑上。每个角色各记各的。',
+            Text('这些只存在这台电脑上。每个角色各记各的。',
                 style: TextStyle(color: AppTheme.textSecondary)),
             const SizedBox(height: 24),
 
@@ -236,14 +235,93 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                         history: ref
                             .read(storageServiceProvider)
                             .getMessages(character.id));
+                final milestone = MoodService.milestoneOf(feeling.closeness);
+                final progress =
+                    MoodService.nextMilestoneProgress(feeling.closeness);
                 return Card(
-                  child: ListTile(
-                    key: const ValueKey('memory-mood'),
-                    leading: const Icon(Icons.favorite_border_rounded),
-                    title: Text('现在：${MoodService.moodLabel(feeling)}'
-                        '${feeling.cause.isEmpty ? '' : '（${_fromYourSide(feeling.cause)}）'}'),
-                    subtitle: Text('亲密度：${MoodService.closenessLabel(feeling.closeness)}'
-                        ' · ${feeling.closeness.round()}/100（每天聊天、说好话、摸摸头会慢慢涨）'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ListTile(
+                        key: const ValueKey('memory-mood'),
+                        leading: const Icon(Icons.favorite_border_rounded),
+                        title: Text('现在：${MoodService.moodLabel(feeling)}'
+                            '${feeling.cause.isEmpty ? '' : '（${_fromYourSide(feeling.cause)}）'}'),
+                        subtitle: Text('亲密度：${MoodService.closenessLabel(feeling.closeness)}'
+                            ' · ${feeling.closeness.round()}/100（每天聊天、说好话、摸摸头会慢慢涨）'),
+                        trailing: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: colorScheme.primary.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            'Lv.${milestone.level} ${milestone.title}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: colorScheme.primary,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: LinearProgressIndicator(
+                                value: progress,
+                                minHeight: 6,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              milestone.level >= 5
+                                  ? '已达成最高羁绊 · ${milestone.perk}'
+                                  : '当前里程碑：${milestone.perk}',
+                              style: TextStyle(
+                                  fontSize: 12, color: AppTheme.textSecondary),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final m in MoodService.milestones)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: feeling.closeness >= m.minCloseness
+                                          ? colorScheme.primary
+                                              .withOpacity(0.12)
+                                          : Colors.black.withOpacity(0.04),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Text(
+                                      'Lv.${m.level} ${m.title}',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: feeling.closeness >= m.minCloseness
+                                            ? colorScheme.primary
+                                            : AppTheme.textSecondary,
+                                        fontWeight:
+                                            milestone.level == m.level
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 );
               }),
@@ -263,7 +341,8 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                       subtitle: Text('聊得多了她会自己整理；也可以在聊天里说“记住……”，或者点右上角加一条'))
                   : Column(children: [
                       for (final category in MemoryCategories.all)
-                        if (memory.facts.any((f) => f.category == category)) ...[
+                        if (memory.facts
+                            .any((f) => f.category == category)) ...[
                           Padding(
                             padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
                             child: Align(
@@ -286,7 +365,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                                   '${_dateOf(fact.createdMs)}记下',
                                 fact.pinned ? '你让她记的' : '她自己整理的',
                               ].join(' · ')),
-                              trailing: const Icon(Icons.edit_outlined,
+                              trailing: Icon(Icons.edit_outlined,
                                   size: 18, color: AppTheme.textSecondary),
                               onTap: () => _editFact(character.id, fact),
                             ),
@@ -355,25 +434,11 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
             ),
             const SizedBox(height: 24),
 
-            _heading('她的日记', '每次整理记忆时写一句，留最近两周'),
-            Card(
-              child: days.isEmpty
-                  ? const ListTile(title: Text('还没有'))
-                  : Column(children: [
-                      for (final day in days)
-                        ListTile(
-                          dense: true,
-                          leading: SizedBox(
-                              width: 52,
-                              child: Text(day.substring(5),
-                                  style: const TextStyle(
-                                      color: AppTheme.textSecondary))),
-                          title: Text(memory.diary[day]!,
-                              style:
-                                  const TextStyle(fontSize: 14.5, height: 1.5)),
-                        ),
-                    ]),
-            ),
+            _heading('她的日记', '每次整理记忆时写一句，点日历查看那天的心情记录'),
+            _buildDiaryCalendarCard(
+                days: days,
+                diary: memory.diary,
+                colorScheme: colorScheme),
             const SizedBox(height: 24),
 
             Card(
@@ -390,6 +455,148 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
             ),
             const SizedBox(height: 32),
           ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDiaryCalendarCard({
+    required List<String> days,
+    required Map<String, String> diary,
+    required ColorScheme colorScheme,
+  }) {
+    final activeDay = _selectedDiaryDay != null && diary.containsKey(_selectedDiaryDay)
+        ? _selectedDiaryDay
+        : (days.isNotEmpty ? days.first : null);
+    final firstOfMonth = DateTime(_diaryMonth.year, _diaryMonth.month, 1);
+    final daysInMonth = DateTime(_diaryMonth.year, _diaryMonth.month + 1, 0).day;
+    final leadingBlanks = firstOfMonth.weekday - 1; // Monday = 0
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Text(
+                  '${_diaryMonth.year}年${_diaryMonth.month}月',
+                  style: const TextStyle(
+                      fontSize: 15, fontWeight: FontWeight.w600),
+                ),
+                const Spacer(),
+                IconButton(
+                  tooltip: '上个月',
+                  icon: const Icon(Icons.chevron_left_rounded, size: 20),
+                  onPressed: () => setState(() {
+                    _diaryMonth = DateTime(
+                        _diaryMonth.year, _diaryMonth.month - 1, 1);
+                  }),
+                ),
+                IconButton(
+                  tooltip: '下个月',
+                  icon: const Icon(Icons.chevron_right_rounded, size: 20),
+                  onPressed: () => setState(() {
+                    _diaryMonth = DateTime(
+                        _diaryMonth.year, _diaryMonth.month + 1, 1);
+                  }),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                for (final w in ['一', '二', '三', '四', '五', '六', '日'])
+                  Expanded(
+                    child: Center(
+                      child: Text(w,
+                          style: TextStyle(
+                              fontSize: 11.5, color: AppTheme.textSecondary)),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: leadingBlanks + daysInMonth,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 7,
+                mainAxisSpacing: 4,
+                crossAxisSpacing: 4,
+                childAspectRatio: 1.15,
+              ),
+              itemBuilder: (context, idx) {
+                if (idx < leadingBlanks) return const SizedBox.shrink();
+                final dayNum = idx - leadingBlanks + 1;
+                final key = MemoryService.dateKey(
+                    DateTime(_diaryMonth.year, _diaryMonth.month, dayNum));
+                final hasEntry = diary.containsKey(key);
+                final selected = key == activeDay;
+                return InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: hasEntry
+                      ? () => setState(() => _selectedDiaryDay = key)
+                      : null,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? colorScheme.primary.withOpacity(0.16)
+                          : null,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          '$dayNum',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight:
+                                hasEntry ? FontWeight.w600 : FontWeight.normal,
+                            color: hasEntry
+                                ? colorScheme.primary
+                                : AppTheme.textSecondary,
+                          ),
+                        ),
+                        if (hasEntry)
+                          Container(
+                            margin: const EdgeInsets.only(top: 2),
+                            width: 4,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: colorScheme.primary,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+            const Divider(height: 20),
+            if (activeDay == null)
+              Padding(
+                padding: EdgeInsets.symmetric(vertical: 6),
+                child: Text('还没有日记记录',
+                    style: TextStyle(color: AppTheme.textSecondary)),
+              )
+            else ...[
+              Text(activeDay,
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.primary)),
+              const SizedBox(height: 4),
+              Text(
+                diary[activeDay]!,
+                style: const TextStyle(fontSize: 14.5, height: 1.55),
+              ),
+            ],
+          ],
         ),
       ),
     );

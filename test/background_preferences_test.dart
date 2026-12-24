@@ -54,11 +54,9 @@ void main() {
           currentCharacterProvider.overrideWithValue(null)
         ],
         child: MaterialApp(
-            theme: AppTheme.lightTheme, home: const SettingsPage())));
+            theme: AppTheme.lightTheme, home: const SettingsPage(initial: SettingsSection.look))));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-        find.byKey(const Key('background-motion')), 400,
-        scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.byKey(const Key('background-motion')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('background-motion')));
     await tester.pumpAndSettle();

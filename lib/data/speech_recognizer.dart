@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
+import 'free_quota.dart';
 import 'mimo_asr.dart';
 
 /// 一句话的识别：边说边送音频（16 kHz、单声道、16 位 PCM），说完拿到文字。
@@ -94,13 +95,17 @@ class _BatchSession implements RecognitionSession {
 /// 先用 [primary]（流式）识别；它出错时把这句话的音频整段交给 [fallback] 再识别一次。
 /// [primary] 连续出错几次后，这次运行里后面的话直接走 [fallback]，免得每句都多等一次失败。
 class FallbackRecognizer implements SpeechRecognizer {
-  FallbackRecognizer(this.primary, this.fallback, {this.onFallback});
+  FallbackRecognizer(this.primary, this.fallback,
+      {this.onFallback, this.onUsed});
 
   final SpeechRecognizer primary;
   final SpeechRecognizer fallback;
 
   /// 退回 [fallback] 时回调（写日志用），参数是 [primary] 的错误。
   final void Function(Object error)? onFallback;
+
+  /// 交给 [primary] 识别的一句话有多长（秒），记免费额度用。
+  final void Function(double seconds)? onUsed;
 
   int _primaryFailures = 0;
   static const _giveUpAfter = 3;
@@ -145,6 +150,7 @@ class _FallbackSession implements RecognitionSession {
   final FallbackRecognizer _owner;
   final RecognitionSession _primary;
   final BytesBuilder _audio = BytesBuilder(copy: true);
+  bool _counted = false;
 
   @override
   void addAudio(Uint8List pcm) {
@@ -152,8 +158,16 @@ class _FallbackSession implements RecognitionSession {
     _primary.addAudio(pcm);
   }
 
+  /// 16 kHz、单声道、16 位：每秒 32000 字节。
+  void _count() {
+    if (_counted) return;
+    _counted = true;
+    if (_audio.length > 0) _owner.onUsed?.call(_audio.length / 32000);
+  }
+
   @override
   Future<String> finish() async {
+    _count();
     try {
       final text = await _primary.finish();
       _owner._primarySucceeded();
@@ -171,6 +185,7 @@ class _FallbackSession implements RecognitionSession {
 
   @override
   void cancel() {
+    _count();
     _audio.clear();
     _primary.cancel();
   }
@@ -183,22 +198,43 @@ const asrUnavailableMessage = '语音识别需要先在设置的「语音输入�
 class AsrEngines {
   AsrEngines._();
   static const doubao = 'doubao';
+  static const paraformer = 'paraformer';
   static const mimo = 'mimo';
-  static const all = [doubao, mimo];
+  static const all = [doubao, paraformer, mimo];
+
+  /// 实际用哪个：选过就按选的；没选过或选了「自动」时，用第一个填了密钥、
+  /// 还有免费额度的，都没有时是 MiMo。
+  static String resolve(String? saved, bool Function(String vendor) hasKey,
+          bool Function(String quotaId) isFree) =>
+      all.contains(saved)
+          ? saved!
+          : FreeQuota.pick(
+                free: const [doubao, paraformer],
+                paid: const [mimo],
+                hasKey: (id) => hasKey(vendors[id]!),
+                isFree: (id) => isFree(quotaId(id)),
+              ) ??
+              mimo;
+
+  /// 在 [FreeQuota] 里的名字。
+  static String quotaId(String id) => 'asr.$id';
 
   static const names = {
     doubao: '豆包流式语音识别 2.0',
+    paraformer: 'Paraformer 流式语音识别（百炼）',
     mimo: '小米 MiMo 语音识别',
   };
 
   static const descriptions = {
-    doubao: '边说边识别，说完约半秒出字；出错时自动改用 MiMo',
+    doubao: '边说边识别，说完约半秒出字，认她的名字准；免费额度用完会扣费',
+    paraformer: '边说边识别，每月 1 号自动送 10 小时；认不了她的名字这类热词，出错时自动改用 MiMo',
     mimo: '说完整段上传，约 2 秒出字',
   };
 
   /// 密钥归属的平台
   static const vendors = {
     doubao: 'doubao_speech',
+    paraformer: 'dashscope',
     mimo: 'mimo',
   };
 }

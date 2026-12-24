@@ -4,6 +4,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "window_state.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -13,6 +14,16 @@ FlutterWindow::~FlutterWindow() {}
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
+  }
+
+  // Open where it was last time, before the first frame is drawn.
+  window_state::Placement placement;
+  if (window_state::LoadMain(&placement)) {
+    SetWindowPos(GetHandle(), nullptr, placement.rect.left, placement.rect.top,
+                 placement.rect.right - placement.rect.left,
+                 placement.rect.bottom - placement.rect.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    start_maximized_ = placement.maximized;
   }
 
   RECT frame = GetClientArea();
@@ -52,7 +63,11 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger(), GetHandle());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (start_maximized_) {
+      ShowWindow(GetHandle(), SW_SHOWMAXIMIZED);
+    } else {
+      this->Show();
+    }
   });
 
   // Flutter can complete the first frame before the "show window" callback is

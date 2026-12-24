@@ -727,22 +727,26 @@
       const from = Math.max(0, def.from || 0);
       const to = Math.min(def.to ?? src.duration, src.duration - 1e-3);
       const motion = [];
+      const lowerBody = new Set(['hips', 'leftUpperLeg', 'rightUpperLeg', 'leftLowerLeg', 'rightLowerLeg', 'leftFoot', 'rightFoot', 'leftToes', 'rightToes']
+        .map(n => h.getNormalizedBoneNode(n)).filter(Boolean));
       for (let r = 0; r < (def.repeat || 1); r++) {
         // 接着放下一遍时跳过和上一遍末尾重合的第一帧
         for (let t = from + (r > 0 ? 1 / fps : 0); t <= to + 1e-6; t += 1 / fps) {
           await breathe();
           mixer.setTime(t);
+          if (opts.seat) sitDown(nodes, hips, h.getNormalizedBoneNode('spine'), base, lowerBody);
           motion.push(capturePose(nodes, hips));
         }
       }
       mixer.stopAllAction();
       mixer.uncacheRoot(vrm.scene);
 
-      // 2. 先把整段排好（停一下 → 在关节角度里过渡到第一帧 → 动作 → 过渡回待机），每帧一个姿势
+      // 2. 先把整段排好（停一下 → 在关节角度里过渡到第一帧 → 动作 → 柔缓过渡回待机），每帧一个姿势
       const first = motion[0], last = motion[motion.length - 1];
-      const bridge = d => Math.min(0.9, Math.max(0.35, 0.3 + d / 200));
-      const inDur = def.inDur ?? bridge(poseDistance(frames, nodes, base, first));
-      const outDur = def.outDur ?? bridge(poseDistance(frames, nodes, last, base));
+      const bridgeIn = d => Math.min(0.85, Math.max(0.32, 0.28 + d / 210));
+      const bridgeOut = d => Math.min(1.15, Math.max(0.52, 0.44 + d / 160));
+      const inDur = def.inDur ?? bridgeIn(poseDistance(frames, nodes, base, first));
+      const outDur = def.outDur ?? bridgeOut(poseDistance(frames, nodes, last, base));
       const total = LEAD_IN + inDur + (motion.length - 1) / fps + outDur;
       const count = Math.round(total * fps) + 1;
       const motionStart = LEAD_IN + inDur, motionEnd = motionStart + (motion.length - 1) / fps;
@@ -772,6 +776,8 @@
         }
       }
 
+      if (opts.seat) await restIdleHands(vrm, info, nodes, hips, frames, base, seq, opts.seat, breathe);
+
       // 3. 手要贴住的地方：离得近了就吸过去（权重按时间平滑）；再把手扎进脸、身体、胯和大腿的帧往外推。
       //    过渡段也一起查：动捕第一帧的手要是插在腿里，过渡过去的路上也是插着的
       const corrections = seq.map(() => ({L: null, R: null}));
@@ -795,6 +801,8 @@
         });
       }
       const pushes = await keepOut(vrm, info, nodes, hips, frames, seq, corrections, breathe);
+
+      if (opts.seat) await keepAboveDesk(vrm, info, nodes, hips, frames, fingerNodes, seq, corrections, pushes, opts.seat, breathe);
 
       // 4. 逐帧摆好（加上贴合和推开），记成轨道
       const values = new Map(nodes.map(n => [n, []]));
@@ -827,6 +835,69 @@
       restorePose(saved);
       vrm.scene.updateMatrixWorld(true);
       return new THREE.AnimationClip('g:' + name, total, tracks);
+    }
+
+    /** 坐着做：髋和腿用坐姿的，上半身照动作来。原来髋带着上半身转过去的角度交给腰，朝向才不变。 */
+    function sitDown(nodes, hips, spine, base, lowerBody) {
+      const at = nodes.indexOf(hips);
+      if (hips && spine && at >= 0) spine.quaternion.premultiply(hips.quaternion).premultiply(base.q[at].clone().invert());
+      nodes.forEach((n, i) => { if (lowerBody.has(n)) n.quaternion.copy(base.q[i]); });
+      if (hips && base.p) hips.position.copy(base.p);
+    }
+
+    /**
+     * 站着时垂在身侧的那只手，坐着时就搁在桌上（照坐姿待机的样子），不是悬在半空。
+     * 手越低越听坐姿的，抬到桌面以上十几厘米就完全照动作来；按时间平滑，来去都不突然。
+     */
+    async function restIdleHands(vrm, info, nodes, hips, frames, base, seq, seat, breathe) {
+      const {U} = info.axes, rigRoot = vrm.humanoid.normalizedHumanBonesRoot || vrm.scene;
+      for (const side of ['L', 'R']) {
+        const p = side === 'L' ? 'left' : 'right';
+        const arm = nodes.map((n, i) => i).filter(i => Object.keys(vrm.humanoid.humanBones)
+          .some(name => name.startsWith(p) && !/Leg|Foot|Toes|Eye/.test(name) && vrm.humanoid.getNormalizedBoneNode(name) === nodes[i]));
+        const raw = [];
+        for (const pose of seq) {
+          await breathe();
+          applyPose(nodes, hips, pose);
+          rigRoot.updateMatrixWorld(true);
+          raw.push(1 - smooth(clamp01((nativePos(vrm, frames[side].hand).dot(U) - seat.desk - 0.03) / 0.14)));
+        }
+        const wide = raw.map((_, i) => Math.max(...raw.slice(Math.max(0, i - 3), i + 4)));
+        smoothSeries(wide, 9).forEach((w, i) => {
+          if (w < 1e-3) return;
+          const pose = {q: seq[i].q.slice(), p: seq[i].p};
+          for (const j of arm) pose.q[j] = pose.q[j].clone().slerp(base.q[j], w);
+          seq[i] = pose;
+        });
+      }
+    }
+
+    /** 坐在桌前：手上最低的一点低过桌面的帧，把整只手抬上来（抬多少按时间平滑，手指有厚度所以多留一点）。 */
+    async function keepAboveDesk(vrm, info, nodes, hips, frames, fingerNodes, seq, corrections, pushes, seat, breathe) {
+      const {U} = info.axes, rigRoot = vrm.humanoid.normalizedHumanBonesRoot || vrm.scene;
+      const lifts = {L: [], R: []};
+      // 坐姿待机时手就贴着桌面：以那时候的高度为准，不重复抬
+      const lowest = side => Math.min(...[frames[side].hand, ...fingerNodes[side]].map(n => nativePos(vrm, n).dot(U)));
+      applyPose(nodes, hips, seq[0]);
+      rigRoot.updateMatrixWorld(true);
+      const floor = {L: Math.min(lowest('L'), seat.desk + 0.014), R: Math.min(lowest('R'), seat.desk + 0.014)};
+      for (let i = 0; i < seq.length; i++) {
+        await breathe();
+        applyPose(nodes, hips, seq[i]);
+        rigRoot.updateMatrixWorld(true);
+        for (const side of ['L', 'R']) {
+          const pushed = pushes[i][side] ? pushes[i][side].dot(U) : 0;
+          lifts[side].push(Math.max(0, floor[side] - lowest(side) - Math.min(0, pushed)));
+        }
+      }
+      for (const side of ['L', 'R']) {
+        // 先取前后几帧里最大的再平滑：保证平滑完也不低于需要的量
+        const raw = lifts[side], wide = raw.map((_, i) => Math.max(...raw.slice(Math.max(0, i - 5), i + 6)));
+        smoothSeries(wide, 5).forEach((v, i) => {
+          if (v < 1e-4) return;
+          pushes[i][side] = (pushes[i][side] ? pushes[i][side].clone() : V()).addScaledVector(U, v);
+        });
+      }
     }
 
     /**
@@ -922,23 +993,30 @@
         const hand = h.getRawBoneNode(p + 'Hand');
         const lower = h.getRawBoneNode(p + 'LowerArm');
         const mid = h.getRawBoneNode(p + 'MiddleProximal');
-        const midInter = h.getRawBoneNode(p + 'MiddleIntermediate');
-        const midTip = h.getRawBoneNode(p + 'MiddleDistal');
         if (!hand || !lower) continue;
         const toMid = mid ? mid.position.clone() : V(0.08, 0, 0);
         const palm = new Collider(new Sphere({offset: toMid.clone().multiplyScalar(0.55), radius: 0.035}));
         hand.add(palm);
         colliders.push(palm);
-        if (midInter && midTip) {
-          // 挂在中指中节上，手指弯起来时跟着走
-          const tip = new Collider(new Sphere({offset: midTip.position.clone(), radius: 0.02}));
-          midInter.add(tip);
-          colliders.push(tip);
+        // 五根手指各自有碰撞体：托腮时脸边的头发搭在手指外面，不从指头中间穿过去
+        if (Capsule) for (const [finger, r] of [['Thumb', .015], ['Index', .014], ['Middle', .014], ['Ring', .014], ['Little', .013]]) {
+          const first = h.getRawBoneNode(p + finger + (finger === 'Thumb' ? 'Metacarpal' : 'Proximal'));
+          const second = h.getRawBoneNode(p + finger + (finger === 'Thumb' ? 'Proximal' : 'Intermediate'));
+          const last = h.getRawBoneNode(p + finger + 'Distal');
+          if (!first || !second || !last) continue;
+          for (const [bone, tail, radius] of [[hand, first.position, r + .004], [first, second.position, r], [second, last.position.clone().multiplyScalar(1.9), r - .001]]) {
+            const c = new Collider(new Capsule({offset: V(), tail: tail.clone(), radius}));
+            bone.add(c);
+            colliders.push(c);
+          }
         }
         if (Capsule) {
           const fore = new Collider(new Capsule({offset: V(), tail: hand.position.clone(), radius: 0.03}));
           lower.add(fore);
           colliders.push(fore);
+          // 上臂也挡：长发垂下来时搭在胳膊外面，不从胳膊里穿出来
+          const upper = h.getRawBoneNode(p + 'UpperArm');
+          if (upper) { const c = new Collider(new Capsule({offset: V(), tail: lower.position.clone(), radius: 0.05})); upper.add(c); colliders.push(c); }
         }
       }
       if (!colliders.length) return 0;
@@ -948,10 +1026,16 @@
         const owner = ancestorOf(joint.bone);
         const hairOrSkirt = owner === 'head' || owner === 'neck' || owner === 'hips' || owner === 'spine' ||
           owner === 'leftUpperLeg' || owner === 'rightUpperLeg';
-        if (!hairOrSkirt || !Array.isArray(joint.colliderGroups)) continue;
+        if (!hairOrSkirt || joint.bone.userData?.freeOfHands || !Array.isArray(joint.colliderGroups)) continue;
         joint.colliderGroups.push(group);
         count++;
       }
+      // three-vrm 只在给骨骼排序时登记要跟踪的碰撞体，后来加进去的位置不会更新，会一直停在原点；每次摆动之前自己更新
+      const arms = ['left', 'right'].map(p => h.getRawBoneNode(p + 'UpperArm') || h.getRawBoneNode(p + 'LowerArm')).filter(Boolean), update = mgr.update.bind(mgr);
+      mgr.update = delta => {
+        for (const arm of arms) arm.updateWorldMatrix(true, true);
+        update(delta);
+      };
       withColliders.add(vrm);
       return count;
     }

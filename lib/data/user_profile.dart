@@ -151,16 +151,19 @@ class UserProfile {
           .difference(DateTime.utc(from.year, from.month, from.day))
           .inDays;
 
+  static const _callSparingly = '多数时候不用叫，直接说话；别拿称呼当每句话的开头。';
+
   /// 写进“此刻的情况”的几句话；什么都没填时返回空串。
   String describe(DateTime now) {
     if (isEmpty) return '';
     final lines = <String>[];
     if (name.isNotEmpty && nickname.isNotEmpty) {
-      lines.add('我叫$name，你平时叫我「$nickname」。');
+      lines.add('我叫$name，你平时叫我「$nickname」。$_callSparingly');
     } else if (name.isNotEmpty) {
-      lines.add('我叫$name。');
+      lines.add('我叫$name。怎么叫我按你自己的人设来，始终用同一个叫法；'
+          '人设里没有专门的叫法，才叫我的名字。$_callSparingly');
     } else if (nickname.isNotEmpty) {
-      lines.add('你平时叫我「$nickname」。');
+      lines.add('你平时叫我「$nickname」。$_callSparingly');
     }
 
     final toBirthday = daysToBirthday(now);

@@ -43,7 +43,6 @@ class ApiKeys {
     'mimo': 'mimo_api_key',
     'dashscope': 'dashscope_api_key',
     'ark': 'ark_api_key',
-    'zhipu': 'zhipu_api_key',
     'doubao_speech': 'doubao_speech_api_key',
   };
 

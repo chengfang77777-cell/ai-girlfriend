@@ -208,4 +208,69 @@ void main() {
             ProactiveTrigger.silence, ScreenMode.gaming),
         contains('打游戏'));
   });
+
+  test('游戏和看剧陪伴允许全屏看片开口，并在 22~34 秒内积极结合画面主动聊天', () {
+    // 默认关闭 allowWatching 时全屏看片保持安静
+    expect(
+        policy.decide(input(mode: ScreenMode.watching, lastUser: ago(minutes: 5))),
+        isNull);
+
+    // 开启看剧陪伴 + 高频看屏后：刚切入前 15 秒先看画面，到 22~34 秒即主动围绕画面开口
+    expect(
+        policy.decide(ProactiveInput(
+          now: now,
+          mode: ScreenMode.watching,
+          talkativeness: 3,
+          sessionStartedAt: ago(seconds: 10),
+          allowWatching: true,
+          activeScreenCompanion: true,
+        )),
+        isNull);
+    expect(
+        policy.decide(ProactiveInput(
+          now: now,
+          mode: ScreenMode.watching,
+          talkativeness: 3,
+          sessionStartedAt: ago(seconds: 30),
+          lastProactiveAt: ago(seconds: 26),
+          jitter: 0.2,
+          allowWatching: true,
+          activeScreenCompanion: true,
+        )),
+        ProactiveTrigger.silence);
+    expect(
+        ProactivePolicy.reasonText(ProactiveTrigger.silence, ScreenMode.watching,
+            watching: true),
+        contains('看剧陪伴'));
+  });
+
+  test('自定义主动开口秒数区间按 jitter 精确触发并温和退避', () {
+    ProactiveInput custom({
+      int secondsAgo = 0,
+      double jitter = 0.5,
+      int ignored = 0,
+    }) =>
+        ProactiveInput(
+          now: now,
+          mode: ScreenMode.normal,
+          talkativeness: 1,
+          sessionStartedAt: ago(minutes: 5),
+          lastProactiveAt: ago(seconds: secondsAgo),
+          jitter: jitter,
+          ignoredCount: ignored,
+          proactiveMinSeconds: 20,
+          proactiveMaxSeconds: 40,
+        );
+
+    // jitter = 0.5 -> 期望 30 秒
+    expect(policy.decide(custom(secondsAgo: 25, jitter: 0.5)), isNull);
+    expect(policy.decide(custom(secondsAgo: 30, jitter: 0.5)),
+        ProactiveTrigger.silence);
+
+    // 被无视一次后按 1.35 倍温和拉长（30 * 1.35 = 41 秒），而不是立刻暴涨到数分钟
+    expect(policy.decide(custom(secondsAgo: 35, jitter: 0.5, ignored: 1)),
+        isNull);
+    expect(policy.decide(custom(secondsAgo: 42, jitter: 0.5, ignored: 1)),
+        ProactiveTrigger.silence);
+  });
 }
