@@ -13,7 +13,6 @@ import 'dart:io';
 
 import 'package:ai_girlfriend/core/constants.dart';
 import 'package:ai_girlfriend/core/rooms.dart';
-import 'package:ai_girlfriend/data/ambient_audio_mixer.dart';
 import 'package:ai_girlfriend/data/desktop_bridge.dart';
 import 'package:ai_girlfriend/data/storage_service.dart';
 import 'package:ai_girlfriend/domain/background_provider.dart';
@@ -195,8 +194,6 @@ Future<void> main() async {
     mark('ready');
     await _until(() => File('$docs/go').existsSync(), seconds: 120);
 
-    // The app's own fireplace sound, as the ambient panel plays it
-    unawaited(AmbientAudioMixer().setTrack('fireplace', true, .5));
     mark('room suwan');
     await _wait(2);
     await zoom(-330);
