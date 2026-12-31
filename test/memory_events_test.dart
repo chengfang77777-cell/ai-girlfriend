@@ -101,7 +101,7 @@ void main() {
             prompt = user;
             return jsonEncode({
               'summary': '最近聊得很多',
-              'facts': [
+              'add': [
                 {'text': '在做桌宠项目', 'category': '正在做的事'},
                 {'text': '女朋友生日是12月7日', 'category': '重要的人'},
                 {'text': '不吃香菜', 'category': '喜好'},
@@ -117,7 +117,7 @@ void main() {
 
       final facts = memory.load('c1').facts;
       expect(facts.map((f) => f.text),
-          ['在做桌宠项目', '女朋友生日是12月7日', '乱写的分类', '不吃香菜'],
+          ['不吃香菜', '在做桌宠项目', '女朋友生日是12月7日', '乱写的分类'],
           reason: '模型重复写了你让记的那条，不存两份');
       final project = facts.firstWhere((f) => f.text == '在做桌宠项目');
       expect(project.id, 'f-old');
@@ -127,7 +127,7 @@ void main() {
       expect(birthday.createdMs, now.millisecondsSinceEpoch);
       expect(facts.firstWhere((f) => f.text == '乱写的分类').category,
           MemoryCategories.other);
-      expect(facts.last.pinned, isTrue);
+      expect(facts.first.pinned, isTrue);
     });
 
     test('整理到一半你又让她记了一件事，这件事不会丢', () async {
@@ -137,7 +137,7 @@ void main() {
           messages: conversation(30),
           complete: (system, user) async {
             await memory.remember('c1', '我对花生过敏');
-            return jsonEncode({'summary': '摘要', 'facts': [], 'diary': ''});
+            return jsonEncode({'summary': '摘要', 'add': [], 'diary': ''});
           });
       expect(changed, isTrue);
       expect(memory.load('c1').factTexts, ['我对花生过敏']);

@@ -43,14 +43,19 @@ def feet_at(t, D, extra):
         a, la = step(t, 1.6); b, lb = step(t, D - 2.2); s = 'R' if FOOT == 'calm' else 'L'; add(s, y=.030 * (a - b), lift=la + lb)
     return f
 class _Scan(Exception): pass
-class L_: mode = 'raw'; i = 0; tr = None; ch = None; D = 1.; loop = False; name = ''; pin = {}; st = {}; noise = {}; alive = 1.; quiet = 0.
+class L_: mode = 'raw'; i = 0; tr = None; ch = None; D = 1.; loop = False; name = ''; pin = {}; st = {}; noise = {}; alive = 1.; quiet = 0.; redo = None; fixed = {}
 CH = ('lean', 'twist', 'side', 'hp', 'hy', 'hr', 'l0', 'l1', 'r0', 'r1', 'hx', 'hd', 'tilt', 'breath')
 def torso(t, D, **k):
     feet = feet_at(t, D, k.pop('feet', {})); k.setdefault('lean', LEAN); k['tilt'] = k.get('tilt', -3.) + 3 + TILT
     if L_.mode == 'raw': R.torso(t, D, feet=feet, **k); return
     if L_.mode == 'scan':
         g = lambda n, d: k.get(n, d); L_.tr.append([g('lean', 6.), g('twist', 0.), g('side', 0.), g('hp', 2.), g('hy', 0.), g('hr', 0.), *g('shL', (0, 0)), *g('shR', (0, 0)), *g('hips', (0, 0)), k['tilt'], g('breath', 1.)]); raise _Scan
-    c = L_.ch; i = L_.i; v = c['v'][i]; R.torso(t, D, lean=v[0], twist=v[1], side=v[2], hp=v[3], hy=v[4], hr=v[5], shL=(v[6], v[7]), shR=(v[8], v[9]), hips=(v[10], v[11]), tilt=v[12], breath=v[13], chain=c['chain'][i], feet=feet)
+    c = L_.ch; i = L_.i; v0, ch0 = c['v'][i], c['chain'][i]
+    def go(dv=None):
+        'dv：在排好的数上再加一点（同 CH 的顺序），手肘撑着桌子时用'
+        v = v0 if dv is None else [a + b for a, b in zip(v0, dv)]; ch = ch0 if dv is None else tuple(tuple(x + dv[j] for x in g) for j, g in enumerate(ch0))
+        R.torso(t, D, lean=v[0], twist=v[1], side=v[2], hp=v[3], hy=v[4], hr=v[5], shL=(v[6], v[7]), shR=(v[8], v[9]), hips=(v[10], v[11]), tilt=v[12], breath=v[13], chain=ch, feet=feet)
+    L_.redo = go; go()
 def noise(key, t, lo=.12, hi=.5):
     '缓慢、不重复的小起伏（-1~1）。循环的动作里首尾接得上；一次性的动作在开头结尾收到 0'
     if key not in L_.noise:
@@ -88,7 +93,7 @@ def prepare(name, fn, D, loop, alive=1.):
     ln, tw, sd = B_(a[0]), B_(a[1]), B_(a[2]); p, y, r = H_(a[3]), H_(a[4]), H_(a[5])
     A = [(S_(ln, -.05), ln, S_(ln, .06)), (S_(tw, .05), tw, S_(tw, -.04)), (S_(sd, -.05), sd, S_(sd, .05)), (S_(p, -.02), S_(p, .05)), (S_(y, .03), S_(y, -.05)), (r, S_(r, .07))]
     for i in range(6, 10): a[i] = S_(a[i], -.05)       # 伸手前肩膀先动
-    a[12] = S_(a[12], -.05); L_.ch = dict(v=a.T.tolist(), chain=[tuple(tuple(float(x[i]) for x in g) for g in A) for i in range(n + 1)]); L_.mode = 'play'; L_.st = {}; return n
+    a[12] = S_(a[12], -.05); L_.ch = dict(v=a.T.tolist(), chain=[tuple(tuple(float(x[i]) for x in g) for g in A) for i in range(n + 1)]); L_.mode = 'play'; L_.st = {}; L_.fixed = {}; return n
 def pinned(side, k):
     '这只手这一刻有多“钉死”（0 = 自由，1 = 握着、贴着东西，要和算好的一模一样）'
     L_.pin[side] = max(L_.pin.get(side, 0.), max(0., min(1., k)))
@@ -285,17 +290,21 @@ def idle(t, D):
 
 @clip('sit_stretch', 8.0)
 def stretch(t, D):
-    """舒舒服服的懒腰：手半握着收到肩边蓄力，往两边斜上方慢慢撑开，腰左右拧一拧、手一高一低地使劲、撑到顶时手指也舒展开，再一下子泄了劲放下来。胳膊离脸远，袖子不蹭头发"""
-    e_ = .55 + .45 * min(1.1, STYLE['energy']); st = 1.45 if STAND else 1.          # 稳重的人幅度小一些
-    gather = track(t, [(.35, 0.), (1.45, 1.), (1.75, 1.), (2.9, 0.)]); up_ = track(t, [(1.55, 0.), (3.0, 1.), (4.9, 1.), (6.0, 0.)]); hard = bump(t, 2.6, 3.4, 4.5, 5.0); sway = math.sin(2 * math.pi * (t - 2.7) / 2.3) * bump(t, 2.7, 3.2, 4.5, 5.0); out_ = bump(t, 5.0, 5.9, 6.3, 7.6); open_ = bump(t, 2.4, 3.3, 4.6, 5.5)
-    torso(t, D, lean=LEAN + 2 * gather - 9 * st * e_ * up_ - 2 * hard + 5 * e_ * out_, side=5.5 * e_ * sway, twist=5 * e_ * sway, hp=2 + 5 * gather - 13 * up_ - 3 * hard + 8 * out_, hy=-3 * sway, hr=6 * sway + 3 * hard + 3 * out_, shL=(6 * gather + 13 * up_ + 4 * hard - 3 * out_ + 3 * sway, -3 * up_), shR=(6 * gather + 13 * up_ + 4 * hard - 3 * out_ - 3 * sway, -3 * up_), tilt=-3 - 3 * up_, breath=1 - max(gather, up_)); L = R.L1 + R.L2
+    """像人那样伸懒腰：两手松松握拳收到肩边，往斜上方一撑，胳膊伸得笔直，挺胸后仰，左右各抻一下；
+    撑够了手一松，胳膊直着从两边落下来，长出一口气。两手别在头顶扣在一起：头大肩窄，胳膊要么手肘外翻、要么贴着脸夹住脸"""
+    e_ = .60 + .40 * min(1.1, STYLE['energy']); st = 1.45 if STAND else 1.          # 稳重的人幅度小一些
+    up_ = track(t, [(1.35, 0.), (2.75, 1.), (4.75, 1.), (6.0, 0.)]); hard = bump(t, 2.5, 3.2, 4.3, 4.8); sway = math.sin(2 * math.pi * (t - 2.75) / 2.2) * bump(t, 2.75, 3.3, 4.4, 4.95); out_ = bump(t, 5.0, 5.9, 6.3, 7.6); meet = track(t, [(.3, 0.), (1.25, 1.), (4.9, 1.), (6.6, 0.)])
+    torso(t, D, lean=LEAN + 2 * meet * (1 - up_) - 8 * st * e_ * up_ - 2 * hard + 5 * e_ * out_, side=7 * e_ * sway, twist=3 * e_ * sway, hp=2 + 5 * meet * (1 - up_) - 11 * up_ - 5 * hard + 8 * out_, hr=4 * sway + 3 * out_, shL=(3 * meet + 9 * up_ + 3 * hard - 3 * out_ + 3 * sway, 4 * meet * (1 - up_)), shR=(3 * meet + 9 * up_ + 3 * hard - 3 * out_ - 3 * sway, 4 * meet * (1 - up_)), tilt=-3 - 3 * up_, breath=1 - max(meet * .5, up_)); L = R.L1 + R.L2; Rm = chestM().to_3x3()
+    rel = curlall(14, 20, 12, .10); loose = mixc(rel, FIST, .72); loose_t = fist_in(side_thumb, FIST_T, .72)
     for S, g in SG.items():
-        u = t - LATE[S] * 1.6; sh = R.pb[B(S + '_UpperArm')].head.copy(); H = HOME[S]['w']; low = 0 if S == 'R' else 1; shake = .0022 * math.sin(2 * math.pi * 6.3 * t + low) * bump(t, 3.0, 3.4, 4.2, 4.6)
-        near = sh + V((g * .125, -.150, -.010)) * KA; top = sh + V((g * (.40 + .10 * low), -.05, .91 - .06 * low)).normalized() * L * (.86 - .03 * low + .055 * hard - .045 * g * sway) + V((shake, 0, shake)); side_ = sh + V((g * .285, -.165, .015)) * KA
-        r = bez(u, [(.35, H), (.85, H + V((g * .050, .0, .10))), (1.55, near), (2.15, sh + V((g * .165, -.120, .17)) * KA), (3.0, top)]) if u < 3.0 else top if u < 4.9 else bez(u, [(4.9, top), (5.55, side_), (6.15, H + V((g * .055, .01, .085))), (6.9, H)])
-        kf = track(u, [(.40, 0.), (1.45, 1.), (4.95, 1.), (6.7, 0.)]); rise = track(u, [(1.6, 0.), (2.8, 1.), (4.95, 1.), (5.7, 0.)]); hd = nlerp(V((-g * .22, -.42, .88)), V((g * .20, .06, .97)), rise); pm = nlerp(V((-g * .92, .10, .15)), V((-g * .50, -.86, .02)), rise); po = V((g * .85, .10, -1.)).lerp(V((g * 1., .30, -.25)), rise)
-        pinned(S, near1(kf) * .6); P = P_(r, hd, pm, po, mixc(curlall(34, 42, 24, .10), curlall(9, 13, 8, .10), open_), mixt(relax, side_thumb, .5 + .5 * open_), 1.2 + 2.2 * open_); pose(S, P, kf, r)
-    return dict(open=(.25 + .37 * e_) * bump(t, 2.3, 3.2, 4.4, 5.0) + .20 * bump(t, 5.0, 5.3, 5.6, 6.0), close=max(track(t, [(1.7, 0.), (2.5, 1.), (4.7, 1.), (5.3, 0.)]), .95 * bump(t, 5.9, 6.05, 6.2, 6.4)), smile=bump(t, 5.0, 5.8, 7.0, 7.8), gaze=(0, LOOKDOWN))
+        u = t - LATE[S] * .6; H = HOME[S]['w']; sh = R.pb[B(S + '_UpperArm')].head.copy(); far = lambda x, y, z, k=1.: sh + (Rm @ V((g * x, y, z))).normalized() * L * k
+        near = sh + Rm @ V((g * (.085 + CUFF), -.135, .015)) * KA; v = CFG.get('stretch_wide', .42) - .05 * g * sway; reach = 1.035 + .012 * hard + .012 * g * sway; top = far(v, -.16, .87, reach)
+        w = bez(u, [(.30, H), (1.30, near), (1.45, near), (2.70, top)]) if u < 2.70 else top if u < 4.80 else bez(u, [(4.80, top), (5.45, far(.90, -.34, .26, .985)), (6.10, H + V((g * (.03 if STAND else .070), .03 if STAND else .01, .170 if STAND else .100))), (6.85, H)])
+        kf = track(u, [(.30, 0.), (1.15, 1.), (5.0, 1.), (6.8, 0.)]); rise = track(u, [(1.45, 0.), (2.60, 1.)]); part_ = track(u, [(4.75, 0.), (5.6, 1.)]); grip = track(u, [(.5, 0.), (1.2, 1.), (4.55, 1.), (5.15, 0.)])
+        hd = Rm @ nlerp(V((-g * .10, -.25, .96)), V((g * (v - .12), .02, .90)), rise); palm = Rm @ nlerp(V((-g * .75, -.60, 0)), V((-g * .35, -.93, 0)), rise); hd = nlerp(hd, V((g * .55, -.35, .76)), part_); palm = nlerp(palm, V((-g * .20, -.80, -.55)), part_); palm = (palm - hd * palm.dot(hd)).normalized()
+        po = V((g * .8, .25, -1.)).lerp(V((g * 1., .35, -.30)), rise * (1 - part_)); pinned(S, near1(kf) * .4)
+        pose(S, P_(w, hd, palm, po, mixc(rel, loose, grip), mixt(side_thumb, loose_t, grip), 1.5 * (1 - grip)), kf, w)
+    return dict(open=(.25 + .37 * e_) * bump(t, 2.5, 3.2, 4.4, 5.0) + .20 * bump(t, 5.0, 5.3, 5.6, 6.0), close=max(track(t, [(1.7, 0.), (2.5, 1.), (4.7, 1.), (5.3, 0.)]), .95 * bump(t, 5.9, 6.05, 6.2, 6.4)), smile=bump(t, 5.0, 5.8, 7.0, 7.8), gaze=(0, LOOKDOWN))
 
 @clip('sit_window', 8.4)
 def window(t, D):
@@ -424,9 +433,11 @@ def elbow_seat(x, y, r=.026):
     if not R.TOP: return 0., 0.
     lo, hi = R.TOP.around(x, y, r); return R.TOP.around(x, y, r * .7, True)[1], hi - lo
 def elbow_low(side):
-    '手肘附近最低点比肘关节低多少。袖子垂下来的部分会被压扁一点（页面的 layClothOnDesk），但不能整片压平，所以最多让它陷 SQUASH。皮肤被袖子盖住、模型里没有的，按胳膊粗细算'
+    '手肘附近最低点比肘关节低多少。袖子垂下来的部分会被压扁一点（页面的 layClothOnDesk），但不能整片压平，所以最多让它陷 SQUASH。皮肤被袖子盖住、模型里没有的，按胳膊粗细（26 毫米）算'
     co = R.body_now(); arm = np.isin(R.vpart, [side + 'f', side + 'u']); e = np.array(R.info[side]['elbow']); near = np.linalg.norm(co - e, axis=1) < .075; p, c = co[arm & near & R.bare], co[arm & near & ~R.bare]
-    skin = float(e[2] - p[:, 2].min()) if len(p) > 12 else .026; return max(skin, float(e[2] - c[:, 2].min()) - SQUASH if len(c) else 0.)
+    skin = float(e[2] - p[:, 2].min()) if len(p) > 12 else 0.
+    if not len(c): return max(skin, .026)
+    cloth = float(e[2] - c[:, 2].min()); return max(skin, cloth - min(SQUASH, max(.001, cloth - .026)))          # 紧袖子弯起来，布离关节不到 26 毫米：照布算，不然手肘悬在桌面上
 def chin_solve(side='L', fist=False, both=False, doze=False):
     """托腮：手贴着脸的样子只和头有关，先在头的坐标里找好；再找身体前倾多少、髋往前挪多少，让手肘正好压在桌面里侧"""
     key = (side, fist, both, doze)
@@ -457,7 +468,7 @@ def chin_solve(side='L', fist=False, both=False, doze=False):
                 W_ = HM @ w_; E, miss = elbow_on(side, S_, W_, rr); up, step = elbow_seat(E.x, E.y)
                 if 0 < up < .03: E, miss = elbow_on(side, S_, W_, rr + up); up, step = elbow_seat(E.x, E.y)
                 hd = HM.to_3x3() @ hd_; fd = (W_ - E).normalized(); bend = math.degrees(math.acos(max(-1, min(1, hd.dot(fd))))); ex = E.x * g
-                cost = hc + miss * 4000 + edge * 1500 + max(0, E.y + CFG.get('elbow_y', .285)) * 900 + max(0, -.40 - E.y) * 400 + max(0, .10 - ex) * 500 + max(0, ex - (.17 if both else .215)) * 500 + bend * .15 + max(0, bend - 42) * 1.2 + abs(body[0] - 24) * .25 - body[1] * 60 + abs(body[2]) * .5 + step * 6000 + max(0, up - .008) * 3000
+                cost = hc + miss * 4000 + edge * (1500 if both else CFG.get('edge_w', 1500)) + max(0, E.y + CFG.get('elbow_y', .285)) * 900 + max(0, -.40 - E.y) * 400 + max(0, .10 - ex) * 500 + max(0, ex - (.17 if both else .215)) * 500 + bend * .15 + max(0, bend - 42) * 1.2 + abs(body[0] - 24) * .25 - body[1] * 60 + abs(body[2]) * .5 + step * 6000 + max(0, up - .008) * 3000
                 if best is None or cost < best[0]: best = (cost, body, w_, hd_, pm_, E - S_, bend, miss, edge, up)
         cost, body, w_, hd_, pm_, pole, bend, miss, edge, up = best; lean_in(4., 9., 1., 0., g, both, 0., body); HM = headM(); H3 = HM.to_3x3(); R.arm(side, HM @ w_, H3 @ hd_, H3 @ pm_, pole, c0, T_, 2., guard=False); r2 = elbow_low(side) - CFG.get('elbow_in', .0005)
         if abs(r2 - rr) < .0006: break
@@ -468,24 +479,66 @@ def chin_solve(side='L', fist=False, both=False, doze=False):
         if R.inside(R.body_now(), [side + 'h'], ['T'], 1, bare=True) < .0025 or R.hit[2:-1] not in curl: break
         f = R.hit[2:-1]; curl = dict(curl, **{f: tuple(c * .55 - 2 for c in curl[f])})
     go(curl); e = R.info[side]
-    CHINS[key] = dict(w=w_, hd=hd_, palm=pm_, curl=curl, thumb=T_, r=rr, body=body); print('CHIN', key, '代价', round(cost, 1), '身体', body, '离脸', round(face_part(side) * 1000, 1), '肘', pv(e['elbow']), '肘下', round(rr * 1000), '垫高', round(up * 1000, 1), '差', round(miss * 1000, 1), '桌沿', round(edge * 1000, 1), '腕弯', e['bend'], '拧', e['twist']); return CHINS[key]
+    CHINS[key] = dict(w=w_, hd=hd_, palm=pm_, curl=curl, thumb=T_, r=rr, body=body, E=V((e['elbow'].x, e['elbow'].y, DESK + rr + up))); print('CHIN', key, '代价', round(cost, 1), '身体', body, '离脸', round(face_part(side) * 1000, 1), '肘', pv(e['elbow']), '肘下', round(rr * 1000), '垫高', round(up * 1000, 1), '差', round(miss * 1000, 1), '桌沿', round(edge * 1000, 1), '腕弯', e['bend'], '拧', e['twist']); return CHINS[key]
+_u = np.linspace(0, 1, 401); _mj = np.array([mj(float(x)) for x in _u])
+tau = lambda kh: float(np.interp(kh, _mj, _u))          # 从走到几成反推走了多少时间：手肘、身体按时间排，不在缓动上再套缓动（会越套越急）
+def chin_over(kh):
+    '手肘还比放稳时高多少：先抬着移到位，最后才竖直往下放；收手时反过来，先竖直抬起来再移开'
+    return CFG.get('elbow_over', .035) * (1 - mj((tau(kh) - .52) / .30)) + .0045 * chin_away(tau(kh))
+chin_away = lambda x: mj((x - .1) / .5) * (1 - mj((x - .74) / .26))          # 手离脸还有多远（1 = 在外侧，0 = 贴上了）
+def chin_way(side, C, kh):
+    '手腕、手肘这一刻该在哪。上臂从平时的方向转到撑桌的方向，比手先到；小臂再跟着转过去'
+    c = headM() @ C['w']; g = SG[side]; H = HOME[side]['w']; S_ = R.pb[B(side + '_UpperArm')].head.copy()
+    x = tau(kh); a = mj((x - .08) / .66); e0 = elbow_at(S_, H, POLE[side]); d0 = (e0 - S_).normalized(); d1 = (C['E'] + Z * chin_over(kh) - S_).normalized(); d = (nlerp(d0, d1, a) + Z * .10 * math.sin(math.pi * a)).normalized()
+    lo = C['E'].z + chin_over(kh) + .010 * (1 - a); lo = (e0.z + (lo - e0.z) * mj(x / .30) - S_.z) / R.L1; dz = .5 * (d.z + lo + math.sqrt((d.z - lo) ** 2 + .0012)) if a < 1 else d.z; dz = dz + (d.z - dz) * mj(max(0., 1 - x / .12)) if x < .12 else dz          # 有的人手肘平时就比桌面低：先抬过桌沿再往里走
+    dz += (d.z - dz) * mj((a - .80) / .20); h_ = V((d.x, d.y, 0)).normalized() * math.sqrt(max(0., 1 - dz * dz)); E = S_ + V((h_.x, h_.y, dz)) * R.L1
+    f0, f1 = (H - e0).normalized(), (c - E).normalized(); f = Q().slerp(f0.rotation_difference(f1), mj(x / .72)) @ f0; out = chin_away(x); sw = CFG.get('chin_swing', (0, 0)); arc = math.sin(math.pi * min(1., x / .72)) ** 2          # 小臂和手肘一起转起来，从外侧绕一点，最后才贴上脸
+    f = (f + V((g * CFG.get('chin_out', .055), -CFG.get('chin_fwd', .035), 0)) / R.L2 * out + V((g * sw[0], sw[1], 0)) / R.L2 * arc).normalized(); return E + f * R.L2, S_, E
+# 撑着的时候谁来迁就手肘：身体各处动一度要付多少“代价”，小的先动。肩膀最灵活，其次是腰，头尽量保持原来想做的样子
+GIVE = {'lean': 1., 'twist': 1., 'side': 1., 'hp': 2.5, 'hr': 2.5, 'l0': .30, 'l1': .30, 'r0': .30, 'r1': .30}
+def plant(arms, kh):
+    """手肘撑在桌上就钉在那一点不动：上臂、前臂都是硬的，所以肩膀只能绕着手肘转，手腕（和靠在手上的脸）也只能绕着手肘转。
+    身体原来想怎么晃照旧，再加上最小的一点修正，让这两个长度对得上。原来只保证手肘高度压着桌面，身子一晃手肘就被拖着横滑。
+    修正量按“已经撑稳了”算，手快到位时才慢慢加进来，手还在半路上不去拽身体"""
+    if L_.mode != 'play': return
+    x = tau(kh); u, u2 = mj((x - .10) / .55), mj((x - .44) / .37)
+    if u <= 0: return
+    ix = [j for j, k in enumerate(CH) if k in GIVE and (k not in ('l0', 'l1', 'r0', 'r1') or k[0].upper() in arms)]; give = np.array([GIVE[CH[j]] for j in ix]); up = Z * chin_over(kh)
+    def solve(face):
+        'face：靠在手上的脸也要对得上（手已经贴着脸了）；不然只管肩膀'
+        def miss():
+            out = []
+            for s, C in arms.items():
+                out.append((R.pb[B(s + '_UpperArm')].head - C['E'] - up).length - R.L1)
+                if face: out.append((headM() @ C['w'] - C['E'] - up).length - R.L2)
+            return np.array(out)
+        dv = np.zeros(len(CH)); L_.redo(dv); r = miss()
+        for step_ in range(6):
+            if np.abs(r).max() < .00008: break
+            if step_ in (0, 3):
+                J = np.zeros((len(r), len(ix)))
+                for n_, j in enumerate(ix): d = dv.copy(); d[j] += .5; L_.redo(d); J[:, n_] = (miss() - r) / .5
+            W_ = J / give; dv = dv.copy(); dv[ix] -= W_.T @ np.linalg.solve(W_ @ J.T + np.eye(len(r)) * 1e-8, r); L_.redo(dv); r = miss()
+        return dv
+    if L_.i not in L_.fixed:
+        a = solve(False) if u2 < 1 else 0.; b = solve(True) if u2 > 0 else 0.; L_.fixed[L_.i] = (a * (1 - u2) + b * u2) * u
+    L_.redo(L_.fixed[L_.i])
 def chin_hand(side, C, t, kh, tap=0.):
     pinned(side, near1(kh, .6))
-    M_ = headM(); Rm = M_.to_3x3(); c = M_ @ C['w']; H = HOME[side]['w']; g = SG[side]; tp = lambda i: 5 * max(0, math.sin(2 * math.pi * (t - 4.2) / .9 - i * .7)) * tap
-    curl = {f: (max(0, a - tp(i)), b, d) for i, (f, (a, b, d)) in enumerate(C['curl'].items())}; w = H.lerp(c, kh) + V((g * CFG.get('chin_out', .055), -CFG.get('chin_fwd', .035), .0)) * math.sin(math.pi * kh); S_ = R.pb[B(side + '_UpperArm')].head.copy()
-    # 手肘平时垂在桌沿外面、比桌面低：先往外抬到桌面以上，越过桌沿再落下来，不从桌沿里挤上去
-    e0 = elbow_at(S_, w, POLE[side]); up_ = mj(kh / .30); r_ = (e0.z - DESK) * (1 - up_) + (C['r'] + CFG.get('elbow_over', .055) * (1 - near1(kh, .72))) * up_; E, miss = elbow_on(side, S_, w, r_)
-    for _ in range(2): E, miss = elbow_on(side, S_, w, r_ + elbow_seat(E.x, E.y)[0])          # 底下是书就搁在书面上，身子一晃手肘挪了地方也跟着
-    P = P_(c, Rm @ C['hd'], Rm @ C['palm'], (E - S_).normalized() * 1.2, curl, C['thumb'], 2.); P['fist'] = C['curl']['Index'][0] > 60; H_ = HOME[side]; Q_ = mixP(H_, P, kh); Q_['pole'] = POLE[side].normalized().lerp((E - S_).normalized(), mj(kh / .12))
+    M_ = headM(); Rm = M_.to_3x3(); c = M_ @ C['w']; g = SG[side]; tp = lambda i: 5 * max(0, math.sin(2 * math.pi * (t - 4.2) / .9 - i * .7)) * tap
+    curl = {f: (max(0, a - tp(i)), b, d) for i, (f, (a, b, d)) in enumerate(C['curl'].items())}; w, S_, E = chin_way(side, C, kh)
+    P = P_(c, Rm @ C['hd'], Rm @ C['palm'], (E - S_).normalized() * 1.2, curl, C['thumb'], 2.); P['fist'] = C['curl']['Index'][0] > 60; H_ = HOME[side]; Q_ = mixP(H_, P, kh); Q_['pole'] = E - S_
+    x = tau(kh)
+    if not P['fist']: Q_['thumb'] = mixt(Q_['thumb'], TH(38, 2, 6, 4, 0), mj((x - .1) / .45) * (1 - mj((x - .70) / .30)))          # 拇指张着过去，贴上脸了再收到下巴底下，不然会先勾到下巴
     f_ = (w - E).normalized(); bd = math.degrees(Q_['hd'].angle(f_)); lim = CFG.get('chin_bend', 58)          # 抬手、放手的半路上手腕别往后折过头：多出来的让手顺着小臂走
     if bd > lim and kh < .999: Q_['hd'] = nlerp(Q_['hd'], f_, (bd - lim) * .8 / bd * mj((1 - kh - .06) / .24))
     put(side, Q_, w)
 def chin_clip(t, D, side='L', fist=False, both=False, doze=False):
-    C = chin_solve(side, fist, both, doze); C2 = chin_solve('R' if side == 'L' else 'L', fist, both, doze) if both else None; e = D - 9.; g = SG[side]; k = track(t, [(.4, 0.), (1.55, 1.), (7.1 + e, 1.), (8.4 + e, 0.)]); sway = bump(t, 3.2, 4.1, 5.2 + e, 6.1 + e); kh = track(t, [(.4, 0.), (1.7, 1.), (6.95 + e, 1.), (8.3 + e, 0.)]); nod = 0.
+    C = chin_solve(side, fist, both, doze); C2 = chin_solve('R' if side == 'L' else 'L', fist, both, doze) if both else None; e = D - 9.; g = SG[side]; k = track(t, [(.4, 0.), (1.65, 1.), (7.1 + e, 1.), (8.5 + e, 0.)]); sway = bump(t, 3.2, 4.1, 5.2 + e, 6.1 + e); kh = track(t, [(.35, 0.), (1.9, 1.), (6.85 + e, 1.), (8.5 + e, 0.)]); nod = 0.
     if doze:                 # 打瞌睡：头一点一点往下沉，猛地一惊又抬起来
         for a in (3.2, 6.2): nod += track(t, [(a, 0.), (a + 1.9, 1.), (a + 2.15, 1.), (a + 2.45, 0.)])
         sway = 0.
-    lean_in(t, D, k, sway if not both else math.sin(2 * math.pi * (t - 2) / 2.6) * bump(t, 2, 2.6, 6, 6.6), g, both, nod, C['body']); chin_hand(side, C, t, kh, 0. if fist or doze else bump(t, 4.2, 4.4, 5.8, 6.1))
+    lean_in(t, D, k, sway if not both else math.sin(2 * math.pi * (t - 2) / 2.6) * bump(t, 2, 2.6, 6, 6.6), g, both, nod, C['body']); plant({side: C, **({'R' if side == 'L' else 'L': C2} if both else {})}, kh); chin_hand(side, C, t, kh, 0. if fist or doze else bump(t, 4.2, 4.4, 5.8, 6.1))
     if both: chin_hand('R' if side == 'L' else 'L', C2, t, kh)
     else:
         o = 'R' if side == 'L' else 'L'; G = SG[o]; pose(o, P_(HOME[o]['w'] + V((-G * CFG.get('chin_x', .050), .012, 0)), V((-G * .62, -.76, .05)), V((-G * .06, 0, -1)), POLE[o], HOME[o]['curl'], flat[o], 2.), k, lift=.010)
@@ -493,8 +546,8 @@ def chin_clip(t, D, side='L', fist=False, both=False, doze=False):
 
 # ---------------- 手肘撑着桌子、手托着脸想事情（聊天时说“我想想”） ----------------
 def think_clip(t, D, side='L', fist=False):
-    C = chin_solve(side, fist); g = SG[side]; k = track(t, [(.3, 0.), (1.35, 1.), (D - 1.9, 1.), (D - .6, 0.)]); kh = track(t, [(.3, 0.), (1.5, 1.), (D - 2.0, 1.), (D - .6, 0.)]); up_ = bump(t, 1.5, 2.1, D - 3.0, D - 2.3)
-    lean_in(t, D, k, .8 * math.sin(2 * math.pi * (t - 1.5) / 3.2) * bump(t, 1.5, 2.2, D - 2.6, D - 2.0), g, False, 0., C['body']); chin_hand(side, C, t, kh, 0. if fist else bump(t, 2.0, 2.3, D - 3.0, D - 2.6))
+    C = chin_solve(side, fist); g = SG[side]; k = track(t, [(.25, 0.), (1.5, 1.), (D - 1.9, 1.), (D - .5, 0.)]); kh = track(t, [(.2, 0.), (1.7, 1.), (D - 2.1, 1.), (D - .5, 0.)]); up_ = bump(t, 1.5, 2.1, D - 3.0, D - 2.3)
+    lean_in(t, D, k, .8 * math.sin(2 * math.pi * (t - 1.5) / 3.2) * bump(t, 1.5, 2.2, D - 2.6, D - 2.0), g, False, 0., C['body']); plant({side: C}, kh); chin_hand(side, C, t, kh, 0. if fist else bump(t, 2.0, 2.3, D - 3.0, D - 2.6))
     o = 'R' if side == 'L' else 'L'; G = SG[o]; pose(o, P_(HOME[o]['w'] + V((-G * CFG.get('chin_x', .050), .012, 0)), V((-G * .62, -.76, .05)), V((-G * .06, 0, -1)), POLE[o], HOME[o]['curl'], flat[o], 2.), k, lift=.010)
     return dict(gaze=(up_ * .8, V((-g * .55, -1.6, 1.75))), elbow=side if 1.9 < t < D - 2.4 else '')
 
@@ -539,13 +592,21 @@ def sip_clip(t, D, G, tilt=34., lipz=None, straw=None, linger=None):
     return dict(props={G.name: (cb, G.p.q if t <= 1.85 or t > 6.1 else q @ G.p.q)}, hold={G.name: G.side} if hold else {G.name: G.side} if .9 < t < 7.2 else {}, gaze=(look, C0 + Z * CH * .7), smile=after, open=.16 * bump(t, 2.65, 2.95, 3.05, 3.3), purse=.42 * bump(t, 2.75, 3.05, 3.85, 4.15) + .12 * bump(t, 4.2, 4.3, 4.35, 4.5))
 
 # ---------------- 拿笔写字 ----------------
+PENS = []
 class Pen:
     """笔在手掌坐标里固定；笔尖要到哪，手腕就跟到哪。拿笔时指尖朝下捏起来，笔绕手的外侧立起来再倒进虎口"""
-    def __init__(s, name, top, rows, wr=None): s.name, s.p, s.TOP, s.rows, s.off = name, PROPS[name], top, rows, None; s.WR = wr or P_(V((-.115, -.300, DESK + .05)), V((.42, -.86, -.28)), V((.62, .02, -.78)), V((-.8, .25, -.9)), PINCH['pen']['curl'], PINCH['pen']['thumb'], 1.); s.dir = s.p.q @ Z
+    def __init__(s, name, top, rows, wr=None): s.name, s.p, s.TOP, s.rows, s.off = name, PROPS[name], top, rows, None; s.WR = wr or P_(V((-.115, -.300, DESK + .05)), V((.42, -.86, -.28)), V((.62, .02, -.78)), V((-.8, .25, -.9)), PINCH['pen']['curl'], PINCH['pen']['thumb'], 1.); s.dir = s.p.q @ Z; PENS.append(s)
     def axis(s):
         pinch = (R.pad('R', 'Index') + R.pad('R', 'Thumb')) / 2; k = R.pb[B('R_Index1')].head; n = (R.pb[B('R_Index1')].head - R.pb[B('R_Little1')].head).normalized(); return pinch, (k + n * .016 * KH + (R.pb[B('R_Hand')].head - k) * .10 - pinch).normalized()
     def setup(s):
-        torso(3., 11., lean=LEAN + 8, hp=20, shR=(1.5, 3)); W = s.WR; R.armik('R', W['w'], W['pole'], W['hd'], W['palm']); R.fingers('R', W['curl'], W['spread'], W['thumb']); R.upd(); pinch, ax = s.axis(); w = R.pb[B('R_Hand')].head; low = R.hand('R')[0][:, 2].min(); s.off, s.ax, s.len = pinch - w, ax, max(.022, (pinch.z - low + .0035) / ax.z); s.tip = s.off - ax * s.len; print('PEN', pv(s.off), pv(ax), round(s.len, 3))
+        torso(3., 11., lean=LEAN + 8, hp=20, shR=(1.5, 3)); W = s.WR; R.armik('R', W['w'], W['pole'], W['hd'], W['palm']); R.fingers('R', W['curl'], W['spread'], W['thumb']); R.upd(); pinch, ax = s.axis(); w = R.pb[B('R_Hand')].head; low = R.hand('R')[0][:, 2].min(); s.off, s.ax, s.len = pinch - w, ax, max(.022, (pinch.z - low + .0035) / ax.z); s.tip = s.off - ax * s.len; s.lay(); print('PEN', pv(s.off), pv(ax), round(s.len, 3))
+    def grab_turn(s):
+        '伸手去捏的时候，手比写字时再往下压一点'
+        side = V(s.WR['hd']).normalized().cross(Z).normalized(); return Q(Z.cross(side).normalized(), math.radians(-10)) @ Q(side, math.radians(-20))
+    def lay(s, turn=-20.):
+        '''笔平时怎么搁着：笔尾和握笔时的方向只差 20 度，捏起来以后笔尾抬一抬就进了虎口，路上一点不碰手指（-75 到 -15 度都行，再往拇指那边就会切进食指）。
+        原来笔尾朝外，一捏住就得在指间甩过去一百多度，看着像自己飞进手里'''
+        a = s.grab_turn() @ s.ax; az = math.atan2(a.y, a.x) - math.radians(turn); s.dir = V((math.cos(az), math.sin(az), 0)); c = CFG.get('pen_at', (.016, -.430)); s.p.pos = V((c[0], c[1], s.p.pos.z)) - s.dir * s.p.sdf.L * .5; s.p.q = aim(s.dir)
     path = USUAL = (50, .6, .15, 6., 0.)
     def swing(s, held, gq, tq, P0, pinch, path=None):
         '笔从平躺转到虎口（held 0→1）：先立起来 top 度，再倒进去。path = (立多高, 立起来占几成时间, 立的时候先转过去几成, 多快进到指间, 刚拿起时笔往外露多少)'
@@ -562,12 +623,12 @@ class Pen:
         res.sort(); s.path = res[0][2]; print('PEN 路线', s.path, '最深', round(res[0][1] * 1000, 1), 'mm，原来', round(next(r[1] for r in res if r[2] == (50, .65, .15, 6., 0.)) * 1000, 1))
     def clip(s, t, D, left=None, think=True):
         if s.off is None: s.setup()
-        TOP = s.TOP; W = s.WR; X0, X1, X2, y0, dy = s.rows; k = track(t, [(.4, 0.), (1.2, 1.), (10.2, 1.), (11.2, 0.)]); th = bump(t, 4.7, 5.3, 6.2, 6.8) if think else 0; at = track(t, [(1.7, 0.), (2.3, 1.), (9.1, 1.), (9.65, 0.)]); held = track(t, [(1.42, 0.), (1.75, 1.), (9.6, 1.), (9.93, 0.)]); over = 1 - track(t, [(1.12, 0.), (1.42, 1.), (9.93, 1.), (10.23, 0.)])
-        rch = bump(t, .8, 1.4, 1.7, 2.3) + bump(t, 8.9, 9.6, 9.9, 10.6); torso(t, D, lean=LEAN + 8 * k - 4 * th + 5 * rch, twist=(4 + 4 * rch) * k, hp=2 + 19 * k - 16 * th, hy=5 * k - 14 * th, hr=5 * k - 9 * th, shR=(1.5 * k, 6 * k), shL=(1 * k, 2 * k)); line = lambda a, b: max(0, min(1, (t - a) / (b - a))); seg = ((2.4, 4.6), (6.9, 7.8), (8.35, 9.1))
+        TOP = s.TOP; W = s.WR; X0, X1, X2, y0, dy = s.rows; k = track(t, [(.4, 0.), (1.2, 1.), (10.25, 1.), (11.25, 0.)]); th = bump(t, 4.7, 5.3, 6.2, 6.8) if think else 0; at = track(t, [(1.70, 0.), (2.62, 1.), (9.05, 1.), (9.80, 0.)]); held = track(t, [(1.46, 0.), (2.56, 1.), (9.10, 1.), (10.00, 0.)]); over = 1 - track(t, [(1.12, 0.), (1.42, 1.), (10.06, 1.), (10.36, 0.)])
+        rch = bump(t, .8, 1.4, 1.7, 2.3) + bump(t, 8.9, 9.6, 9.9, 10.6); torso(t, D, lean=LEAN + 8 * k - 4 * th + 5 * rch, twist=(4 + 4 * rch) * k, hp=2 + 19 * k - 16 * th, hy=5 * k - 14 * th, hr=5 * k - 9 * th, shR=(1.5 * k, 6 * k), shL=(1 * k, 2 * k)); line = lambda a, b: max(0, min(1, (t - a) / (b - a))); seg = ((2.66, 4.6), (6.9, 7.8), (8.35, 9.1))
         x = X0 + (X1 - X0) * line(*seg[0]) + (X0 - X1) * track(t, [(5.3, 0.), (6.7, 1.)]) + (X1 - X0) * line(*seg[1]) + (X0 - X1) * track(t, [(7.82, 0.), (8.34, 1.)]) + (X2 - X0) * line(*seg[2]); y = y0 - dy * track(t, [(5.3, 0.), (6.7, 1.)]) - dy * track(t, [(7.82, 0.), (8.34, 1.)]); wr = next((min(1, (t - a) / .18, (b - t) / .18) for a, b in seg if a < t < b), 0); f = 2 * math.pi
-        down = max(bump(t, 2.15, 2.4, 4.6, 4.8), bump(t, 6.7, 6.9, 7.8, 7.95), bump(t, 8.2, 8.35, 9.1, 9.25)); tip = V((x + wr * (.0020 * math.sin(f * 4.1 * t) + .0011 * math.sin(f * 6.7 * t + 1)), y + wr * (.0030 * math.sin(f * 3.3 * t + .5) + .0014 * math.sin(f * 7.9 * t)), TOP + .0012 * wr * max(0, math.sin(f * 1.3 * t)) + (1 - down) * .012)) + V((-.030, .035, .045)) * th
-        pd = V(W['hd']).normalized(); side = pd.cross(Z).normalized(); tq = Q(Z.cross(side).normalized(), math.radians(-10)) @ Q(side, math.radians(-20)); gq = tq.slerp(Q(), at); P0 = s.p.pos; grab = P0 + s.dir * (s.len + .006) + Z * .001 - tq @ s.off; w = grab.lerp(tip - s.tip, at) + Z * (.035 * math.sin(math.pi * at) + .045 * over); H = HOME['R']['w']
-        P = dict(W); P['w'] = w; P['hd'] = gq @ V(W['hd']); P['palm'] = gq @ V(W['palm']); pinned('R', max(held, bump(t, 1.0, 1.3, 9.95, 10.2))); pose('R', P, k, H.lerp(w, k) + Z * .045 * math.sin(math.pi * k) + V((0, .035, 0)) * math.sin(math.pi * k)); l = left or V((.040, -.030, 0)); pose('L', P_(HOME['L']['w'] + l, V((-.30, -.95, .05)), HOME['L']['palm'], POLE['L'], HOME['L']['curl'], flat['L'], 2.), k, lift=.010)
+        down = max(bump(t, 2.46, 2.66, 4.6, 4.8), bump(t, 6.7, 6.9, 7.8, 7.95), bump(t, 8.2, 8.35, 9.1, 9.25)); tip = V((x + wr * (.0020 * math.sin(f * 4.1 * t) + .0011 * math.sin(f * 6.7 * t + 1)), y + wr * (.0030 * math.sin(f * 3.3 * t + .5) + .0014 * math.sin(f * 7.9 * t)), TOP + .0012 * wr * max(0, math.sin(f * 1.3 * t)) + (1 - down) * .012)) + V((-.030, .035, .045)) * th
+        tq = s.grab_turn(); gq = tq.slerp(Q(), at); P0 = s.p.pos; grab = P0 + s.dir * (s.len + .006) + Z * .001 - tq @ s.off; w = grab.lerp(tip - s.tip, at) + Z * (.035 * math.sin(math.pi * at) + .045 * over); H = HOME['R']['w']
+        P = dict(W); P['w'] = w; P['hd'] = gq @ V(W['hd']); P['palm'] = gq @ V(W['palm']); pinned('R', max(held, bump(t, 1.0, 1.3, 10.05, 10.3))); pose('R', P, k, H.lerp(w, k) + Z * .045 * math.sin(math.pi * k) + V((0, .035, 0)) * math.sin(math.pi * k)); l = left or V((.040, -.030, 0)); pose('L', P_(HOME['L']['w'] + l, V((-.30, -.95, .05)), HOME['L']['palm'], POLE['L'], HOME['L']['curl'], flat['L'], 2.), k, lift=.010)
         if s.path is s.USUAL and L_.mode == 'play' and .02 < held < .98: s.plan(tq, P0)
         p, a = s.swing(held, gq, tq, P0, s.axis()[0]); p.z = max(p.z, TOP); return dict(props={s.name: (p, aim(a))}, hold={s.name: 'R'} if .9 < t < 10.6 else {}, rod=s.name, gaze=(k * (1 - th), LOOKDOWN))
 
@@ -632,12 +693,12 @@ def smooth_arms(fn, D, n, loop):
     L_.st = {}; return out
 def run(name):
     """逐帧生成并检查。每帧量手和桌面；每 2 帧量：手对脸 / 猫 / 东西、袖子对东西、东西对脸和身体、手对手、手臂对身体、拇指对自己的手指"""
-    fn, D, loop, busy, alive = CLIPS[name]; n = prepare(name, fn, D, loop, alive); fr, hips, ex, bad = [], [], [], {}; mg = {}; high = {}; lifts = farm = bend = twist = 0; prevw = None; R.fix = {}; arms = smooth_arms(fn, D, n, loop); sp = {'L': (0, 0), 'R': (0, 0)}; elb = {'L': (-9, 0), 'R': (-9, 0)}
+    fn, D, loop, busy, alive = CLIPS[name]; n = prepare(name, fn, D, loop, alive); fr, hips, ex, bad = [], [], [], {}; elbows = {'L': [], 'R': []}; mg = {}; high = {}; lifts = farm = bend = twist = 0; prevw = None; R.fix = {}; arms = smooth_arms(fn, D, n, loop); sp = {'L': (0, 0), 'R': (0, 0)}; elb = {'L': (-9, 0), 'R': (-9, 0)}
     add_ = lambda key, t, v, *more: bad.setdefault(key, []).append((round(t, 2), round(v * 1000, 1), *more)); low = lambda key, v: mg.__setitem__(key, min(mg.get(key, 9.), v)); held0 = {}
     if loop:                      # 循环的先空跑一秒，跟随的手接上循环末尾的状态
         for i in range(n - 30, n): L_.i, L_.pin = i, {}; R.fix = {s: arms[s][i] for s in 'LR'}; fn(i / FPS, D)
     for i in range(n + 1):
-        t = i / FPS; L_.i, L_.pin = i, {}; R.fix = {s: arms[s][i] for s in 'LR'}; e = fn(t, D); R.upd(); fr.append({b.name: b.rotation_quaternion.copy() for b in R.pb if b.name.startswith('J_Bip')}); hips.append(R.pb[B('C_Hips')].head.copy()); ex.append(e); W = {s: R.pb[B(s + '_Hand')].head.copy() for s in 'LR'}
+        t = i / FPS; L_.i, L_.pin = i, {}; R.fix = {s: arms[s][i] for s in 'LR'}; e = fn(t, D); R.upd(); fr.append({b.name: b.rotation_quaternion.copy() for b in R.pb if b.name.startswith('J_Bip')}); hips.append(R.pb[B('C_Hips')].head.copy()); ex.append(e); [elbows[s].append(tuple(R.pb[B(s + '_LowerArm')].head)) for s in 'LR']; W = {s: R.pb[B(s + '_Hand')].head.copy() for s in 'LR'}
         for s in 'LR':
             g = R.desk_gap(s, soft=False) if not e.get('hold') and name not in ('sit_pet', 'sit_read', 'sit_knead') else min(9., R.desk_gap(s, soft=False) if R.TOP is None else float((lambda p: (p[:, 2] - DESK).min())(R.hand(s)[0]))); low('desk', g); low('sleeve', R.desk_gap(s, True)); lifts = max(lifts, R.info[s]['lift']); farm = max(farm, (R.info[s]['far'], round(t, 2), s)) if farm else (R.info[s]['far'], round(t, 2), s); bend = max(bend, (R.info[s]['bend'], round(t, 2), s)) if bend else (R.info[s]['bend'], round(t, 2), s); twist = max(twist, (abs(R.info[s]['twist']), round(t, 2), s)) if twist else (abs(R.info[s]['twist']), round(t, 2), s)
             elb[s] = max(elb[s], (round(R.info[s]['elbow'].z - R.pb[B(s + '_UpperArm')].head.z, 3), round(t, 2)))
@@ -668,7 +729,7 @@ def run(name):
             z = float(co[R.legvert[s], 2].min()) - R.FLOOR; up = R.footup[s]; low('脚', z)
             if z < -.002: add_('脚陷地' + s, t, z)
             if z - up > .004: add_('脚悬空' + s, t, z - up)
-            el_ = R.info[s]['elbow']; p = co[np.isin(R.vpart, [s + 'f', s + 'u']) & R.bare]; p = p if (np.linalg.norm(p - np.array(el_), axis=1) < .06).sum() > 12 else np.array([el_ + V((0, 0, -.026)), el_.lerp(W[s], .5) + V((0, 0, -.024))]); k = (p[:, 1] < R.EDGE + .002) & (p[:, 1] > -.84) & (np.abs(p[:, 0]) < R.HALF) & (p[:, 2] > DESK - .12); z = float((p[k, 2] - R.under(p[k], False)).min()) if k.any() else 9.
+            el_ = R.info[s]['elbow']; p = co[np.isin(R.vpart, [s + 'f', s + 'u']) & R.bare]; p = p if (np.linalg.norm(p - np.array(el_), axis=1) < .06).sum() > 12 else np.array([el_ + V((0, 0, -min(.026, elbow_low(s)))), el_.lerp(W[s], .5) + V((0, 0, -.024))]); k = (p[:, 1] < R.EDGE + .002) & (p[:, 1] > -.84) & (np.abs(p[:, 0]) < R.HALF) & (p[:, 2] > DESK - .12); z = float((p[k, 2] - R.under(p[k], False)).min()) if k.any() else 9.
             if z < -.006: add_('肘进桌' + s, t, z)
             p = co[np.isin(R.vpart, [s + 'f', s + 'u']) & ~R.bare]; k = (p[:, 1] < R.EDGE - .006) & (np.abs(p[:, 0]) < R.HALF) & (p[:, 2] > DESK - .10) if len(p) else np.zeros(0, bool); z = float((p[k, 2] - DESK).min()) if k.any() else 9.; low('袖离桌', z)
             if z < -.030 and el_.y < R.EDGE + .03: add_('袖进桌沿' + s, t, z)
@@ -706,6 +767,16 @@ def run(name):
         if pn and pn in e['props']:
             tr = BVHTree.FromPolygons(co.tolist(), [q for q, k in R.polys if k == 'Rh']); g = inside_rod(tr, V(e['props'][pn][0]), e['props'][pn][1] @ Z, PROPS[pn].sdf.L)
             if g > .0035: add_(pn + '穿手', t, g)
+    # 手肘撑在桌上的那段：手肘在桌面上横着挪了多少（离它平均停的地方最远多少、最快多快）
+    slide = {}
+    for s in 'LR':
+        p = np.array([q for q, e in zip(elbows[s], ex) if s in (e.get('elbow') or '')])
+        if len(p) < 3: continue
+        m_ = p.mean(0); far_ = lambda a: float(np.linalg.norm(a[:, :2] - m_[:2], axis=1).max()) * 1000; q = np.array(elbows[s]); on = q[(q[:, 2] < m_[2] + .006) & (q[:, 1] < R.EDGE - .03)]          # on：连刚放下、正要抬起的那几帧也算
+        slide[s] = (round(far_(p), 1), round(float(np.linalg.norm(np.diff(p[:, :2], axis=0), axis=1).max()) * FPS * 1000, 1), round(far_(on), 1))
+        if far_(p) > 2 or far_(on) > 8: add_('手肘横滑' + s, 0, far_(on) / 1000)
+    if os.environ.get('ELBOW_LOG'): np.save(f'{OUT}/{name}_elbow.npy', np.array([elbows['L'], elbows['R']])); print('EDGE', R.EDGE, 'DESK', DESK)
+    if slide: print(f'SLIDE {CFG["id"]} {name} 手肘横滑：撑稳后 mm、mm/秒、连同落下抬起 mm {slide}')
     # 最后一小段把残余的差慢慢补到和第一帧一样，接别的动作时不跳
     m = 12
     for b in fr[0]:
@@ -731,6 +802,7 @@ def run(name):
     META[name] = m; L_.mode = 'raw'; R.fix = {}
 def main():
     if len(A) > 1 and A[1] == 'list': print('CLIPS ' + ','.join(CLIPS)); return
+    for p in PENS: p.setup()          # 先把笔搁到该在的地方：别的动作要拿它的位置查有没有碰到
     if len(A) > 1 and A[1].startswith('person:'):          # 坐好的样子存成静态网格：烘焙她投在椅子和桌上的影子用
         idle(0, 10); R.upd(); dg = bpy.context.evaluated_depsgraph_get(); keep = []
         for o in R.meshes:

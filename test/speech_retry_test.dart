@@ -11,7 +11,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'companion_fakes.dart';
 
 class FakeSession implements SpeechSession {
-  FakeSession({this.failure});
+  FakeSession({this.failure, this.gate});
+
+  /// 不为空时，等它完成才算出了第一块声音（或者报错）
+  final Future<void>? gate;
 
   /// 不为空时这次合成在出第一块音频之前失败。
   final Object? failure;
@@ -25,6 +28,7 @@ class FakeSession implements SpeechSession {
 
   @override
   Future<void> get ready async {
+    await gate;
     final error = failure;
     if (error != null) throw error;
   }
@@ -55,7 +59,12 @@ class FakeEngine implements SpeechEngine {
       {this.failures = 0,
       this.tag = '',
       this.cached = 'v1',
-      this.reason = '连不上语音服务，请检查网络'});
+      this.reason = '连不上语音服务，请检查网络',
+      this.retrySame = true,
+      this.gate});
+
+  final bool retrySame;
+  final Future<void>? gate;
 
   /// 失败时的原因
   final String reason;
@@ -100,7 +109,10 @@ class FakeEngine implements SpeechEngine {
       {required Character character, required String voice}) async {
     voices.add(voice);
     final session = FakeSession(
-        failure: failures-- > 0 ? SpeechException(reason) : null);
+        gate: gate,
+        failure: failures-- > 0
+            ? SpeechException(reason, retrySame: retrySame)
+            : null);
     sessions.add(session);
     return session;
   }
@@ -184,6 +196,105 @@ void main() {
     await feed.done;
     expect(other.sessions, hasLength(1));
     expect(errors, ['免费额度用完了']);
+  });
+
+  test('它就是不照着念：不再重连同一个，直接换别的语音', () async {
+    final engine = FakeEngine('qwen', failures: 5, retrySame: false);
+    final other = FakeEngine('doubao');
+    final feed = notifierFor(engine, others: [other]).beginSpeech(testCharacter)!
+      ..add('在呢。')
+      ..finish();
+    await feed.done;
+    expect(engine.sessions, hasLength(1));
+    expect(other.sessions.single.texts.join(), '在呢。');
+    expect(played, 1);
+    expect(errors, isEmpty);
+  });
+
+  group('迟迟不出声', () {
+    const patience = Duration(milliseconds: 60);
+
+    test('备用的从头开始念，先出声用它，原来的停掉；后面的话两边都送到', () async {
+      final engine = FakeEngine('qwen', gate: Completer<void>().future);
+      final ready = Completer<void>();
+      final other = FakeEngine('doubao', gate: ready.future);
+      final used = <String>[];
+      final notifier = notifierFor(engine, others: [other])
+        ..patienceOf = ((_) => patience)
+        ..onEngineUsed = (id, chars, error) => used.add('$id $chars $error');
+      final feed = notifier.beginSpeech(testCharacter)!;
+      await Future<void>.delayed(patience * 2);
+      expect(other.sessions, isEmpty, reason: '话还没写出来，不算语音慢');
+      feed.add('今天有点累。');
+      await Future<void>.delayed(patience * 2);
+      expect(other.sessions, hasLength(1));
+      feed
+        ..add('早点睡。')
+        ..finish();
+      ready.complete();
+      await feed.done;
+      expect(engine.sessions.single.cancelled, isTrue);
+      expect(other.sessions.single.texts.join(), '今天有点累。早点睡。');
+      expect(played, 1);
+      expect(errors, isEmpty);
+      expect(used, ['qwen 10 null', 'doubao 10 null']);
+    });
+
+    test('正常出声的不叫备用；备用的先出错就接着等原来的', () async {
+      final quick = FakeEngine('qwen'), idle = FakeEngine('doubao');
+      final first = (notifierFor(quick, others: [idle])
+            ..patienceOf = ((_) => patience))
+          .beginSpeech(testCharacter)!
+        ..add('在呢。')
+        ..finish();
+      await first.done;
+      await Future<void>.delayed(patience * 2);
+      expect(idle.sessions, isEmpty);
+
+      final ready = Completer<void>();
+      final slow = FakeEngine('qwen', gate: ready.future);
+      final broken = FakeEngine('doubao', failures: 1);
+      final second = (notifierFor(slow, others: [broken])
+            ..patienceOf = ((_) => patience))
+          .beginSpeech(testCharacter)!
+        ..add('在呢。')
+        ..finish();
+      await Future<void>.delayed(patience * 2);
+      expect(broken.sessions, hasLength(1));
+      ready.complete();
+      await second.done;
+      expect(slow.sessions.single.cancelled, isFalse);
+      expect(played, 1);
+      expect(errors, isEmpty);
+    });
+
+    test('音色还没做好的头一句不抢；两边都在念时被打断，全都停掉', () async {
+      final fresh = FakeEngine('qwen',
+          cached: null,
+          gate: Future<void>.delayed(patience * 3));
+      final idle = FakeEngine('doubao');
+      final first = (notifierFor(fresh, others: [idle])
+            ..patienceOf = ((_) => patience))
+          .beginSpeech(testCharacter)!
+        ..add('在呢。')
+        ..finish();
+      await first.done;
+      expect(idle.sessions, isEmpty);
+
+      final never = Completer<void>().future;
+      final one = FakeEngine('qwen', gate: never);
+      final two = FakeEngine('doubao', gate: never);
+      final notifier = notifierFor(one, others: [two])
+        ..patienceOf = ((_) => patience);
+      notifier.beginSpeech(testCharacter)!
+        ..add('在呢。')
+        ..finish();
+      await Future<void>.delayed(patience * 2);
+      notifier.stop();
+      expect(one.sessions.single.cancelled, isTrue);
+      expect(two.sessions.single.cancelled, isTrue);
+      expect(played, 0);
+    });
   });
 
   test('重试途中被新的一句顶掉：不再接着试，也不报错', () async {

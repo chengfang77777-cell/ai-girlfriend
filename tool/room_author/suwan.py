@@ -5,6 +5,7 @@ from kit import *
 ART = lambda n: f'{HERE}/art/{n}.png'
 BOUNDS = [-2.45, 2.45, 2.72, 2.85]          # 左墙、右墙、天花板、屋子朝镜头这边到哪（glTF 坐标）：镜头不许看到这外面
 CHAIR = {"seat": 0.462, "half": 0.2, "front": 0.17, "back": -0.212, "slope": 0.1, "top": 0.9}          # 椅面、椅背在哪：长发搭在上面，不从中间穿过去
+SKIN = [.965, .895, .865]          # 皮肤在这间屋子的灯光下要收一点才不过曝
 WALL_Y, LEFT, RIGHT, TOP = 1.95, -2.45, 2.45, 2.72
 DESK = .700
 CAT = (.430, -.418, DESK + .0178); LAMP = (-.502, -.588, DESK + .350)
@@ -165,13 +166,14 @@ def near():
 import kit, cat as _cat
 def cat(): _cat.build(CAT)        # 橘猫：趴在合上的电脑上打盹
 
+from common import over_sill
 def curtains():
     m = mat('curt', 'fdf4e4', .9, 'weave', 'f7e8d0', scale=.8); x, ww, z0, z1 = WIN; rod = mat('brass', 'b08d4f', .35)
     tube('rod', 'shell', rod, [(x - ww / 2 - .22, WALL_Y - .085, z1 + .10), (x, WALL_Y - .085, z1 + .10), (x + ww / 2 + .20, WALL_Y - .085, z1 + .10)], .009)
     for s, X in ((-1, x - ww / 2 - .02), (1, x + ww / 2 + .0)):
         def f(u, v, s=s, X=X):
             wd = .40 + .05 * (1 - v); p = u * 2 * math.pi * 5.5; d = .026 + .012 * (1 - v)
-            return (X + (u - .5) * wd + .008 * math.sin(p * .5), WALL_Y - .085 + d * math.sin(p) + .010 * math.sin(p * .37 + s), .30 + (z1 + .09 - .30) * v)
+            z = .30 + (z1 + .09 - .30) * v; return (X + (u - .5) * wd + .008 * math.sin(p * .5), WALL_Y - .085 - over_sill(z, z0, z1 + .09) + d * math.sin(p) + .010 * math.sin(p * .37 + s), .30 + (z1 + .09 - .30) * v)
         grid('curt', 'curtain', m, 66, 24, f)
     # 薄纱
     sh = mat('sheer', 'fffaf0', .9)

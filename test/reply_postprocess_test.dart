@@ -34,7 +34,53 @@ Future<Map<String, String>> _reply(
       character: testCharacter, history: const [], userMessage: userMessage);
 }
 
+/// 模型原样写出 [content] 时，最后显示的是什么。
+Future<Map<String, String>> _raw(String content) => DeepSeekApi(
+        apiKey: 'test',
+        maxRetries: 1,
+        client: MockClient((request) async => http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': content}
+                }
+              ]
+            })),
+            200)))
+    .sendMessage(character: testCharacter, history: const [], userMessage: '在吗');
+
 void main() {
+  group('格式坏了也不能把花括号念出来', () {
+    test('写到一半断了：取出已经写好的话', () async {
+      final result = await _raw(
+          r'{"emotion": "happy", "action": "nod", "reply": "刚写完论文，\n正想你呢\');
+      expect(result['reply'], '刚写完论文， 正想你呢'.replaceAll(' ', '\n'));
+      expect(result['emotion'], 'happy');
+      expect(result['action'], 'nod');
+    });
+
+    test('话里带了没转义的引号：整句都在', () async {
+      final result = await _raw(
+          '{"emotion": "neutral", "action": "talk", "reply": "他说"随便"，你就真随便啊", "tool": null}');
+      expect(result['reply'], '他说"随便"，你就真随便啊');
+      expect((await _raw('{"reply": "他说"随便"。"}'))['reply'], '他说"随便"。');
+    });
+
+    test('只有表情、没有话：当作没回上来', () async {
+      for (final content in [
+        '{"emotion": "happy", "action"',
+        '{"emotion": "happy", "action": "talk"}',
+        '{"emotion": "happy", "action": "talk", "reply": ""}',
+      ]) {
+        await expectLater(_raw(content), throwsFormatException, reason: content);
+      }
+    });
+
+    test('模型直接说了句话：照常显示', () async {
+      expect((await _raw('在呢，怎么了。'))['reply'], '在呢，怎么了。');
+    });
+  });
+
   group('模型没给动作时：单个字不再触发动作', () {
     for (final (user, reply) in [
       ('在干嘛', '给你热了杯牛奶。'),

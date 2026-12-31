@@ -214,7 +214,9 @@ void main() {
       session.addAudio(Uint8List(5000)); // 还没连上就开始说
       expect(await session.finish(), '苏晚，我残血了。救我。');
       expect(received, ['run-task', 3200, 1800, 'finish-task']);
-      expect(start['model'], 'qwen-audio-3.1-asr-flash-streaming');
+      expect(start['model'], 'qwen-audio-4-asr-streaming');
+      expect(start['parameters']['intermediate_result_enabled'], isTrue);
+      expect(start['parameters'].containsKey('vad_model'), isFalse);
       expect(start['parameters']['format'], 'pcm');
       expect(start['parameters']['sample_rate'], 16000);
       expect(start['parameters']['vocabulary'], {'苏晚': 4, '残血': 4});
@@ -248,7 +250,20 @@ void main() {
       expect(await paraformer.start().finish(), '残血了。救我。');
       expect(start['model'], 'paraformer-realtime-v2');
       expect(start['parameters'].containsKey('vocabulary'), isFalse);
-      expect(start['parameters'].containsKey('vad_model'), isFalse);
+      expect(start['parameters'].containsKey('intermediate_result_enabled'),
+          isFalse);
+    });
+
+    test('整句话被放进引号里时去掉引号', () async {
+      reply = (action) => switch (action) {
+            'run-task' => [event('task-started')],
+            'finish-task' => [
+                sentence(1, '“夏柠，你看这个怎么样？”', end: true),
+                event('task-finished')
+              ],
+            _ => const [],
+          };
+      expect(await asr().start().finish(), '夏柠，你看这个怎么样？');
     });
 
     test('边说边出字，停顿够久时告诉调用方这句说完了', () async {
@@ -320,16 +335,16 @@ void main() {
 
     test('语音输入：认出测试录音里的话才算通', () async {
       final heard = _Recognizer('你好呀');
-      final good = await checkAsr(AsrEngines.paraformer, 'k', storage,
+      final good = await checkAsr(AsrEngines.qwen4, 'k', storage,
           recognizer: heard, clip: clip);
       expect(good.ok, isTrue);
       expect(good.message, contains('“你好呀”'));
       expect(heard.bytes, 3200, reason: '去掉 44 字节的文件头');
 
-      final silent = await checkAsr(AsrEngines.paraformer, 'k', storage,
+      final silent = await checkAsr(AsrEngines.qwen4, 'k', storage,
           recognizer: _Recognizer(''), clip: clip);
       expect(silent.ok, isFalse);
-      final failed = await checkAsr(AsrEngines.paraformer, 'k', storage,
+      final failed = await checkAsr(AsrEngines.qwen4, 'k', storage,
           recognizer: _Recognizer(const AsrException('连不上')), clip: clip);
       expect(failed, (ok: false, message: '连不上'));
     });
@@ -337,7 +352,7 @@ void main() {
     testWidgets('没指定录音时用应用自带的那段', (tester) async {
       final heard = _Recognizer('你好呀');
       await tester.runAsync(() =>
-          checkAsr(AsrEngines.paraformer, 'k', storage, recognizer: heard));
+          checkAsr(AsrEngines.qwen4, 'k', storage, recognizer: heard));
       expect(heard.bytes, File(asrCheckClip).lengthSync() - 44);
     });
 

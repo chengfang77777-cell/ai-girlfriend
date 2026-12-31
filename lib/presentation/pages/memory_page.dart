@@ -6,6 +6,7 @@ import '../../domain/character_provider.dart';
 import '../../domain/companion/companion_controller.dart';
 import '../../domain/companion/memory_service.dart';
 import '../../domain/companion/mood_service.dart';
+import '../../domain/companion/reminder_service.dart';
 import '../../models/character_names.dart';
 
 /// 她记得的事：摘要、关于你的事实（按分类、带记下的时间）、你说过要发生的事、她的日记。
@@ -29,6 +30,11 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     return time.year == now.year
         ? '${time.month}月${time.day}日'
         : '${time.year}年${time.month}月${time.day}日';
+  }
+
+  String _nameOf(String id) {
+    final character = ref.read(storageServiceProvider).getCharacter(id);
+    return character == null ? '别的角色' : CharacterNames.nameOf(character);
   }
 
   void _notice(String text) {
@@ -155,7 +161,8 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('清除长期记忆'),
-        content: Text('确定让"$name"忘掉这里的全部内容吗？聊天记录不受影响。'),
+        content: Text('确定让"$name"忘掉这里的全部内容吗？聊天记录不受影响。\n'
+            '别的角色也记着的基本情况和喜好，她仍然知道。'),
         actions: [
           TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
@@ -208,6 +215,8 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
           body: const Center(child: Text('先选一个角色')));
     }
     final memory = _memory.load(character.id);
+    final reminders = ref.read(companionControllerProvider).reminders.all();
+    final shared = _memory.sharedFacts(character.id);
     final now = DateTime.now();
     final days = memory.diary.keys.toList()..sort((a, b) => b.compareTo(a));
 
@@ -221,7 +230,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
           child: ListView(padding: const EdgeInsets.all(24), children: [
-            Text('这些只存在这台电脑上。每个角色各记各的。',
+            Text('这些只存在这台电脑上。每个角色各记各的，只有你的基本情况和喜好大家都知道。',
                 style: TextStyle(color: AppTheme.textSecondary)),
             const SizedBox(height: 24),
 
@@ -371,6 +380,62 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                             ),
                         ],
                       const SizedBox(height: 6),
+                    ]),
+            ),
+            const SizedBox(height: 24),
+
+            if (shared.isNotEmpty) ...[
+              _heading('她也知道的', '你告诉别的角色的基本情况和喜好；可以改、可以删，不想共用就去设置里关掉'),
+              Card(
+                child: Column(children: [
+                  for (final item in shared)
+                    ListTile(
+                      key: ValueKey('shared-${item.from}-${item.fact.id}'),
+                      dense: true,
+                      title: Text(item.fact.text,
+                          style: const TextStyle(fontSize: 14.5)),
+                      subtitle: Text([
+                        if (item.fact.createdMs > 0)
+                          '${_dateOf(item.fact.createdMs)}记下',
+                        '${_nameOf(item.from)}记着的',
+                      ].join(' · ')),
+                      trailing: Icon(Icons.edit_outlined,
+                          size: 18, color: AppTheme.textSecondary),
+                      onTap: () => _editFact(item.from, item.fact),
+                    ),
+                ]),
+              ),
+              const SizedBox(height: 24),
+            ],
+
+            _heading('到点叫你', '到时间她会出声叫你；哪个角色在就由哪个来叫'),
+            Card(
+              child: reminders.isEmpty
+                  ? const ListTile(
+                      title: Text('还没有'),
+                      subtitle: Text('跟她说“九点半提醒我吃药”“十分钟后叫我关火”就会记在这里'))
+                  : Column(children: [
+                      for (final reminder in reminders)
+                        ListTile(
+                          key: ValueKey('reminder-${reminder.id}'),
+                          dense: true,
+                          leading: const Icon(Icons.alarm_rounded, size: 20),
+                          title: Text(reminder.text,
+                              style: const TextStyle(fontSize: 14.5)),
+                          subtitle:
+                              Text(ReminderService.whenText(reminder, now)),
+                          trailing: IconButton(
+                            tooltip: '取消这条提醒',
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                            onPressed: () async {
+                              await ref
+                                  .read(companionControllerProvider)
+                                  .reminders
+                                  .remove(reminder.id);
+                              if (mounted) setState(() {});
+                            },
+                          ),
+                        ),
                     ]),
             ),
             const SizedBox(height: 24),

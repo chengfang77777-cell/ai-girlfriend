@@ -35,6 +35,7 @@ class QwenRealtimeTts implements SpeechEngine {
     this.silenceLimit = const Duration(seconds: 12),
     this.sampleWait = const Duration(seconds: 8),
     this.race = true,
+    this.keepEvery = const Duration(seconds: 40),
     Future<Uint8List> Function(String asset)? loadSample,
   })  : _apiKey = apiKey,
         _loadSample = loadSample ??
@@ -58,8 +59,14 @@ class QwenRealtimeTts implements SpeechEngine {
   /// 没有单独写念白语气的角色（自定义角色）用这句。
   static const _defaultTone = '语气轻柔放松，像面对面闲聊。';
 
-  /// 连接空着超过这么久就重新连（服务端会断开空闲的连接）。
-  static const _keepAlive = Duration(seconds: 45);
+  /// 连接这么久没有回音就重新连。实测服务端 133 秒没收到东西才断。
+  static const _keepAlive = Duration(seconds: 100);
+
+  /// 新建一条连接要 1～2.5 秒，比念一句话（约 1 秒）还慢。所以最近说过话的时候一直保着：
+  /// 每隔 [keepEvery] 重发一次同样的设置，不产生用量（实测这样空 400 秒照样能用）。
+  /// 超过 [_stayReady] 没说话就不保了，等你开始打字、说话时再连。
+  final Duration keepEvery;
+  static const _stayReady = Duration(minutes: 20);
 
   /// 专属音色没做成时，过这么久才再试，免得每句话都去试一次。
   static const _prepareCooldown = Duration(minutes: 1);
@@ -92,6 +99,8 @@ class QwenRealtimeTts implements SpeechEngine {
   void Function(String characterId, Object error)? onPrepareFailed;
 
   bool _disposed = false;
+  Timer? _keeper;
+  DateTime _wantedAt = DateTime.now();
   _Line? _line;
 
   /// 陪跑的那条连接
@@ -159,6 +168,20 @@ class QwenRealtimeTts implements SpeechEngine {
       storage.getSetting<dynamic>(
           _keyOf(character, samplesOf(character))) !=
       null;
+
+  /// 正在用哪段现成录音（素材路径）。选的是按描述现做的那个时，给默认的录音；
+  /// 自定义角色没有录音，返回 null。
+  String? sampleOf(Character character) {
+    final samples = samplesOf(character);
+    if (samples == 0) return null;
+    final choice = choiceOf(character);
+    return 'assets/voices/${_nameOf(character, choice < samples ? choice : 0)}.mp3';
+  }
+
+  /// 换成下一段现成录音，只改选择、不做音色。
+  Future<void> useNextSample(Character character) => storage.setSetting(
+      _choiceKey(character),
+      _nameOf(character, (choiceOf(character) + 1) % samplesOf(character)));
 
   /// 换成第 [index] 个声音。做不出来就抛错，仍用原来那个。
   Future<void> choose(Character character, int index,
@@ -312,12 +335,37 @@ class QwenRealtimeTts implements SpeechEngine {
   Future<void> warmUp() async {
     final voice = _lastVoice;
     if (!available || voice == null) return;
+    _wantedAt = DateTime.now();
+    _keepReady();
+    await _bothLines(voice);
+  }
+
+  Future<void> _bothLines(String voice) async {
     unawaited(_openSpare(voice));
     try {
       await _connect(voice);
     } catch (error) {
       debugPrint('QwenRealtimeTts: warm-up failed: $error');
     }
+  }
+
+  void _keepReady() {
+    if (_disposed || _keeper != null) return;
+    _keeper = Timer.periodic(keepEvery, (timer) {
+      final voice = _lastVoice;
+      if (voice == null ||
+          !available ||
+          DateTime.now().difference(_wantedAt) > _stayReady) {
+        timer.cancel();
+        _keeper = null;
+        return;
+      }
+      for (final line in [_line, _spare]) {
+        if (line != null && !line.busy && _fresh(line, voice)) line.keep();
+      }
+      // 断了的（网络闪断、电脑睡过一觉）趁没人说话补上
+      unawaited(_bothLines(voice));
+    });
   }
 
   /// 接下来多半是她说话：记下她的声音，[warmUp] 才知道该提前连哪个。
@@ -462,9 +510,13 @@ class QwenRealtimeTts implements SpeechEngine {
         }
         debugPrint('QwenRealtimeTts: off script, retrying');
       }
-      throw const QwenTtsException('千问实时语音没有照着念，请重试');
+      throw const QwenTtsException('千问实时语音没有照着念，请重试', retrySame: false);
     } finally {
       mine.complete();
+      // 念到一半被打断的连接不能再用：马上补一条，下一句才不用等它连
+      if (!_disposed && voice == _lastVoice && !_fresh(_line, voice)) {
+        unawaited(_bothLines(voice));
+      }
     }
   }
 
@@ -657,6 +709,7 @@ class QwenRealtimeTts implements SpeechEngine {
 
   void dispose() {
     _disposed = true;
+    _keeper?.cancel();
     _line?.close();
     _line = null;
     _spare?.close();
@@ -676,7 +729,9 @@ class _Line {
       } catch (_) {
         return;
       }
-      if (event is Map<String, dynamic>) onEvent?.call(event);
+      if (event is! Map<String, dynamic>) return;
+      lastUsed = DateTime.now();
+      onEvent?.call(event);
     }, onDone: _closed, onError: (Object _) => _closed(), cancelOnError: true);
   }
 
@@ -684,7 +739,10 @@ class _Line {
   final String voice;
   bool alive = true;
   bool busy = false;
+
+  /// 最后一次收到回音或念完一句的时间
   DateTime lastUsed = DateTime.now();
+  Map<String, dynamic>? _session;
   void Function(Map<String, dynamic> event)? onEvent;
   void Function()? onClosed;
 
@@ -696,7 +754,14 @@ class _Line {
     }
   }
 
+  /// 告诉服务端这条还要用：重发一次设置。
+  void keep() {
+    final session = _session;
+    if (session != null) send({'type': 'session.update', 'session': session});
+  }
+
   Future<void> configure(Map<String, dynamic> session) {
+    _session = session;
     final ready = Completer<void>();
     onClosed = () {
       if (!ready.isCompleted) {

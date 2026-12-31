@@ -6,55 +6,41 @@ import 'package:ai_girlfriend/data/doubao_asr.dart';
 import 'package:ai_girlfriend/data/mimo_asr.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// 服务端回一帧识别结果（4 字节头 + 4 字节序号 + 长度 + gzip JSON）。
-List<int> serverFrame(Map<String, dynamic> body, {bool last = false, int seq = 1}) {
-  final payload = gzip.encode(utf8.encode(jsonEncode(body)));
-  return [
-    0x11,
-    (0x9 << 4) | (last ? 0x3 : 0x1),
-    (0x1 << 4) | 0x1,
-    0,
-    ...(ByteData(4)..setInt32(0, last ? -seq : seq)).buffer.asUint8List(),
-    ...(ByteData(4)..setUint32(0, payload.length)).buffer.asUint8List(),
-    ...payload,
-  ];
-}
-
-Map<String, dynamic> result(String text, {bool definite = false}) => {
-      'result': {
-        'text': text,
-        'utterances': [
-          {'text': text, 'definite': definite}
-        ],
-      },
+Map<String, dynamic> partial(String id, String text) => {
+      'type': 'conversation.item.input_audio_transcription.partial',
+      'item_id': id,
+      'partial_transcript': text,
     };
 
-/// 解客户端发来的一帧：类型、是否最后一包、解压后的负载。
-({int type, bool last, List<int> payload}) clientFrame(List<int> data) {
-  final bytes = Uint8List.fromList(data);
-  final size = ByteData.sublistView(bytes).getUint32(4);
-  return (
-    type: bytes[1] >> 4,
-    last: bytes[1] & 0x2 != 0,
-    payload: gzip.decode(bytes.sublist(8, 8 + size)),
-  );
-}
+Map<String, dynamic> completed(String id, String text) => {
+      'type': 'conversation.item.input_audio_transcription.completed',
+      'item_id': id,
+      'transcript': text,
+    };
+
+const created = {
+  'type': 'session.created',
+  'session': {'id': 's'}
+};
+const closed = {'type': 'session.closed'};
 
 void main() {
   late HttpServer server;
   late Map<String, String> headers;
-  late List<({int type, bool last, List<int> payload})> received;
-  late Future<void> Function(WebSocket socket, List<int> data) onFrame;
+  late List<Map<String, dynamic>> received;
+
+  /// 收到一条事件后，服务端回哪些事件
+  late List<Map<String, dynamic>> Function(Map<String, dynamic> event) reply;
 
   setUp(() async {
     received = [];
     headers = {};
-    onFrame = (_, __) async {};
+    reply = (_) => const [];
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
       request.headers.forEach((name, values) => headers[name] = values.join(','));
       if (request.headers.value('x-api-key') == 'bad') {
-        request.response.statusCode = 403;
+        request.response.statusCode = 401;
         await request.response.close();
         return;
       }
@@ -64,12 +50,15 @@ void main() {
       } catch (_) {
         return; // 客户端在握手途中就挂断了（取消的那句）
       }
-      socket.listen((data) async {
-        received.add(clientFrame(data as List<int>));
+      socket.listen((data) {
+        final event = jsonDecode(data as String) as Map<String, dynamic>;
+        received.add(event);
         try {
-          await onFrame(socket, data);
+          for (final answer in reply(event)) {
+            socket.add(jsonEncode(answer));
+          }
         } catch (_) {
-          // 客户端已经挂断（比如收到错误帧后），再写就会失败：测试服务端忽略
+          // 客户端已经挂断，再写就会失败：测试服务端忽略
         }
       }, onError: (Object _) {}, cancelOnError: true);
     });
@@ -77,76 +66,100 @@ void main() {
 
   tearDown(() => server.close(force: true));
 
-  DoubaoAsr asr({String key = 'test-key'}) => DoubaoAsr(
+  DoubaoAsr asr({String key = 'test-key', List<String> hotwords = const []}) =>
+      DoubaoAsr(
         apiKey: () => key,
-        url: 'ws://127.0.0.1:${server.port}/api/v3/sauc/bigmodel_async',
+        url: 'ws://127.0.0.1:${server.port}/api/v3/speech-to-text/realtime',
+        finalTimeout: const Duration(milliseconds: 600),
+        hotwords: () => hotwords,
       );
 
-  test('按官方协议发请求：鉴权头、gzip JSON 参数、200 毫秒一包音频、最后一包带标记', () async {
+  test('按官方协议：建会话 → 收到确认才送音频 → 结束会话，音频一点不少', () async {
     final partials = <String>[];
-    onFrame = (socket, data) async {
-      final frame = clientFrame(data);
-      if (frame.type != 0x2) return;
-      socket.add(frame.last
-          ? serverFrame(result('今天吃火锅吗？', definite: true), last: true, seq: 3)
-          : serverFrame(result('今天吃'), seq: 2));
-    };
+    reply = (event) => switch (event['type']) {
+          'session.create' => [created],
+          'session.close' => [
+              partial('a', '今天吃'),
+              completed('a', '今天吃火锅吗？'),
+              closed
+            ],
+          _ => const [],
+        };
     final session = asr().start(onPartial: partials.add);
-    // 一次给 0.5 秒：应该拆成 200 毫秒一包，剩下的和最后一包一起发
-    session.addAudio(Uint8List(16000));
-    final text = await session.finish();
-
-    expect(text, '今天吃火锅吗？');
-    expect(partials, contains('今天吃'));
+    // 还没连上就开始说：先攒着，连上后按 100 毫秒一包补发
+    session.addAudio(Uint8List(8000));
+    expect(await session.finish(), '今天吃火锅吗？');
+    expect(partials, ['今天吃', '今天吃火锅吗？']);
     expect(headers['x-api-key'], 'test-key');
-    expect(headers['x-api-resource-id'], 'volc.seedasr.sauc.duration');
-    expect(headers['x-api-request-id'], isNotEmpty);
 
-    final request = jsonDecode(utf8.decode(received.first.payload));
-    expect(received.first.type, 0x1);
-    expect(request['audio']['format'], 'pcm');
-    expect(request['audio']['rate'], 16000);
-    expect(request['request']['model_name'], 'bigmodel');
-    expect(request['request']['end_window_size'], 600);
-    expect((request['request'] as Map).containsKey('corpus'), isFalse,
+    final input = received.first['session']['audio']['input'];
+    expect(received.first['type'], 'session.create');
+    expect(input['format'], {'type': 'pcm', 'rate': 16000});
+    expect(input['transcription'],
+        {'model': 'seed-asr-realtime-2.5-261225', 'delay': 'medium'},
         reason: '没有热词时不带');
-
-    final audio = received.skip(1).toList();
-    expect(audio.map((f) => f.payload.length), [6400, 6400, 3200]);
-    expect(audio.map((f) => f.last), [false, false, true]);
+    expect(input['turn_detection'],
+        {'type': 'server_vad', 'silence_duration_ms': 600});
+    expect(received.last['type'], 'session.close');
+    expect([
+      for (final event in received)
+        if (event['type'] == 'input_audio_buffer.append')
+          base64Decode(event['audio']).length
+    ], [
+      3200,
+      3200,
+      1600
+    ]);
   });
 
-  test('她的名字按官方文档的写法当热词：corpus.context 是序列化好的 {"hotwords":[{"word":…}]}', () {
-    final payload = DoubaoAsr(
-      apiKey: () => 'k',
-      hotwords: () => ['夏柠', '柠柠', ' ', '夏柠'],
-    ).requestPayload;
-    final context = (payload['request'] as Map)['corpus']['context'] as String;
-    expect(jsonDecode(context), {
-      'hotwords': [
-        {'word': '夏柠'},
-        {'word': '柠柠'},
-      ]
-    });
+  test('热词去掉空的和重复的；纠正强度用保守档，免得把别的词听成她的名字', () {
+    final event = asr(hotwords: ['夏柠', '柠柠', ' ', '夏柠']).createEvent;
+    expect(event['session']['audio']['input']['transcription']['keywords'],
+        ['夏柠', '柠柠']);
+    expect(event['extension']['request'],
+        {'mode': 'transcribe', 'hotword_recall_level': 1});
   });
 
-  test('服务端判定说完（definite）时回调，收尾后不再回调', () async {
+  test('中间停顿过：每句说完都回调，文字按先后拼起来', () async {
     var endpoints = 0;
-    onFrame = (socket, data) async {
-      final frame = clientFrame(data);
-      if (frame.type != 0x2) return;
-      socket.add(frame.last
-          ? serverFrame(result('好。', definite: true), last: true, seq: 9)
-          : serverFrame(result('好。', definite: true), seq: 2));
+    var sent = false;
+    reply = (event) {
+      if (event['type'] == 'session.create') return [created];
+      if (event['type'] == 'session.close') {
+        return [completed('b', '我去洗澡。'), closed];
+      }
+      if (sent) return const [];
+      sent = true;
+      return [completed('a', '好。'), partial('b', '我去')];
     };
-    final session = asr().start(onEndpoint: () => endpoints++);
-    session.addAudio(Uint8List(6400));
+    final session = asr().start(onEndpoint: () => endpoints++)
+      ..addAudio(Uint8List(6400));
     for (var i = 0; i < 100 && endpoints == 0; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect(endpoints, 1);
-    expect(await session.finish(), '好。');
-    expect(endpoints, 1);
+    expect(await session.finish(), '好。我去洗澡。');
+    expect(endpoints, 1, reason: '收尾后不再回调');
+  });
+
+  test('只拿到半句就没下文时报错（换别的识别重认整句），不能把半句交出去', () async {
+    reply = (event) => switch (event['type']) {
+          'session.create' => [created],
+          'session.close' => [partial('a', '蕾姆')],
+          _ => const [],
+        };
+    final session = asr().start()..addAudio(Uint8List(6400));
+    await expectLater(session.finish(), throwsA(isA<AsrException>()));
+  });
+
+  test('句子都定下来了、只差结束确认时，照样交出文字', () async {
+    reply = (event) => switch (event['type']) {
+          'session.create' => [created],
+          'session.close' => [completed('a', '在吗？')],
+          _ => const [],
+        };
+    final session = asr().start()..addAudio(Uint8List(6400));
+    expect(await session.finish(), '在吗？');
   });
 
   test('没开通或密钥不对（握手被拒）时给出明确的错误', () async {
@@ -157,21 +170,23 @@ void main() {
             .having((e) => e.message, 'message', contains('开通'))));
   });
 
-  test('服务端返回错误帧时报错', () async {
-    var sent = false;
-    onFrame = (socket, data) async {
-      if (sent) return;
-      sent = true;
-      final message = utf8.encode('quota exceeded');
-      socket.add([
-        0x11, 0xF0, 0x10, 0,
-        ...(ByteData(4)..setUint32(0, 45000081)).buffer.asUint8List(),
-        ...(ByteData(4)..setUint32(0, message.length)).buffer.asUint8List(),
-        ...message,
-      ]);
-    };
-    final session = asr().start()..addAudio(Uint8List(6400));
-    await expectLater(session.finish(), throwsA(isA<AsrException>()));
+  test('会话建不起来、会话失败时报错', () async {
+    const error = {'code': 'quota_exceeded', 'message': 'x'};
+    reply = (event) => event['type'] == 'session.create'
+        ? [
+            {'type': 'error', 'error': error}
+          ]
+        : const [];
+    await expectLater((asr().start()..addAudio(Uint8List(6400))).finish(),
+        throwsA(isA<AsrException>()));
+    reply = (event) => event['type'] == 'session.create'
+        ? [
+            created,
+            {'type': 'session.failed', 'error': error}
+          ]
+        : const [];
+    await expectLater((asr().start()..addAudio(Uint8List(6400))).finish(),
+        throwsA(isA<AsrException>()));
   });
 
   test('取消的这句不报错', () async {

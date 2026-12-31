@@ -11,10 +11,10 @@ import 'mimo_asr.dart';
 import 'qwen_tts.dart' show WebSocketConnector;
 import 'speech_recognizer.dart';
 
-/// 千问流式语音识别（阿里云百炼 `qwen-audio-3.1-asr-flash-streaming`）：边说边识别。
+/// 千问流式语音识别（阿里云百炼 `qwen-audio-4-asr-streaming`）：边说边识别。
 ///
 /// 协议按官方文档《Qwen-Audio-ASR-Streaming》的客户端事件、服务端事件实现
-/// （2026-12-23 核对并用真实接口验证）：run-task → task-started → 二进制音频 →
+/// （2026-12-31 核对并用真实接口验证）：run-task → task-started → 二进制音频 →
 /// finish-task → task-finished，识别结果在 `payload.output.sentence`。
 ///
 /// [paraformerModel] 用的是同一套协议，只是不能直接传热词。
@@ -35,9 +35,9 @@ class QwenAsr implements SpeechRecognizer {
         _connector = connector ??
             ((url, headers) => WebSocket.connect(url, headers: headers));
 
-  static const model = 'qwen-audio-3.1-asr-flash-streaming';
+  static const model = 'qwen-audio-4-asr-streaming';
 
-  /// 百炼每月 1 号自动发 10 小时免费额度的识别模型（官方《模型价格》，2026-12-23 核对）。
+  /// 每月 1 号自动发 10 小时免费额度的识别模型（2026-12-31 在用户的百炼「免费额度」页核对）。
   static const paraformerModel = 'paraformer-realtime-v2';
 
   final String modelId;
@@ -56,7 +56,7 @@ class QwenAsr implements SpeechRecognizer {
   final Duration finalTimeout;
 
   @override
-  String get id => modelId == paraformerModel ? 'paraformer' : 'qwen';
+  String get id => modelId == paraformerModel ? 'paraformer' : 'qwen4';
 
   @override
   bool get available => _apiKey().trim().isNotEmpty;
@@ -88,8 +88,8 @@ class QwenAsr implements SpeechRecognizer {
       'parameters': {
         'format': 'pcm',
         'sample_rate': 16000,
-        // 说话人离麦克风近（耳机、桌面麦克风）
-        if (!paraformer) 'vad_model': 'near_meeting_16k',
+        // 不开的话一句说完才给字，边说边出的字就没有了
+        if (!paraformer) 'intermediate_result_enabled': true,
         'max_sentence_silence': endWindowMs,
         'language_hints': ['zh', 'en'],
         if (words.isNotEmpty && !paraformer)
@@ -240,7 +240,7 @@ class _QwenAsrSession implements RecognitionSession {
 
   void _onSentence(Map<dynamic, dynamic> sentence) {
     if (sentence['heartbeat'] == true) return;
-    // Paraformer 不带句子编号，用这句开始的时间（毫秒）区分
+    // 没带句子编号时，用这句开始的时间（毫秒）区分
     final id = sentence['sentence_id'] ?? sentence['begin_time'];
     final text = sentence['text'];
     if (id is! int || text is! String) return;

@@ -23,6 +23,13 @@ void main() {
     late HttpServer server;
     late List<Map<String, dynamic>> sessions;
     late List<String> scripts;
+    late int connections;
+    late List<WebSocket> sockets;
+    Future<void> dropAll() async {
+      for (final socket in sockets) {
+        await socket.close();
+      }
+    }
 
     /// 第几次请求念什么；默认照着念
     late String Function(int index, String script) speak;
@@ -43,6 +50,8 @@ void main() {
     setUp(() async {
       sessions = [];
       scripts = [];
+      connections = 0;
+      sockets = [];
       speak = (_, script) => script;
       failure = null;
       stall = false;
@@ -57,6 +66,8 @@ void main() {
       server.listen((request) async {
         expect(request.uri.queryParameters['model'], QwenRealtimeTts.model);
         final socket = await WebSocketTransformer.upgrade(request);
+        connections++;
+        sockets.add(socket);
         void send(Map<String, dynamic> event) => socket.add(jsonEncode(event));
         var script = '';
         socket.listen((data) {
@@ -96,9 +107,11 @@ void main() {
     });
     tearDown(() => server.close(force: true));
 
-    QwenRealtimeTts build({bool race = false}) {
+    QwenRealtimeTts build(
+        {bool race = false, Duration keepEvery = const Duration(minutes: 1)}) {
       final tts = QwenRealtimeTts(
         race: race,
+        keepEvery: keepEvery,
         storage: storage,
         apiKey: () => 'k',
         wsUrl: 'ws://127.0.0.1:${server.port}/realtime',
@@ -223,6 +236,38 @@ void main() {
       final before = scripts.length;
       speak = (index, script) => index < before + 2 ? '我是千问，有什么可以帮你？' : script;
       expect(await say(tts, ['你叫什么名字呀？']), '你叫什么名字呀？');
+    });
+
+    test('说完话一直保着连接：重发设置不重连，断了自己补上', () async {
+      final tts = build(keepEvery: const Duration(milliseconds: 60));
+      await say(tts, ['在呢。']);
+      final opened = connections;
+      expect(opened, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      expect(connections, opened);
+      expect(sessions.length, greaterThanOrEqualTo(3));
+      expect(sessions.last, sessions.first);
+      await say(tts, ['还在。']);
+      expect(connections, opened, reason: '下一句不用再连');
+
+      await dropAll();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(connections, opened + 1, reason: '还没人说话就已经补好了');
+    });
+
+    test('念到一半被打断：马上补一条连接，不等下一句才连', () async {
+      stall = true;
+      final tts = build();
+      final session = await tts.start(character: character, voice: 'v');
+      session.addText('今天天气怎么样？');
+      await session.ready;
+      expect(connections, 1);
+      await session.cancel();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(connections, 2);
+      stall = false;
+      expect(await say(tts, ['还在。']), '还在。');
+      expect(connections, 2);
     });
 
     test('没有回应时报错，不会一直等', () async {

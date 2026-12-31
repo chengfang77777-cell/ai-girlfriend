@@ -8,7 +8,7 @@ HANDLE = V((-.0555, 0, .036))
 @clip('sit_chin', 9.0)
 def chin(t, D): return chin_clip(t, D, 'R')
 @clip('sit_doze', 12.0)
-def doze(t, D): return chin_clip(t, D, 'L', doze=True)
+def doze(t, D): return chin_clip(t, D, 'L', fist=True, doze=True)
 
 # ---------------- 捏着杯耳喝红茶：先闻一下，再抿一口，放回碟子里 ----------------
 @clip('sit_sip', 9.4, busy=(1.2, 7.7))

@@ -619,6 +619,11 @@ let scene,camera,renderer,controls,currentVrm,clock=new THREE.Clock();
 window._isLipSyncPlaying = false;  // 全局变量，用于标记 lip-sync 是否在播放
 
 renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+  // 显卡重置（驱动更新、显存被别的程序占满、睡眠醒来）会把画面整个丢掉。
+  // 房间、人物、预热好的着色器都得重来，零碎补不如重新加载页面：应用每隔几秒来问一次
+  let pageHealth='ok';
+  renderer.domElement.addEventListener('webglcontextlost',()=>{pageHealth='lost';});
+  window.pageHealth=()=>renderer.getContext().isContextLost()?'lost':pageHealth;
 renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
 renderer.setSize(window.innerWidth,window.innerHeight);
 renderer.outputColorSpace=THREE.SRGBColorSpace;
@@ -1282,12 +1287,14 @@ function tuckSkin(vrm, depth = .009) {
     const s = p.map((x, k) => x - t.a[k]), u = dot(s, h) / det, q = cross(s, t.u), w = dot(n, q) / det, d = dot(t.v, q) / det;
     return u >= -.02 && w >= -.02 && u + w <= 1.02 && d > -.002 && d < REACH;
   });
-  const points = [];
+  const points = [], palms = [];
   for (const mesh of skins) {
     const {position, normal, skinIndex, skinWeight} = mesh.geometry.attributes, upper = mesh.skeleton.bones.map(b => /(Shoulder|UpperArm|LowerArm|UpperChest|C_Chest)$/.test(b.name));
+    const hand = mesh.skeleton.bones.map(b => /_Hand$/.test(b.name));
     for (const i of new Set(mesh.geometry.index.array)) {
-      let weight = 0;
-      for (let k = 0; k < 4; k++) if (upper[skinIndex.getComponent(i, k)]) weight += skinWeight.getComponent(i, k);
+      let weight = 0, palm = 0;
+      for (let k = 0; k < 4; k++) { if (upper[skinIndex.getComponent(i, k)]) weight += skinWeight.getComponent(i, k); if (hand[skinIndex.getComponent(i, k)]) palm += skinWeight.getComponent(i, k); }
+      if (palm > .5) palms.push(V(position, i));
       if (weight < .5) continue;
       const p = V(position, i), n = V(normal, i);
       points.push({position, i, p, n, hidden: covered(p, n)});
@@ -1301,7 +1308,8 @@ function tuckSkin(vrm, depth = .009) {
     return under > all * .8;
   });
   for (const q of lost) q.hidden = true;
-  const bare = points.filter(q => !q.hidden).map(q => q.p), NEAR = .012, FULL = .045, done = new Map();
+  // 手掌不收，所以也算露在外面的：小臂往手腕去要逐渐收到 0，不然手腕突然细一圈，手像是断开的
+  const bare = points.filter(q => !q.hidden).map(q => q.p).concat(palms), NEAR = .012, FULL = .045, done = new Map();
   let moved = 0;
   for (const {position, i, p, n, hidden} of points) {
     if (!hidden) continue;
@@ -1310,7 +1318,9 @@ function tuckSkin(vrm, depth = .009) {
     done.get(position).add(i);
     let near = FULL * FULL;
     for (const q of bare) near = Math.min(near, (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2);
-    const amount = depth * Math.max(0, Math.min(1, (Math.sqrt(near) - NEAR) / (FULL - NEAR)));
+    // 袖口里看得见的那截手腕（离手掌 10 厘米以内）收得更慢，抬手往袖口里看才不是一根细棍
+    let palm = 1; for (const q of palms) palm = Math.min(palm, (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2);
+    const amount = depth * Math.max(0, Math.min(1, (Math.sqrt(near) - NEAR) / (FULL - NEAR), (Math.sqrt(palm) - .05) / .06));
     if (!amount) continue;
     underCloth.get(position).set(i, amount / depth);
     position.setXYZ(i, p[0] - n[0] * amount, p[1] - n[1] * amount, p[2] - n[2] * amount); position.needsUpdate = true; moved++;
@@ -1318,34 +1328,6 @@ function tuckSkin(vrm, depth = .009) {
   return moved;
 }
 // END SKIN_TUCK
-
-// 夏柠的两张贴图有画漏的地方，加载后在内存里补一笔（模型文件不动）。同一张图只补一次，亮部暗部共用
-const _repainted = new WeakMap();
-function repaint(material, paint) {
-  for (const texture of new Set([material.map, material.shadeMultiplyTexture])) {
-    const image = texture?.image;
-    if (!image?.width || image instanceof HTMLCanvasElement) continue;
-    let canvas = _repainted.get(image);
-    if (!canvas) {
-      canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
-      const g = canvas.getContext('2d');
-      g.drawImage(image, 0, 0);
-      paint(g, image, u => Math.round(u * image.width), v => Math.round(v * image.height));
-      _repainted.set(image, canvas);
-    }
-    texture.image = canvas; texture.needsUpdate = true;
-  }
-}
-// 画黑丝袜时，笔刷蹭到了旁边右手拇指的那一条，拇指根部有一小块灰：用紧挨着的干净颜色把那几列盖掉
-const cleanThumb = (g, image, x, y) => g.drawImage(image, x(.245), y(.7225), 2, y(.8095) - y(.7225), x(.2375), y(.7225), x(.245) - x(.2375), y(.8095) - y(.7225));
-// 两只袖子上有几个没涂到的小洞，袖缝也是空的，胳膊会从里面露出来：涂成和旁边一样的白（裙子的红色是材质乘上去的）
-function mendSleeves(g, image, x, y) {
-  for (const [from, to] of [[0, .258], [.742, 1]]) {
-    const patch = g.getImageData(x(from), y(.238), x(to) - x(from), y(.507) - y(.238)), d = patch.data;
-    for (let i = 0; i < d.length; i += 4) if (d[i + 3] < 250 || Math.max(d[i], d[i + 1], d[i + 2]) < 200) d[i] = d[i + 1] = d[i + 2] = d[i + 3] = 255;
-    g.putImageData(patch, x(from), y(.238));
-  }
-}
 
 // 摆动骨骼每次算完，把这一节相对出厂形状的弯曲限制在 degrees 度以内
 function limitBend(joint, degrees) {
@@ -1366,29 +1348,95 @@ function limitBend(joint, degrees) {
 // 鬓角也一样：不能比站直时更往脸里去，不然歪头时脸会从头发里透出来。
 class HairLimit {
   // axis：不能往哪个方向的反面去；least(在骨头坐标里的位置)：沿这个方向至少在哪
-  constructor(axis, least) { Object.assign(this, {axis, least}); }
+  constructor(axis, least, ease = .3) { Object.assign(this, {axis, least, ease}); }
   get type() { return 'limit'; }
   calculateCollision(matrix, position, radius, target) {
     const local = target.copy(position).applyMatrix4(HairLimit.inverse.copy(matrix).invert());
     const gap = local.dot(this.axis) - this.least(local);
     // 每帧只推回去一部分：一下推到位的话，会和椅背、手臂的碰撞来回打架，头发一跳一跳的
     target.copy(this.axis).transformDirection(matrix);
-    return gap < 0 ? gap * HairLimit.ease : gap;
+    return gap < 0 ? gap * this.ease : gap;
   }
 }
-HairLimit.inverse = new THREE.Matrix4(); HairLimit.ease = .3;
+HairLimit.inverse = new THREE.Matrix4();
+// 上身的衣服在胸口骨头的坐标里，(左右, 高低) 处最靠前到哪（模型朝 -z）
+function clothFront(vrm, toChest) {
+  const W = 48, H = 50, step = .01, grid = new Float32Array(W * H).fill(1), pins = new Map(), v = new THREE.Vector3(), X = x => x / step + W / 2, Y = y => (y + .28) / step;
+  vrm.scene.traverse(o => {
+    if (!o.isSkinnedMesh || !/Body|CLOTH/i.test([].concat(o.material)[0]?.name || '')) return;
+    const index = o.geometry.index?.array, seen = new Map();
+    const at = k => { if (!seen.has(k)) { o.getVertexPosition(k, v).applyMatrix4(o.matrixWorld).applyMatrix4(toChest); seen.set(k, [X(v.x), Y(v.y), v.z]); } return seen.get(k); };
+    for (let t = 0; t < (index?.length || 0); t += 3) {
+      const [a, b, c] = [at(index[t]), at(index[t + 1]), at(index[t + 2])], area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+      if (Math.abs(area) < 1e-6) continue;
+      for (let y = Math.max(0, Math.floor(Math.min(a[1], b[1], c[1]))); y <= Math.min(H - 1, Math.ceil(Math.max(a[1], b[1], c[1]))); y++)
+        for (let x = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0]))); x <= Math.min(W - 1, Math.ceil(Math.max(a[0], b[0], c[0]))); x++) {
+          const s = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / area, u = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / area;
+          if (s < -.01 || u < -.01 || s + u > 1.01) continue;
+          const z = a[2] + s * (b[2] - a[2]) + u * (c[2] - a[2]);
+          if (z >= grid[y * W + x]) continue;
+          grid[y * W + x] = z;
+          // 每两厘米记一个点，肩膀动的时候看它挪到哪了
+          if (y > 14 && x % 2 === 0 && y % 2 === 0) pins.set(y * W + x, [o, index[t]]);
+        }
+    }
+  });
+  // 发片有宽度：左右两厘米里取最靠前的。没有衣服的地方顺着往后斜过去（肩膀以上），再抹平：界限要是突然断掉，发梢滑过肩头时会抖
+  const wide = grid.map((_, i) => { let z = 1; const x = i % W; for (let k = -2; k <= 2; k++) if (x + k >= 0 && x + k < W) z = Math.min(z, grid[i + k]); return z; });
+  for (let y = 1; y < H; y++) for (let x = 0; x < W; x++) if (wide[y * W + x] > .9 && wide[(y - 1) * W + x] < .9) wide[y * W + x] = wide[(y - 1) * W + x] + .015;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (wide[y * W + x] > .9) wide[y * W + x] = .9;
+  const flat = wide.map((_, i) => { let sum = 0; const x = i % W, y = Math.floor(i / W); for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) sum += wide[Math.max(0, Math.min(H - 1, y + a)) * W + Math.max(0, Math.min(W - 1, x + b))]; return sum / 25; });
+  const rest = (px, py) => {
+    const x = Math.max(0, Math.min(W - 1.001, X(px))), y = Math.max(0, Math.min(H - 1.001, Y(py))), i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, at = (a, b) => flat[(j + b) * W + i + a];
+    return (at(0, 0) * (1 - u) + at(1, 0) * u) * (1 - v) + (at(0, 1) * (1 - u) + at(1, 1) * u) * v;
+  };
+  // 抬手、往前伸手时肩膀和袖子会往前鼓：每帧看这些点比站直时靠前了多少，附近的界限跟着挪
+  const points = [...pins.values()], now = new Float32Array(points.length * 3);
+  const surface = (x, y) => {
+    let most = 0;
+    for (let k = 0; k < now.length; k += 3) if (now[k + 2] < 0) { const d = ((now[k] - x) ** 2 + (now[k + 1] - y) ** 2) / .0009; if (d < 4) most = Math.min(most, now[k + 2] * Math.exp(-d * .7)); }
+    return rest(x, y) + most;
+  };
+  surface.follow = toChest => points.forEach(([o, k], n) => {
+    o.getVertexPosition(k, v).applyMatrix4(o.matrixWorld).applyMatrix4(toChest);
+    now[n * 3] = v.x; now[n * 3 + 1] = v.y; now[n * 3 + 2] = Math.max(-.08, v.z - rest(v.x, v.y) - .004);
+  });
+  return surface;
+}
+// 这一节头发的发片，比中间那根骨头往后多出多少。垂到脖子以下的先往骨头压平：骨头挡住了，后面几缕薄片还是会扎在肩头里
+function strandDepth(vrm, joint, toChest, neckY) {
+  const v = new THREE.Vector3(), head = joint.bone.getWorldPosition(new THREE.Vector3()).applyMatrix4(toChest), tail = joint.child.getWorldPosition(new THREE.Vector3()).applyMatrix4(toChest);
+  let most = 0;
+  vrm.scene.traverse(o => {
+    const i = o.isSkinnedMesh ? o.skeleton.bones.indexOf(joint.bone) : -1; if (i < 0) return;
+    const {position, skinIndex, skinWeight} = o.geometry.attributes, moved = [];
+    for (const k of new Set(o.geometry.index?.array)) for (let n = 0; n < 4; n++) {
+      const w = skinWeight.getComponent(k, n);
+      if (skinIndex.getComponent(k, n) !== i || w < .05) continue;
+      o.getVertexPosition(k, v).applyMatrix4(o.matrixWorld).applyMatrix4(toChest);
+      const behind = v.z - head.z - (tail.z - head.z) * Math.max(0, Math.min(1.2, (head.y - v.y) / Math.max(.01, head.y - tail.y)));
+      if (behind <= 0) continue;
+      const flat = .75 * Math.max(0, Math.min(1, (neckY + .08 - v.y) / .08));
+      moved.push([k, behind * flat * w]); if (w > .4) most = Math.max(most, behind * (1 - flat));
+    }
+    for (const [k, by] of moved) position.setZ(k, position.getZ(k) - by);
+    if (moved.length) position.needsUpdate = true;
+  });
+  return Math.min(.04, most);
+}
 function guardHair(vrm, isHair) {
   const mgr = vrm.springBoneManager, bone = n => vrm.humanoid?.getRawBoneNode(n), head = bone('head'), neck = bone('neck'), chest = bone('upperChest') || bone('chest');
   if (!mgr || !head || !neck || !chest) return 0;
   vrm.scene.updateMatrixWorld(true);
   const at = (from, v) => v.clone().applyMatrix4(new THREE.Matrix4().copy(from.matrixWorld).invert()), neckY = neck.position.y;
-  // 后背的轮廓：在胸口骨头的坐标里，每 2 厘米高一格，这一格身子（含衣服）最靠后在哪
-  const back = new Float32Array(50).fill(-1), toChest = chest.matrixWorld.clone().invert(), row = y => Math.max(0, Math.min(49, Math.round((y + .7) / .02))), v = new THREE.Vector3();
+  // 身子的轮廓：在胸口骨头的坐标里，每 2 厘米高一格，这一格身子（含衣服）最靠后在哪；front 是两侧长发垂的那一条最靠前在哪
+  const back = new Float32Array(50).fill(-1), front = new Float32Array(50).fill(1), toChest = chest.matrixWorld.clone().invert(), row = y => Math.max(0, Math.min(49, Math.round((y + .7) / .02))), v = new THREE.Vector3();
   vrm.scene.traverse(o => {
     if (!o.isSkinnedMesh || !/Body|CLOTH/i.test([].concat(o.material)[0]?.name || '')) return;
     o.skeleton.update();
     for (const k of new Set(o.geometry.index?.array)) {
       o.getVertexPosition(k, v).applyMatrix4(o.matrixWorld).applyMatrix4(toChest);
+      if (Math.abs(v.x) > .085 && Math.abs(v.x) < .15 && v.y > -.7 && v.y < .28) front[row(v.y)] = Math.min(front[row(v.y)], v.z);
       if (Math.abs(v.x) < .12 && v.y > -.7 && v.y < .28) back[row(v.y)] = Math.max(back[row(v.y)], v.z);
     }
   });
@@ -1399,7 +1447,7 @@ function guardHair(vrm, isHair) {
   // 相邻几格抹平，格子之间连着算，头发上下动时界限不会一格一格地跳
   const smooth = back.map((_, k) => { let sum = 0; for (let i = -3; i <= 3; i++) sum += back[Math.max(0, Math.min(49, k + i))]; return sum / 7; });
   const surface = y => { const at = Math.max(0, Math.min(48.999, (y + .7) / .02)), k = Math.floor(at); return smooth[k] + (smooth[k + 1] - smooth[k]) * (at - k); };
-  const colliders = [], untwist = [];
+  const colliders = [], untwist = []; let cloth = null;
   const limit = (joint, parent, shape) => { const c = new VRMSpringBoneCollider(shape); parent.add(c); colliders.push(c); joint.colliderGroups = [...joint.colliderGroups, {name: 'hairLimit', colliders: [c]}]; };
   for (const joint of mgr.joints) {
     if (!isHair(joint.bone) || !joint.child) continue;
@@ -1417,6 +1465,25 @@ function guardHair(vrm, isHair) {
     } else if (Math.abs(root.position.x) > .045 && root.position.z < .02) {
       const rest = at(head, tail), side = Math.sign(root.position.x);
       if (rest.y > -.07) limit(joint, head, new HairLimit(new THREE.Vector3(side, 0, 0), () => Math.abs(rest.x) - (length < .2 && joint.bone === root && !joint.child.children.length ? .001 : .012)));
+      // 鬓角一直垂到胸前的长发：给了重力以后会顺着往下掉，扎进肩膀和外套里。让它一直搭在衣服外面（半指厚），也不比站直时更往里
+      const chestRest = at(chest, tail);
+      if (length > .3 && chestRest.y < neckY && chestRest.z < 0) {
+        const near = [-1, 0].map(k => front[Math.max(0, Math.min(49, row(chestRest.y) + k))]).filter(z => z < .5);
+        const out = Math.max(-chestRest.z, ...near.map(z => .01 - z));
+        limit(joint, chest, new HairLimit(new THREE.Vector3(0, 0, -1), () => out, .7));
+      } else if (length <= .3 && chestRest.y < neckY + .03 && chestRest.z < .03) {
+        // 刚好垂到肩膀、锁骨上的鬓发：发梢会扎进外套。按那个位置衣服的表面挡在外面，再让出这一节发片往后的厚度
+        cloth ||= clothFront(vrm, toChest);
+        const thick = strandDepth(vrm, joint, toChest, neckY) + .006;
+        limit(joint, chest, new HairLimit(new THREE.Vector3(0, 0, -1), p => thick - cloth(p.x, p.y), .7));
+        // 刚好蹭着衣服时会零点几毫米地来回颤：抹掉
+        const update = joint.update.bind(joint), last = joint.bone.quaternion.clone();
+        joint.update = delta => {
+          update(delta);
+          joint.bone.quaternion.copy(last.slerp(joint.bone.quaternion, 1 - Math.exp(-delta * 18)));
+          joint.bone.updateMatrix(); joint.bone.matrixWorld.multiplyMatrices(joint.bone.parent.matrixWorld, joint.bone.matrix);
+        };
+      }
       // 齐耳短发的鬓角只有一节，像一块板：歪头时晃大了，板的中间会陷进脸颊
       if (length < .2 && !joint.child.children.length && joint.bone === root) limitBend(joint, 4);
     }
@@ -1437,6 +1504,7 @@ function guardHair(vrm, isHair) {
   mgr.update = delta => {
     head.updateWorldMatrix(true, false);
     for (const c of colliders) c.updateWorldMatrix(true, false);
+    cloth?.follow(toChest.copy(chest.matrixWorld).invert());
     if (untwist.length) {
       q.setFromRotationMatrix(head.matrixWorld); spin.setFromRotationMatrix(chest.matrixWorld).invert(); q.premultiply(spin);
       axis.set(0, 0, 1).applyQuaternion(q); yaw = Math.max(-1.1, Math.min(1.1, Math.atan2(axis.x, axis.z)));
@@ -1479,15 +1547,13 @@ function markDeskParts(vrm) {
 // 模型出厂设置里要补的几处，加载后只做一次
 function _tuneModel(vrm) {
   tuckSkin(vrm);
-  // 有的模型每个小部件各带一整套骨架（夏柠的有 69 套），每帧要重复算几万次。合成一套，画面不变
+  // 有的模型每个小部件各带一整套骨架（多的有 69 套），每帧要重复算几万次。合成一套，画面不变
   const skeletons = new Set();
   vrm.scene.traverse(o => { if (o.isSkinnedMesh) skeletons.add(o.skeleton); });
   if (skeletons.size > 20) VRMUtils.combineSkeletons(vrm.scene);
   // 这些模型的头发出厂没设重力、或者设得太小：她低头、俯身时整把长发会跟着头斜着翘在空中。给够长的补上，让它往下垂；
   // 刘海、鬓角这些短的不动，免得低头时挡住脸
   const hair = b => /^(HairJoint|J_Sec_Hair)/.test(b?.name || '');
-  let paintedFringe = false;
-  vrm.scene.traverse(o => { if ([].concat(o.material || []).some(m => /Accessory_CatEar_01/.test(m.name || ''))) paintedFringe = true; });
   for (const joint of vrm.springBoneManager?.joints || []) {
     const {bone, settings} = joint;
     if (!hair(bone)) continue;
@@ -1496,12 +1562,8 @@ function _tuneModel(vrm) {
     let tip = root.position.y;
     for (let b = root.children?.[0]; b; b = b.children?.[0]) { length += b.position.length(); tip += b.position.y; }
     // 短一些、但垂到下巴以下的鬓发也算长的：不然抬头伸懒腰时会硬邦邦地朝前支出来
-    if (length <= .18 && tip > .02) {
-      // 温念额头上的刘海影子是画在脸上的，刘海一甩开就只剩影子和悬空的发夹：每一节最多弯 4 度
-      if (paintedFringe && -root.position.z > .063) limitBend(joint, 4);
-      continue;
-    }
-    // 夏柠脸前有两缕长发，垂得太顺会在她低头写字时滑到眼睛前面：这种长在脸前的只给一点点重力（模型朝 -z）
+    if (length <= .18 && tip > .02) continue;
+    // 有的模型脸前有两缕长发，垂得太顺会在低头写字时滑到眼睛前面：这种长在脸前的只给一点点重力（模型朝 -z）
     const ahead = bone.name.startsWith('HairJoint') && root.parent && -root.position.z > .04;
     settings.gravityPower = Math.max(settings.gravityPower || 0, settings.stiffness * (ahead ? .15 : 1));
     // 她把手贴到脸上时，这两缕会被手顶得横过来，从脸上穿过去：每一节最多弯 16 度，始终是垂着的一缕
@@ -1516,10 +1578,6 @@ function _tuneModel(vrm) {
   // 深色头发上的高光是自发光贴图，在这里的光下比作者的原图亮得多，像一道道金线，收一收
   vrm.scene.traverse(o => {
     for (const m of [].concat(o.material || [])) {
-      // 夏柠的连衣裙：袖口被反光贴图洗成了粉白，收一收
-      if (m.isMToonMaterial && /Onepice.*CLOTH/.test(m.name)) m.matcapFactor.setScalar(.3);
-      if (/F00_002_Body.*SKIN/.test(m.name)) repaint(m, cleanThumb);
-      if (/F00_002_Onepice.*CLOTH/.test(m.name)) repaint(m, mendSleeves);
       if (m.isMToonMaterial && /HAIR/i.test(m.name) && Math.max(m.color.r, m.color.g, m.color.b) < .3 && m.emissive.r > .3) m.emissive.multiplyScalar(.45);
     }
   });
@@ -2020,24 +2078,79 @@ window.addEventListener('pointermove', event => {
 // （每 4 次刷新画一次）。这个数要比背景自己的上限（companion-background.js 里两次
 // 重画至少隔 16.17 毫秒）大一点，否则背景会隔一帧才画一次、飘落物一顿一顿。
 // 窗口最小化、打游戏时藏起来时不画画面，只每秒走 10 次动作、口型、表情的进度，不跟游戏抢显卡。
+// 藏了一会儿还没回来，就把房间贴图、她身上的网格和贴图也从显存里放掉，把地方让给游戏。
+// 动作、坐姿都还在：回来时先把贴图装好再画，这之前画面停在藏起来前的最后一帧。
+// BEGIN REST
+const REST_AFTER_MS = 20000, WAKE_LIMIT_MS = 4000;
+let _shown = true, _rested = false, _restTimer = null, _waking = null;
+window.setRenderActive = active => {
+  if (_shown === !!active) return _waking || Promise.resolve();
+  _shown = !!active; clearTimeout(_restTimer);
+  if (_shown && _rested) return _waking ||= _wakeUp().finally(() => { _waking = null; });
+  _renderActive = _shown;
+  if (!_shown) _restTimer = setTimeout(_rest, REST_AFTER_MS);
+  return Promise.resolve();
+};
+function _rest() {
+  if (_shown || _rested) return;
+  // 正在换人、换房间：等忙完再放
+  if (!currentVrm || _roomLoading || _waking) { _restTimer = setTimeout(_rest, 3000); return; }
+  _rested = true;
+  roomScene?.sleep();
+  _freeGpu(currentVrm);
+  // 不画画面的时候，“放掉”的命令只是攒着，要推一下显卡才真去做
+  renderer.getContext().finish();
+}
+// 只放显存里的那一份，原图还在内存里：下次画的时候引擎会自己再传一遍
+function _freeGpu(vrm) {
+  const textures = new Set();
+  vrm.scene.traverse(object => {
+    object.geometry?.dispose();
+    for (const material of [object.material].flat()) {
+      if (!material) continue;
+      for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
+      for (const uniform of Object.values(material.uniforms || {})) if (uniform?.value?.isTexture) textures.add(uniform.value);
+    }
+  });
+  for (const texture of textures) texture.dispose();
+}
+async function _wakeUp() {
+  const slow = new Promise(done => setTimeout(() => done('slow'), WAKE_LIMIT_MS));
+  try {
+    if (await Promise.race([roomScene?.wake(), slow]) === 'slow') console.warn('[Room] waking is slow');
+  } catch (e) {
+    // 贴图装不回来：把这间房从头开一遍
+    console.error('[Room] wake failed:', e); sendToFlutter('room_error:' + (e?.message || e));
+    const want = _roomWant;
+    if (want) { await window.setRoom(null); await window.setRoom(want.id, want.mode); }
+  }
+  _rested = false;
+  if (_shown) { _renderActive = true; return; }
+  _restTimer = setTimeout(_rest, REST_AFTER_MS);     // 装的工夫又藏起来了
+}
+// END REST
 const MIN_FRAME_MS = 16.2;
 const HIDDEN_STEP_MS = 100;
 let _renderGapMs = MIN_FRAME_MS, _renderActive = true, _lastFrameAt = -1e9;
 const _renderStats = {raf: 0, rendered: 0, hiddenSteps: 0};
-window.setRenderActive = active => { _renderActive = !!active; };
 // 诊断用：改帧率上限，0 = 不封顶（实测前后显卡占用时用）
 window.setRenderCap = fps => { _renderGapMs = fps > 0 ? Math.max(0, 1000 / fps - 0.47) : 0; };
-window.renderStats = () => ({..._renderStats, active: _renderActive, gapMs: _renderGapMs});
+window.renderStats = () => ({..._renderStats, active: _renderActive, rested: _rested, gapMs: _renderGapMs, covered: _covered});
+
+let _covered = false;
+/** 窗口被别的窗口整个盖住：一张都不画，也不放掉贴图，露出来马上接着画。 */
+window.setRenderCovered = covered => { _covered = !!covered; };
 
 function animate(now){
   requestAnimationFrame(animate);
   if (typeof now !== 'number') now = performance.now();
   _renderStats.raf++;
-  if (now - _lastFrameAt < (_renderActive ? _renderGapMs : HIDDEN_STEP_MS)) return;
+  const drawing = _renderActive && !_covered;
+  if (now - _lastFrameAt < (drawing ? _renderGapMs : HIDDEN_STEP_MS)) return;
   _lastFrameAt = now;
   const dt=Math.min(clock.getDelta(),0.1);
 
-  if (!_renderActive) {
+  if (!drawing) {
     // 看不见她：只让动作、口型、表情的进度照常走（动作播完要回待机，声音播完要松开嘴）
     _renderStats.hiddenSteps++;
     if (currentVrm) {

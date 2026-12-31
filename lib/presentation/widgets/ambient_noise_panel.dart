@@ -6,10 +6,10 @@ import 'glass.dart';
 /// 离线环境白噪音状态控制器（与 WebView 中 `window.ambientNoise` 同步）。
 class AmbientNoiseController extends ChangeNotifier {
   static const List<({String id, String label, IconData icon})> tracks = [
-    (id: 'rain', label: '细雨声', icon: Icons.water_drop_outlined),
-    (id: 'fireplace', label: '壁炉炭火', icon: Icons.local_fire_department_outlined),
+    (id: 'rain', label: '窗外雨声', icon: Icons.water_drop_outlined),
+    (id: 'fireplace', label: '壁炉柴火', icon: Icons.local_fire_department_outlined),
     (id: 'ocean', label: '海浪潮汐', icon: Icons.waves_rounded),
-    (id: 'cafe', label: '咖啡馆低语', icon: Icons.local_cafe_outlined),
+    (id: 'cafe', label: '咖啡馆', icon: Icons.local_cafe_outlined),
     (id: 'forest', label: '森林微风', icon: Icons.park_outlined),
   ];
 

@@ -39,29 +39,40 @@ class FreeQuota {
 
   static const storageKey = 'free_quota_usage_v1';
 
-  /// 用户账号里的免费额度，2026-12-23 在百炼「免费额度」页、火山引擎「订阅」页和
-  /// 豆包语音「服务管理」页逐个核对（见 log.md 第 56 条）。
+  /// 用户账号里的免费额度，2026-12-31 在百炼「免费额度」页、火山方舟「开通管理」页和
+  /// 豆包语音「服务管理」页逐个核对（见 log.md 第 88 条）。
   ///
-  /// 百炼只有这几个还免费：不带日期的 `deepseek-v4.1-flash`、`kimi-k2.6`、
-  /// `qwen3.8-flash`、`qwen-audio-3.1-realtime-plus`、千问流式识别的额度都已过期，
-  /// 而且不支持「用完即停」，一用就扣费。
+  /// 数字 = 控制台上还剩的 + 本机那时已经记下的用量（剩余量是拿它减本机用量算的）。
+  /// 不在表里的一律算收费：不带日期的 `deepseek-v4.1-flash`、`qwen-audio-3.1-realtime-plus`
+  /// 这些额度已经过期，而且不支持「用完即停」，一用就扣费。
   static const table = <String, FreeAllowance>{
-    'bailian_deepseek': FreeAllowance(999000,
+    'bailian_deepseek_1017': FreeAllowance(985000,
+        unit: 'Token', until: '2027-01-17', stopsItself: true),
+    'bailian_deepseek': FreeAllowance(292000,
         unit: 'Token', until: '2027-03-16', stopsItself: true),
-    'qwen4_35b': FreeAllowance(992000,
+    'bailian_kimi': FreeAllowance(990000,
+        unit: 'Token', until: '2027-02-02', stopsItself: true),
+    'qwen4_35b': FreeAllowance(629000,
         unit: 'Token', until: '2027-03-05', stopsItself: true),
-    'qwen_max': FreeAllowance(987000,
+    'qwen_max': FreeAllowance(935000,
         unit: 'Token', until: '2027-02-14', stopsItself: true),
-    'ark_turbo22':
-        FreeAllowance(490000, unit: 'Token', until: '2028-12-22'),
-    'ark_turbo': FreeAllowance(445000, unit: 'Token', until: '2028-11-11'),
-    'ark_lite': FreeAllowance(327000, unit: 'Token', until: '2028-11-11'),
-    'tts.qwen_realtime': FreeAllowance(993000,
+    'ark_deepseek': FreeAllowance(485000, unit: 'Token'),
+    'ark_deepseek_eco': FreeAllowance(485000, unit: 'Token'),
+    'ark_kimi': FreeAllowance(490000, unit: 'Token'),
+    'ark_turbo22': FreeAllowance(377000, unit: 'Token', until: '2028-12-22'),
+    'ark_turbo': FreeAllowance(385000, unit: 'Token', until: '2028-11-11'),
+    'ark_lite': FreeAllowance(316000, unit: 'Token', until: '2028-11-11'),
+    'tts.qwen_realtime': FreeAllowance(771000,
         unit: 'Token', until: '2027-01-26', stopsItself: true),
+    // 官方送 1 万字符，一个汉字算两个字符
+    'tts.qwen4': FreeAllowance(4400,
+        unit: '字', until: '2027-03-31', stopsItself: true),
     // 豆包语音的试用额度官方写的是半年有效，页面上没给日期，按最早的算
-    'tts.doubao3': FreeAllowance(19700, unit: '字', until: '2027-05-01'),
-    'tts.doubao': FreeAllowance(18100, unit: '字', until: '2027-05-01'),
-    'asr.doubao': FreeAllowance(71000, unit: '秒', until: '2027-05-01'),
+    'tts.doubao3': FreeAllowance(19300, unit: '字', until: '2027-05-01'),
+    'tts.doubao': FreeAllowance(17000, unit: '字', until: '2027-05-01'),
+    'asr.doubao': FreeAllowance(69500, unit: '秒', until: '2027-05-01'),
+    'asr.qwen4': FreeAllowance(35700,
+        unit: '秒', until: '2027-03-31', stopsItself: true),
     'asr.paraformer':
         FreeAllowance(36000, unit: '秒', stopsItself: true, monthly: true),
   };

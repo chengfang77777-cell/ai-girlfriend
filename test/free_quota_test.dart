@@ -8,6 +8,7 @@ import 'package:ai_girlfriend/data/deepseek_api.dart';
 import 'package:ai_girlfriend/data/free_quota.dart';
 import 'package:ai_girlfriend/data/llm_provider.dart';
 import 'package:ai_girlfriend/data/preset_characters.dart';
+import 'package:ai_girlfriend/data/speech_engine.dart';
 import 'package:ai_girlfriend/domain/character_provider.dart';
 import 'package:ai_girlfriend/domain/chat_provider.dart';
 import 'package:ai_girlfriend/domain/voice_provider.dart';
@@ -27,7 +28,7 @@ void main() {
     test('火山引擎用完会扣费：用到九成就不算免费，而且只报一次', () {
       final quota = quotaAt(MemoryStorage(), today);
       expect(quota.isFree('ark_lite'), isTrue);
-      expect(quota.add('ark_lite', 290000), isFalse);
+      expect(quota.add('ark_lite', 280000), isFalse);
       expect(quota.isFree('ark_lite'), isTrue);
       expect(quota.add('ark_lite', 10000), isTrue);
       expect(quota.isFree('ark_lite'), isFalse);
@@ -57,12 +58,14 @@ void main() {
       expect(quotaAt(storage, today).isFree('deepseek'), isFalse);
     });
 
-    test('Paraformer 每月 1 号重发', () {
+    test('Paraformer 每月 1 号重发；千问 4 代到期就不算免费', () {
       final storage = MemoryStorage();
       quotaAt(storage, today).markOut('asr.paraformer');
       expect(quotaAt(storage, today).isFree('asr.paraformer'), isFalse);
       expect(quotaAt(storage, DateTime(2027, 1, 1)).isFree('asr.paraformer'),
           isTrue);
+      expect(quotaAt(storage, DateTime(2027, 3, 30)).isFree('asr.qwen4'), isTrue);
+      expect(quotaAt(storage, DateTime(2027, 3, 31)).isFree('asr.qwen4'), isFalse);
     });
 
     test('清单里的模型都认得出来', () {
@@ -129,24 +132,27 @@ void main() {
     String chat() => container.read(llmProviderProvider).id;
 
     test('没选过就是自动；额度用完后重新挑，手动选的不受影响', () {
-      expect(chat(), 'bailian_deepseek');
-      expect(container.read(visionProviderProvider).id, 'ark_lite');
+      expect(chat(), 'bailian_deepseek_1017', reason: '最早到期的先用');
+      expect(container.read(visionProviderProvider).id, 'bailian_deepseek_1017');
       expect(container.read(ttsEngineIdProvider), TtsEngines.qwenRealtime);
       final api = container.read(llmApiProvider)! as AutoLlmApi;
       final next = api.next(const ApiRequestException(qwenFreeTierMessage,
           statusCode: 403));
-      expect(next!.provider.id, 'qwen4_35b');
-      expect(chat(), 'qwen4_35b');
-
-      container.read(chatChoiceProvider.notifier).state = 'bailian_deepseek';
+      expect(next!.provider.id, 'bailian_deepseek');
       expect(chat(), 'bailian_deepseek');
+      expect(container.read(visionProviderProvider).id, 'ark_deepseek_eco',
+          reason: '聊天和看图用的是同一份额度');
+
+      container.read(chatChoiceProvider.notifier).state = 'ark_turbo22';
+      expect(chat(), 'ark_turbo22');
       expect(container.read(llmApiProvider), isNot(isA<AutoLlmApi>()));
     });
 
-    test('豆包的用量记满后，下一次就换掉；看图和聊天用同一份额度', () {
-      final api = container.read(visionApiProvider)!;
-      api.onUsage!(300000, 0);
-      expect(container.read(visionProviderProvider).id, 'bailian_deepseek');
+    test('方舟的用量记满九成后，下一次就换掉，不等它扣费', () {
+      container.read(freeQuotaProvider).markOut('bailian_deepseek_1017');
+      container.read(freeQuotaVersionProvider.notifier).state++;
+      container.read(visionApiProvider)!.onUsage!(440000, 0);
+      expect(container.read(visionProviderProvider).id, 'ark_deepseek');
       expect(chat(), 'bailian_deepseek');
     });
 
@@ -158,10 +164,17 @@ void main() {
       expect(notices, isEmpty);
       container.read(freeQuotaProvider).markOut('tts.qwen_realtime');
       container.read(freeQuotaVersionProvider.notifier).state++;
+      expect(container.read(ttsEngineIdProvider), TtsEngines.qwen4);
+      // 千问 4 代用完自己会停：记的数满了也接着用，等服务端说用完才换
+      notifier.onEngineUsed!(TtsEngines.qwen4, 4500, null);
+      expect(container.read(ttsEngineIdProvider), TtsEngines.qwen4);
+      notifier.onEngineUsed!(
+          TtsEngines.qwen4, 0, const SpeechException(qwenFreeTierMessage));
       expect(container.read(ttsEngineIdProvider), TtsEngines.doubao3);
+      expect(notices.single, contains('声音会有些变化'));
       notifier.onEngineUsed!(TtsEngines.doubao3, 19000, null);
       expect(container.read(ttsEngineIdProvider), TtsEngines.doubao);
-      expect(notices.single, contains('豆包语音合成 2.0'));
+      expect(notices.last, contains('豆包语音合成 2.0'));
       notifier.onEngineUsed!(TtsEngines.doubao, 19000, null);
       expect(container.read(ttsEngineIdProvider), TtsEngines.mimo);
       expect(notifier.engine, isNull);

@@ -184,11 +184,6 @@ class _MeteredBridge extends NoopDesktopBridge {
   @override
   Future<void> quit() => inner.quit();
   @override
-  Future<void> notify(String title, String text) {
-    log('tray notice: $text');
-    return inner.notify(title, text);
-  }
-  @override
   Stream<bool> get pttKey => inner.pttKey;
   @override
   Stream<String> get trayCommands => inner.trayCommands;

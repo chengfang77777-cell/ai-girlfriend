@@ -1,8 +1,9 @@
 import 'dart:async';
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import 'loop_player.dart';
 
 /// 抽象单条白噪音音轨播放器，方便单元测试注入桩实现。
 abstract class AmbientTrackPlayer {
@@ -10,57 +11,6 @@ abstract class AmbientTrackPlayer {
   Future<void> setVolume(double volume);
   Future<void> stop();
   Future<void> dispose();
-}
-
-class _AudioPlayersTrackPlayer implements AmbientTrackPlayer {
-  AudioPlayer? _player;
-  bool _disposed = false;
-
-  AudioPlayer _ensurePlayer() => _player ??= AudioPlayer();
-
-  @override
-  Future<void> playLoopAsset(String assetPath, double volume) async {
-    if (_disposed) return;
-    final player = _ensurePlayer();
-    await player.setReleaseMode(ReleaseMode.loop);
-    if (_disposed) return;
-    await player.play(
-      AssetSource(assetPath),
-      volume: volume.clamp(0.0, 1.0),
-    );
-  }
-
-  @override
-  Future<void> setVolume(double volume) async {
-    final player = _player;
-    if (_disposed || player == null) return;
-    await player.setVolume(volume.clamp(0.0, 1.0));
-  }
-
-  @override
-  Future<void> stop() async {
-    final player = _player;
-    if (_disposed || player == null) return;
-    await player.stop();
-  }
-
-  @override
-  Future<void> dispose() async {
-    _disposed = true;
-    final player = _player;
-    _player = null;
-    if (player == null) return;
-    try {
-      await player.stop();
-    } on MissingPluginException {
-      // Widget/unit tests without native audio plugin.
-    } catch (_) {}
-    try {
-      await player.dispose();
-    } on MissingPluginException {
-      // Widget/unit tests without native audio plugin.
-    } catch (_) {}
-  }
 }
 
 /// 原生跨平台多轨白噪音混音器（直接用 Flutter audioplayers 播放随包实景录音 MP3）。
@@ -71,7 +21,7 @@ class AmbientAudioMixer {
   AmbientAudioMixer({
     AmbientTrackPlayer Function(String id)? playerFactory,
     this.onStoppedByTimer,
-  }) : _playerFactory = playerFactory ?? ((_) => _AudioPlayersTrackPlayer());
+  }) : _playerFactory = playerFactory ?? ((_) => CrossfadeLoopPlayer());
 
   static const List<String> trackIds = [
     'rain',

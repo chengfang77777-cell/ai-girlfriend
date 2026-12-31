@@ -94,7 +94,8 @@ class ScreenSense {
       if (settings.quietApps.contains(process)) return ScreenMode.quiet;
       if (assumeGaming) return ScreenMode.gaming;
       if (settings.gameApps.contains(process)) return ScreenMode.gaming;
-      if (foreground.fullscreen) {
+      if (foreground.fullscreen &&
+          !CompanionSettings.workApps.contains(process)) {
         return CompanionSettings.videoApps.contains(process)
             ? ScreenMode.watching
             : ScreenMode.gaming;

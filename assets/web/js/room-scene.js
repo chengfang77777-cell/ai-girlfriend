@@ -94,10 +94,11 @@
     group.visible = false;
     scene.add(group);
     const time = {value: 0}, mixK = {value: 0};
-    const shared = {uTime: time, uTop: {value: 2.39} /* 窗帘杆多高：下摆飘得比上面多 */, uMix: mixK, uPet: {value: 0}, uTwitch: {value: 0}, uCatGlow: {value: 0}, uShade: {value: 0} /* 太阳被云挡掉多少 */, uFlash: {value: 0}, uFire: {value: new THREE.Vector4(0, 0, 0, 0)}};
+    const shared = {uTime: time, uTop: {value: 2.39} /* 窗帘杆多高：下摆飘得比上面多 */, uMix: mixK, uPet: {value: 0}, uWag: {value: 0} /* 尾巴甩到哪了（弧度） */, uTwitch: {value: 0}, uCatGlow: {value: 0}, uShade: {value: 0} /* 太阳被云挡掉多少 */, uFlash: {value: 0}, uFire: {value: new THREE.Vector4(0, 0, 0, 0)}};
     let info = null, motion = null, id = null, mode = null, request = 0;
     let groups = GROUPS;      // 这间房有哪几组贴图
     let sets = {};            // 时段 -> {组: 贴图}
+    let asleep = false;       // 看不见她的时候贴图先放掉了（见 sleep）
     const mats = {};          // 组 -> 材质
     let fur = null, catBox = null, props = null, fade = 1, tintFrom = null, tintTo = null, tint = null;
     const disposables = [];
@@ -109,8 +110,10 @@
       curtain: `vec3 p = position; float w = pow(clamp((uTop - p.y) / 2.1, 0., 1.), 1.6);
         p.z += w * (.016 * sin(uTime * .9 + p.x * 3.1) + .008 * sin(uTime * 1.7 + p.x * 7.));
         p.x += w * .010 * sin(uTime * .7 + p.x * 2.);`,
-      sheer: `vec3 p = position; float w = pow(clamp((uTop - .03 - p.y) / 1.4, 0., 1.), 1.4);
-        p.z += w * (.050 * (.6 + .4 * sin(uTime * .31)) * (1. + sin(uTime * .8 + p.x * 2.6)) + .012 * sin(uTime * 1.9 + p.x * 9. + p.y * 3.));`,
+      // aFree = (最多能往屋里鼓出多少, 被厚帘挡着几成)：挡着的地方贴在厚帘后面、跟它一起动，露出来的地方才自己飘（见 hangSheer）
+      sheer: `vec3 p = position; float w = pow(clamp((uTop - .03 - p.y) / 1.4, 0., 1.), 1.4), v = pow(clamp((uTop - p.y) / 2.1, 0., 1.), 1.6);
+        float blow = w * (.050 * (.6 + .4 * sin(uTime * .31)) * (1. + sin(uTime * .8 + p.x * 2.6)) + .012 * (1. + sin(uTime * 1.9 + p.x * 9. + p.y * 3.)));
+        float room = max(aFree.x, 0.); p.z += min(aFree.x, 0.) + room * (1. - exp(-blow / max(room, .001))) + aFree.y * v * (.016 * sin(uTime * .9 + p.x * 3.1) + .008 * sin(uTime * 1.7 + p.x * 7.));`,
       // 猫：肚子一起一伏、耳朵偶尔抖一下、尾巴尖慢慢甩；被摸的时候头往上顶、耳朵往后贴
       // f 朝它的头、s 朝它的左边、q.y 朝上，和 tool/room_author/cat.py 里的身体坐标是一回事
       cat: `vec3 p = position; vec3 q = p - uCat; vec2 F = uHead, S = vec2(uHead.y, -uHead.x); float f = dot(q.xz, F), s = dot(q.xz, S);
@@ -120,12 +123,41 @@
         p.y += head * (.0007 * sin(uTime * 1.75 - .5) + uPet * (.0045 + .0028 * sin(uTime * 2.3))); p.xz += S * head * uPet * .0045 * sin(uTime * 1.5);
         float ear = smoothstep(.116, .150, q.y) * smoothstep(.055, .070, f); p.xz += S * ear * step(0., s) * uTwitch * .009 - F * ear * uPet * .009; p.y -= ear * uPet * .004;
         float tail = max(smoothstep(.079, .092, s), smoothstep(.055, .061, s) * smoothstep(-.006, .008, f)) * smoothstep(.050, .040, q.y) * smoothstep(-.11, .035, f);
-        p.y += tail * (.007 + .008 * uPet) * (1. + sin(uTime * (1.1 + uPet))) * .5; p.xz += S * tail * .012 * (.5 + .5 * sin(uTime * .8));`,
+        p.y += tail * (.007 + .008 * uPet) * (1. + sin(uWag)) * .5; p.xz += S * tail * .012 * (.5 + .5 * sin(uTime * .8));`,
     };
     VERT.catd = VERT.cat;
     // 阴天：阳光照出来的亮斑收下去，暖色淡一些，整体暗一点；打闪时屋里跟着亮一下
     const OVERCAST = `float lum = dot(c, vec3(.2126, .7152, .0722)); c *= mix(1., mix(.86, .60, smoothstep(.22, .85, lum)), uShade); c = mix(c, dot(c, vec3(.2126, .7152, .0722)) * vec3(.94, 1., 1.08), .24 * uShade); c *= 1. + uFlash * vec3(.35, .42, .55);`;
-    const CAT_UNIFORMS = 'uniform float uTime, uTop, uPet, uTwitch; uniform vec3 uCat; uniform vec2 uHead;';
+    // 纱帘不从厚帘、花盆里穿出来：算出每个点前面还有多少空，只准飘这么多
+    function hangSheer(mesh) {
+      if (!mesh.sheer) return;
+      const drape = mesh.curtain?.geometry.attributes.position, wins = info.windows || [info.window], solid = [];
+      for (const [name, m] of Object.entries(mesh)) if (!['curtain', 'sheer', 'sky', 'cat', 'glass'].includes(name) && m.geometry?.attributes.position) solid.push(m.geometry.attributes.position);
+      for (const [cx, cy, back, ww, wh] of wins) {
+        const low = cy - wh / 2, near = (x, y, z) => Math.abs(x - cx) < ww / 2 + .5 && z > back - .02 && z < back + .45 && y > low - .06 && y < cy + wh / 2 + .2;
+        const g = mesh.sheer.geometry, p = g.attributes.position, free = g.attributes.aFree || new THREE.BufferAttribute(new Float32Array(p.count * 2).fill(1), 2), block = [];
+        for (const a of [...solid, ...(drape ? [drape] : [])]) for (let i = 0; i < a.count; i++) { const x = a.getX(i), y = a.getY(i), z = a.getZ(i); if (near(x, y, z) && y > low + .004 && (a === drape || z > back + .004)) block.push([x, y, z, a === drape]); }
+        // 按格子收一遍，不用每个点都和所有东西比
+        const cell = .05, grid = new Map();
+        for (const b of block) { const k = Math.floor(b[0] / cell) + ',' + Math.floor(b[1] / cell); const o = grid.get(k) || [9, 9]; const j = b[3] ? 1 : 0; o[j] = Math.min(o[j], b[2]); grid.set(k, o); }
+        for (let i = 0; i < p.count; i++) {
+          const x = p.getX(i), y = p.getY(i), z = p.getZ(i), gx = Math.floor(x / cell), gy = Math.floor(y / cell);
+          if (Math.abs(x - cx) > ww / 2 + .2) continue;
+          let room = .16, cover = 0;
+          for (let a = -7; a <= 7; a++) for (let b = -2; b <= 2; b++) {
+            const o = grid.get((gx + a) + ',' + (gy + b)); if (!o) continue;
+            const away = Math.hypot(Math.max(0, Math.abs(a) - 1), Math.max(0, Math.abs(b) - 1)) * cell;
+            if (o[1] < 9) { cover = Math.max(cover, 1 - Math.min(1, away / .15)); room = Math.min(room, o[1] - z - .012 + away * .45); }
+            if (o[0] < 9) room = Math.min(room, o[0] - z - .008 + away * .45);
+          }
+          if (y > cy + wh / 2) room = Math.max(room, back + .003 - z);          // 窗框上面是墙，不能退进去
+          free.setXY(i, room, cover * cover * (3 - 2 * cover));
+        }
+        g.setAttribute('aFree', free);
+      }
+    }
+
+    const CAT_UNIFORMS = 'uniform float uTime, uTop, uPet, uWag, uTwitch; uniform vec3 uCat; uniform vec2 uHead;';
     const catUniforms = () => ({uCat: {value: new THREE.Vector3(...(info?.cat || [0, 0, 0]).slice(0, 3))}, uHead: {value: new THREE.Vector2(Math.sin(info?.cat?.[3] || 0), Math.cos(info?.cat?.[3] || 0))}});
 
     // ---- 猫毛：在身体外面一层层往外长，越往外越稀；顺着毛的方向倒，手压着的地方伏下去 ----
@@ -371,7 +403,7 @@
       for (const name of Object.keys(sets)) dropSet(name);
       for (const d of disposables.splice(0)) d.dispose();
       for (const k of Object.keys(mats)) delete mats[k];
-      props = null; fur = null; catBox = null; hovered = null; info = null; motion = null; id = null; mode = null; group.visible = false;
+      asleep = false; props = null; fur = null; catBox = null; hovered = null; info = null; motion = null; id = null; mode = null; group.visible = false;
     }
 
     /** 加载一个房间。换成别的房间时旧的先放掉显存。返回是否加载成功（被后一次请求顶掉时返回 false）。 */
@@ -394,6 +426,7 @@
         const m = mats[g] = bakedMaterial(g, g === 'curtain' || g === 'art' ? {side: THREE.DoubleSide} : g === 'art' ? {} : {});
         if (mesh[g]) { mesh[g].material = m; mesh[g].frustumCulled = false; group.add(mesh[g]); }
       }
+      hangSheer(mesh);
       fur = mesh.cat ? buildFur(mesh.cat, mats.cat) : null;
       if (mesh.cat) { mesh.cat.geometry.computeBoundingBox(); catBox = mesh.cat.geometry.boundingBox.clone(); catBox.getSize(ray.hit); catBox.expandByVector(ray.hit.multiplyScalar(-.08)); }
       if (fur) group.add(fur);
@@ -405,7 +438,7 @@
       const under = new THREE.Mesh(keep(new THREE.PlaneGeometry(9, 4.5 - underBack)), keep(new THREE.MeshBasicMaterial({color: 0x22140c, toneMapped: false}))); under.rotation.x = -Math.PI / 2; under.position.set(0, -.012, (4.5 + underBack) / 2); group.add(under);
       // round：大的灯罩边上暗一点点，不然是一片平的亮色
       const flat = (kind, round) => keep(new THREE.ShaderMaterial({uniforms: {...shared, uColor: {value: new THREE.Color()}, uAlpha: {value: 1}, ...catUniforms()}, side: THREE.DoubleSide, toneMapped: false,
-        vertexShader: `${CAT_UNIFORMS} varying vec3 vP, vN; varying vec2 vUv; void main() { vUv = uv; vN = normalMatrix * normal; ${VERT[kind]} vP = p; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.); }`,
+        vertexShader: `${CAT_UNIFORMS} ${kind === 'sheer' ? 'attribute vec2 aFree;' : ''} varying vec3 vP, vN; varying vec2 vUv; void main() { vUv = uv; vN = normalMatrix * normal; ${VERT[kind]} vP = p; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.); }`,
         fragmentShader: `uniform vec3 uColor; uniform float uAlpha; varying vec3 vP, vN; varying vec2 vUv; void main() { gl_FragColor = vec4(uColor${round ? ' * mix(vec3(.80, .66, .52), vec3(1.), smoothstep(.0, .75, abs(normalize(vN).z)))' : ''}${kind === 'sheer' ? ' * (.88 + .12 * sin(vUv.x * 50.))' : ''}, uAlpha);
           #include <colorspace_fragment>
           }`}));
@@ -479,12 +512,37 @@
       if (!info || next === mode) return;
       const seq = request, base = info.base;
       mode = next;
+      if (asleep) { settleLook(); return; }
       const set = await loadSet(next, base);
-      if (seq !== request || mode !== next) { if (sets[next] !== set) for (const t of Object.values(set)) t.dispose(); return; }
+      if (seq !== request || mode !== next || asleep) { if (sets[next] !== set) for (const t of Object.values(set)) t.dispose(); return; }
       // 上一次渐变还没完：直接当作已经到头，从那里接着变
       sets[next] = set;
       for (const g of [...groups, 'sky']) { const u = mats[g].uniforms; if (mixK.value > .5) u.mapA.value = u.mapB.value; u.mapB.value = set[g]; }
       tintFrom = tint.slice(); tintTo = flattenLook(info.looks[next]); mixK.value = 0; fade = 0; weather.setHour(next, FADE_SECONDS);
+    }
+
+    // 不渐变，直接是现在这个时段的样子
+    function settleLook() { tint = tintFrom = tintTo = flattenLook(info.looks[mode]); mixK.value = 0; fade = 1; weather.setHour(mode); applyTint(); }
+
+    /** 看不见她了：把最占地方的贴图放掉。房间、她坐着的姿势、手里的东西都不动，醒来接着来。 */
+    function sleep() {
+      if (!info || asleep) return;
+      asleep = true;
+      for (const g of [...groups, 'sky']) { const u = mats[g].uniforms; u.mapA.value = u.mapB.value = null; }
+      for (const name of Object.keys(sets)) dropSet(name);
+      settleLook();
+    }
+    /** 又看得见了：把现在这个时段的贴图装回来，装好才算醒。没有房间、本来就醒着的直接返回 true。 */
+    async function wake() {
+      while (asleep) {
+        const seq = request, now = mode, set = await loadSet(now, info.base);
+        // 装的工夫换了房间、换了时段：这套不要了，按最新的再来
+        if (!asleep || seq !== request || mode !== now) { for (const t of Object.values(set)) t.dispose(); continue; }
+        sets = {[now]: set};
+        for (const g of [...groups, 'sky']) { const u = mats[g].uniforms; u.mapA.value = u.mapB.value = set[g]; }
+        asleep = false; settleLook();
+      }
+      return true;
     }
 
     let twitchAt = 3, twitch = 0, lastClip = null, carry = 0;
@@ -505,6 +563,8 @@
       const m = motion.clips[(clip || '').replace('.vrma', '')], f = at * motion.fps;
       const petting = m?.cat ? sampleRow(m.cat, f / 3) : 0;
       shared.uPet.value += (petting - shared.uPet.value) * Math.min(1, dt * 4);
+      // 被摸时甩得快一点。快慢会变，只能一帧帧累加；写成“时间 × 快慢”，快慢一变相位就跳，开得越久抽得越厉害
+      shared.uWag.value = (shared.uWag.value + dt * (1.1 + shared.uPet.value)) % (Math.PI * 2);
       if (fur) { const {uPalm, uTips} = fur.material.uniforms; if (!hand?.('left', uPalm.value) || !hand('left', uTips.value, true)) { uPalm.value.set(0, 9, 0); uTips.value.set(0, 9, 0); } }
       twitchAt -= dt; if (twitchAt < 0) { twitch = .5; twitchAt = 4 + Math.random() * 9; }
       twitch = Math.max(0, twitch - dt); shared.uTwitch.value = twitch > 0 ? Math.sin(twitch * 38) * smooth(twitch * 3) : 0;
@@ -583,7 +643,7 @@
     const track = (clip, key, at) => { const m = motion?.clips[(clip || '').replace('.vrma', '')]; return m?.[key] ? sampleRow(m[key], at * motion.fps / 3) : 0; };
 
     return {
-      open, close() { ++request; clear(); }, setMode, update, gaze,
+      open, close() { ++request; clear(); }, setMode, sleep, wake, get asleep() { return asleep; }, update, gaze,
       smile: (clip, at) => track(clip, 'smile', at), eyesClosed: (clip, at) => track(clip, 'close', at),
       /** 吃东西、喝东西、打哈欠时嘴的样子：{open 张多大, purse 抿多紧} */
       mouth: (clip, at) => ({open: track(clip, 'open', at) || 0, purse: track(clip, 'purse', at) || 0}),

@@ -72,6 +72,9 @@ class LlmProvider {
   /// false → 用 `thinking: {type: disabled}`（DeepSeek、火山方舟、MiMo）。
   final bool useEnableThinking;
 
+  /// 只接受这一个 temperature 的模型（Kimi 关思考时，给别的值直接报 400）；null = 随便给。
+  final double? fixedTemperature;
+
   /// 关掉深度思考要加进请求体的参数；不用关时是空的。
   Map<String, dynamic> get thinkingOffBody => !disableThinking
       ? const {}
@@ -113,6 +116,7 @@ class LlmProvider {
     this.supportsChat = true,
     this.disableThinking = false,
     this.useEnableThinking = false,
+    this.fixedTemperature,
     this.yuanPerScreenshot,
     this.maxImagePixels,
     this.fineImageDetail,
@@ -199,7 +203,7 @@ class LlmProvider {
     maxImagePixels: 2257920,
   );
 
-  /// 火山方舟 Doubao-Seed-2.1-turbo：只在「自动」里排在后面。
+  /// 火山方舟 Doubao-Seed-2.1-turbo。
   static const arkTurbo = LlmProvider(
     id: 'ark_turbo',
     name: 'Doubao-Seed-2.1-turbo',
@@ -225,13 +229,57 @@ class LlmProvider {
     useApiKeyHeader: false,
     useMaxCompletionTokens: false,
     supportsVision: true,
-    supportsChat: false,
     disableThinking: true,
     yuanPerScreenshot: 0.0012,
     // 方舟《图片理解》（2026-11-13 核对）：doubao-seed-2.0 及以后默认 high 只看
     // 2257920 像素，detail=xhigh 最多 9031680 像素
     maxImagePixels: 9031680,
     fineImageDetail: (mode: 'xhigh', abovePixels: 2257920),
+  );
+
+  /// 火山方舟上的 DeepSeek V4.1 Flash：和 [bailianDeepseek] 是同一个模型，用方舟的免费额度。
+  static const arkDeepseek = LlmProvider(
+    id: 'ark_deepseek',
+    name: 'DeepSeek V4.1 Flash（方舟）',
+    description: '和 DeepSeek 官方同一个模型，也能看图；免费额度用完会扣费',
+    vendor: 'ark',
+    baseUrl: _arkBase,
+    model: 'deepseek-v4-1-flash-261214',
+    useApiKeyHeader: false,
+    useMaxCompletionTokens: false,
+    supportsVision: true,
+    disableThinking: true,
+    maxImagePixels: 1300 * 1300,
+  );
+
+  /// 同一个模型的经济版：便宜、出字慢一点，免费额度单独算。
+  static const arkDeepseekEconomy = LlmProvider(
+    id: 'ark_deepseek_eco',
+    name: 'DeepSeek V4.1 Flash 经济版（方舟）',
+    description: '和标准版同一个模型，出字慢一点；免费额度用完会扣费',
+    vendor: 'ark',
+    baseUrl: _arkBase,
+    model: 'deepseek-v4-1-flash-economy-261214',
+    useApiKeyHeader: false,
+    useMaxCompletionTokens: false,
+    supportsVision: true,
+    disableThinking: true,
+    maxImagePixels: 1300 * 1300,
+  );
+
+  /// 火山方舟上的 Kimi K3.2 Flash（2026-12-21 上线）。
+  static const arkKimi = LlmProvider(
+    id: 'ark_kimi',
+    name: 'Kimi K3.2 Flash（方舟）',
+    description: 'Kimi 的快速版，适合闲聊；免费额度用完会扣费',
+    vendor: 'ark',
+    baseUrl: _arkBase,
+    model: 'kimi-k3-2-flash-261221',
+    useApiKeyHeader: false,
+    useMaxCompletionTokens: false,
+    supportsVision: true,
+    disableThinking: true,
+    fixedTemperature: 0.6,
   );
 
   static const _bailianBase =
@@ -269,6 +317,38 @@ class LlmProvider {
     maxImagePixels: 1300 * 1300,
   );
 
+  /// 百炼上 V4.1 Flash 的上一个快照（10 月 17 日版），免费额度单独算。
+  static const bailianDeepseek1017 = LlmProvider(
+    id: 'bailian_deepseek_1017',
+    name: 'DeepSeek V4.1 Flash 10 月版（百炼）',
+    description: '和现在的 V4.1 Flash 差一个小版本，能看图；免费额度用完自动停',
+    vendor: 'dashscope',
+    baseUrl: _bailianBase,
+    model: 'deepseek-v4.1-flash-1017',
+    useApiKeyHeader: false,
+    useMaxCompletionTokens: false,
+    supportsVision: true,
+    disableThinking: true,
+    useEnableThinking: true,
+    maxImagePixels: 1300 * 1300,
+  );
+
+  /// 百炼上的 Kimi K3.1 Pro。
+  static const bailianKimi = LlmProvider(
+    id: 'bailian_kimi',
+    name: 'Kimi K3.1 Pro（百炼）',
+    description: '大模型，能看图；免费额度用完自动停',
+    vendor: 'dashscope',
+    baseUrl: _bailianBase,
+    model: 'kimi-k3.1-pro',
+    useApiKeyHeader: false,
+    useMaxCompletionTokens: false,
+    supportsVision: true,
+    disableThinking: true,
+    useEnableThinking: true,
+    fixedTemperature: 0.6,
+  );
+
   /// 阿里云百炼 Qwen4-35B：小而快，看图也准（2026-12-23 实测）。
   static const qwen35b = LlmProvider(
     id: 'qwen4_35b',
@@ -287,35 +367,51 @@ class LlmProvider {
   /// 设置里选「自动（免费优先）」时存的值。
   static const String autoId = 'auto';
 
-  /// 可选的语言模型（设置页按此顺序展示）
+  /// 可选的语言模型：接入的全部列出来（设置页按此顺序展示，同一家的放一起）
   static const List<LlmProvider> chatModels = [
     bailianDeepseek,
+    bailianDeepseek1017,
+    bailianKimi,
+    qwen35b,
+    qwenMax,
+    arkDeepseek,
+    arkDeepseekEconomy,
+    arkKimi,
     arkTurbo22,
+    arkTurbo,
+    arkLite,
     mimo,
     deepseek,
   ];
 
-  /// 可选的识图模型（设置页按此顺序展示）
-  static const List<LlmProvider> visionModels = [
-    arkLite,
-    bailianDeepseek,
-    mimo,
-  ];
+  /// 可选的识图模型：这些全都能看图
+  static const List<LlmProvider> visionModels = chatModels;
 
-  /// 「自动」聊天时依次用的免费模型。百炼的额度到期早、用完自己会停，排在前面；
-  /// 火山方舟的能放到 2028 年，留在后面。
+  /// 「自动」聊天时依次用的免费模型。百炼的额度到期早、用完自己会停，排在前面
+  /// （先用最早到期的）；火山方舟的能放得久，留在后面。
   static const List<LlmProvider> autoChat = [
+    bailianDeepseek1017,
     bailianDeepseek,
+    bailianKimi,
     qwen35b,
     qwenMax,
+    arkDeepseek,
+    arkDeepseekEconomy,
+    arkKimi,
     arkTurbo22,
     arkTurbo,
   ];
 
-  /// 「自动」看图时依次用的免费模型：看得细的在前。
+  /// 「自动」看图时依次用的免费模型：先用最早到期的，再用方舟上看图最快的；
+  /// 百炼的主力留给聊天。
   static const List<LlmProvider> autoVision = [
+    bailianDeepseek1017,
+    arkDeepseekEconomy,
+    arkDeepseek,
     arkLite,
     bailianDeepseek,
+    bailianKimi,
+    arkKimi,
     qwen35b,
     arkTurbo,
     arkTurbo22,

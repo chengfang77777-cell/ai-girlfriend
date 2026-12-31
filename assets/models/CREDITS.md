@@ -1,12 +1,37 @@
-# 角色模型来源（2026-12-24 换上的四个）
+# 角色模型来源
 
-都来自 VRoid Hub，**只能自己用**：不能再分发，不能商用，也不要把这几个模型文件推到公开仓库。
+## 可以跟着应用一起分发
 
-| 角色 | 文件 | 模型 | 作者 | 许可 |
+| 角色 | 文件 | 底模 | 作者 | 许可 |
 |---|---|---|---|---|
-| 夏柠 | `tsundere.vrm` | [霜月 秋香（軽装版）](https://hub.vroid.com/characters/1914528713012585542/models/7658900917447204394) | リュミエ | 须署名；页面标“禁止改变”，用户与作者沟通过：可以改，只能自用；禁止性、暴力表现 |
-| 沈知意 | `oneesan.vrm` | [Rine](https://hub.vroid.com/characters/3649823882762760883/models/379536350782600528) | Sixz | 须署名；页面标“禁止改变”，用户与作者沟通过：可以改，只能自用 |
-| 温念 | `iyashi.vrm` | [わたあめ（2nd version）](https://hub.vroid.com/characters/6433707914170835033/models/3299758987237564581) | wawari w（项链：[ROYAL CHOCOLATE](https://cereza.booth.pm/)） | 须署名；可以改，不能再分发 |
-| 林小满 | `genki.vrm` | [AVATER SAMPLE Aカスタム（デイリーユース）](https://hub.vroid.com/characters/8519382985908027904/models/4831033320226365714) | takamitsu_h | 可以改，不能再分发；禁止性、暴力表现 |
+| 林小满 | `genki.vrm` | VRoid 官方样例 [AvatarSample_A](https://vroid.pixiv.help/hc/en-us/articles/4402394424089) | pixiv VRoid Project | 可以改、可以免费再分发、可以商用，不用署名；不能把模型文件收费卖，不能标成 CC0 |
+| 夏柠 | `tsundere.vrm` | VRoid 官方样例 AvatarSample_O（同一页条款） | pixiv VRoid Project | 同上 |
+| 沈知意 | `oneesan.vrm` | 自制：VRoid Studio「新建」捏起，只用软件自带预设 | 本项目 | [官方说明](https://vroid.pixiv.help/hc/en-us/articles/4405813333657)：用 VRoid Studio 做的模型可以自由使用、商用；不能拿去做捏人工具 |
+| 温念 | `iyashi.vrm` | 同上 | 本项目 | 同上 |
 
-除了温念，模型文件和下载时完全一样。温念的是用 `tool/prepare_wataame.py` 从作者原件处理出来的（放大一点、补明暗和描边、去掉衣服盖住的皮肤、修几处贴图），原件在 `D:\AIClaude\模型原件\`。坐着时的裙子形状、头发垂度、肤色都是应用加载后在内存里调的。
+2026-12-30 换上。原件和可编辑工程都在 `D:\AIClaude\备份与素材\模型原件\`，图案是自己画的：
+
+- 林小满：在 VRoid Studio 里换成自带的空白款卫衣、百褶裙、运动鞋、短袜，用 `tool/prepare_xiaoman.py` 上色（`xiaoman.vrm`、`xiaoman.vroid`）。
+- 夏柠：样例 O 是孩子的身材，先调成 161 厘米的成年体型和脸型，再换成空白款针织衫、百褶裙、乐福鞋、连裤袜，脸重新捏过（黑发、冷灰青眼），用 `tool/prepare_xianing.py` 上色、加发带（`xianing.vrm`、`xianing.vroid`）。
+- 沈知意：按人设重新设计，深棕长发、奶白短西装、黑高领、包臀裙、黑丝高跟，用 `tool/prepare_zhiyi.py` 上色（`zhiyi.vrm`、`zhiyi.vroid`）。
+- 温念：重新设计，奶茶色齐肩发、猫耳、粉色针织开衫，用 `tool/prepare_wennian.py` 上色（`wennian.vrm`、`wennian.vroid`）。
+
+## 可以再分发，但必须署名
+
+三个原模型都是 VRoid Hub 上 [Mijuuri](https://hub.vroid.com/en/users/51182197) 的作品，许可是：可以改、可以再分发、可以商用，**必须署名**，不能用于色情表现。
+
+| 角色 | 文件 | 原模型 | 我们改了什么 |
+|---|---|---|---|
+| 苏晚 | `senpai.vrm` | [Girl](https://hub.vroid.com/en/characters/4868013692147345810/models/5941853961495190026) | 脸、头发、骨架是原模型的，肤色调白；身体、内搭、短裤、开衫、袜子在 VRoid Studio 里新做，乐福鞋是 VRoid 自带款（`tool/prepare_suwan.py`） |
+| 拉姆 | `ram.vrm` | [Ram / Rem - Ram](https://hub.vroid.com/en/characters/5146862310943805824/models/791936612988176346) | 衣服加了面料质感（`tool/prepare_guests.py`） |
+| 蕾姆 | `rem.vrm` | [Ram / Rem - Rem](https://hub.vroid.com/en/characters/5146862310943805824/models/2201949042460266574) | 同上 |
+
+蕾姆的作者写在模型文件里；苏晚、拉姆的文件里没写，2026-12-31 按缩略图和许可条款在作者页面上对出来的。
+
+拉姆、蕾姆是《Re:从零开始的异世界生活》的角色。模型作者允许分发，不等于原作版权方也允许。
+
+坐着时的裙子形状、头发垂度、肤色都是应用加载后在内存里调的。
+
+## 以前用过、不能再分发的
+
+旧林小满（takamitsu_h）、旧夏柠（リュミエ）、旧沈知意（Sixz 的 Rine）、旧温念（wawari w 的 わたあめ）只留在作者本机，不在公开仓库里。

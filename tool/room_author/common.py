@@ -72,16 +72,19 @@ def window(back, win, color='f7f1e6', nx=2, nz=(.70,), sill=True, fw=.055, bar=.
     for k in nz: box('mull', 'shell', tr, (cx, back + .075, z0 + (z1 - z0) * k), (ww, .03, bar), .004)
     if sill: box('sill', 'shell', tr, (cx, back - .055, z0 - .018), (ww + .16, .27, .036), .009)
 
+def over_sill(z, low, top, sill=.19):
+    '长窗帘从窗台前面垂下来：越往下越往外，到窗台那么高时整片都在窗台板外面，不从板子和上面的花盆里穿过去'
+    k = max(0., min(1., (top - z) / (top - low - .10))); return (sill - .005) * k * k * (3 - 2 * k)
 def drapes(back, win, color, color2, w=.40, folds=5.5, z0=.30, rod='b08d4f', name='curt', out=0., group='curtain', tie=False, kind='weave'):
     """窗两边的布帘。上端固定在 2.39 高度附近，页面按这个高度让下摆飘"""
-    cx, ww, _, z1 = win; m = mat(name, color, .9, kind, color2, scale=.8); top = z1 + .09
+    cx, ww, low, z1 = win; push = (lambda z: over_sill(z, low, z1 + .09)) if low - .05 > z0 and low > .35 else (lambda z: 0.); m = mat(name, color, .9, kind, color2, scale=.8); top = z1 + .09
     tube('rod', 'shell', mat('brass' + rod, rod, .35), [(cx - ww / 2 - w * .55 - out, back - .085, top + .01), (cx, back - .085, top + .01), (cx + ww / 2 + w * .55 + out, back - .085, top + .01)], .009)
     for s, X in ((-1, cx - ww / 2 - .02 - out), (1, cx + ww / 2 + out)):
         def f(u, v, s=s, X=X):
             wd = w + .05 * (1 - v); p = u * 2 * math.pi * folds; d = .026 + .012 * (1 - v); pin = math.exp(-((v - .42) / .20) ** 2) * .55 if tie else 0; xx = (u - .5) * wd * (1 - pin) + s * wd * pin * .38
-            return (X + xx + .008 * math.sin(p * .5), back - .085 + d * math.sin(p) + .010 * math.sin(p * .37 + s), z0 + (top - z0) * v)
+            z = z0 + (top - z0) * v; return (X + xx + .008 * math.sin(p * .5), back - .085 - push(z) + d * math.sin(p) + .010 * math.sin(p * .37 + s), z0 + (top - z0) * v)
         grid(name, group, m, 66, 24, f)
-        if tie: tube('tie', 'curtain', mat('tie' + rod, rod, .5), [(X + s * .02, back - .13, z0 + (top - z0) * .42), (X + s * w * .26, back - .15, z0 + (top - z0) * .40), (X + s * w * .52, back - .06, z0 + (top - z0) * .44)], .010)
+        if tie: tube('tie', 'curtain', mat('tie' + rod, rod, .5), [(X + s * .02, back - .13 - push(z0 + (top - z0) * .42), z0 + (top - z0) * .42), (X + s * w * .26, back - .15 - push(z0 + (top - z0) * .40), z0 + (top - z0) * .40), (X + s * w * .52, back - .06 - push(z0 + (top - z0) * .44), z0 + (top - z0) * .44)], .010)
 def sheer(back, win, a=0., b=.46, color='fffaf0', waves=8):
     cx, ww, z0, z1 = win; sh = mat('sheer', color, .9); grid('sheer', 'curtain', sh, 60, 20, lambda u, v: (cx - ww / 2 + (a + u * (b - a)) * ww, back - .035 + .013 * math.sin(u * 2 * math.pi * waves) + .006 * math.sin(u * 23), z0 + .02 + (z1 + .07 - z0) * v)).name = 'sheer'
 def sky(first, x, y, w, h, z=2.05):

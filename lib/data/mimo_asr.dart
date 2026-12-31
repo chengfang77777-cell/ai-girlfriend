@@ -153,7 +153,10 @@ class AsrService {
 
   /// 去掉首尾空白；只有标点或语气噪声时当作没听清。
   static String cleanTranscript(String text) {
-    final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    var clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    // 千问 4.0 偶尔把整句话放进一对引号里
+    final quoted = RegExp(r'^[“"]([^“”"]*)[”"]$').firstMatch(clean);
+    if (quoted != null) clean = quoted[1]!.trim();
     final meaningful =
         clean.replaceAll(RegExp(r'[\s，。！？、,.!?~～…·\-—]+'), '');
     return meaningful.isEmpty ? '' : clean;

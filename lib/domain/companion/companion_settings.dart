@@ -15,6 +15,9 @@ class CompanionSettings {
     this.dailyLife = true,
     this.talkativeness = 1,
     this.hideInFullscreen = true,
+    this.closeToTray = true,
+    this.weatherSound = true,
+    this.weatherVolume = defaultWeatherVolume,
     this.petMode = false,
     this.petSeeThrough = true,
     this.pushToTalkKey = defaultPushToTalkKey,
@@ -68,6 +71,16 @@ class CompanionSettings {
 
   /// 全屏应用（游戏、全屏视频）在前台时隐藏窗口，只保留声音
   final bool hideInFullscreen;
+
+  /// 点窗口右上角的叉：true 收进托盘，false 直接退出
+  final bool closeToTray;
+
+  /// 窗外什么天气，屋里就有什么声音（雨声、闷雷、鸟叫）
+  final bool weatherSound;
+
+  /// 天气声的音量（0～1）
+  final double weatherVolume;
+  static const double defaultWeatherVolume = .5;
 
   /// 桌宠小窗：无边框、置顶的小窗口
   final bool petMode;
@@ -152,12 +165,22 @@ class CompanionSettings {
   static int clampShotSeconds(int value) =>
       value.clamp(minShotSeconds, maxShotSeconds);
 
-  /// 右 Ctrl
-  static const int defaultPushToTalkKey = 0xA3;
+  /// 左右 Ctrl 都行。左边是各种快捷键的一半，要单独按住一会儿才算（原生那边判断）
+  static const int eitherCtrl = 0x11;
+  static const int rightCtrl = 0xA3;
+  static const int defaultPushToTalkKey = eitherCtrl;
+
+  /// 此刻真正认的键：打游戏时左 Ctrl 多半是下蹲，只认右边的
+  static int effectiveTalkKey(int key, {required bool gaming}) =>
+      gaming && key == eitherCtrl ? rightCtrl : key;
+
+  static String talkKeyName(int key, {bool gaming = false}) =>
+      pushToTalkKeys[effectiveTalkKey(key, gaming: gaming)] ?? '说话键';
 
   /// 可选的按键说话键
   static const Map<int, String> pushToTalkKeys = {
     0: '关闭',
+    eitherCtrl: 'Ctrl（左右都行）',
     0xA3: '右 Ctrl',
     0xA5: '右 Alt',
     0x77: 'F8',
@@ -216,7 +239,51 @@ class CompanionSettings {
     'powerpnt.exe',
   ];
 
+  /// 全屏着也不算在打游戏的应用：写代码、写文档时很多人把窗口铺满整个屏幕。
+  static const List<String> workApps = [
+    'antigravity.exe',
+    'code.exe',
+    'cursor.exe',
+    'windsurf.exe',
+    'trae.exe',
+    'devenv.exe',
+    'idea64.exe',
+    'pycharm64.exe',
+    'webstorm64.exe',
+    'clion64.exe',
+    'studio64.exe',
+    'sublime_text.exe',
+    'notepad.exe',
+    'notepad++.exe',
+    'windowsterminal.exe',
+    'explorer.exe',
+    'applicationframehost.exe',
+    'claude.exe',
+    'winword.exe',
+    'excel.exe',
+    'onenote.exe',
+    'wps.exe',
+    'et.exe',
+    'acrobat.exe',
+    'obsidian.exe',
+    'notion.exe',
+    'typora.exe',
+    'blender.exe',
+    'photoshop.exe',
+    'matlab.exe',
+  ];
+
   static const _prefix = 'companion_';
+
+  /// 原来默认只认右 Ctrl。没改过说话键的人换成左右都行，只换这一次，之后选什么就是什么。
+  static Future<void> adoptEitherCtrlOnce(StorageService storage) async {
+    const done = '${_prefix}either_ctrl_adopted';
+    if (storage.getSetting<dynamic>(done) == true) return;
+    if (storage.getSetting<dynamic>('${_prefix}ptt_key') == rightCtrl) {
+      await storage.setSetting('${_prefix}ptt_key', eitherCtrl);
+    }
+    await storage.setSetting(done, true);
+  }
 
   static List<String> _list(Object? value, List<String> fallback) =>
       value is List ? value.whereType<String>().toList() : fallback;
@@ -244,6 +311,10 @@ class CompanionSettings {
       dailyLife: read('daily_life', true),
       talkativeness: read('talkativeness', 1).clamp(0, 2),
       hideInFullscreen: read('hide_in_fullscreen', true),
+      closeToTray: read('close_to_tray', true),
+      weatherSound: read('weather_sound', true),
+      weatherVolume:
+          read('weather_volume', defaultWeatherVolume).clamp(0.0, 1.0),
       petMode: read('pet_mode', false),
       petSeeThrough: read('pet_see_through', true),
       pushToTalkKey: read('ptt_key', defaultPushToTalkKey),
@@ -286,6 +357,9 @@ class CompanionSettings {
     await storage.setSetting('${_prefix}daily_life', dailyLife);
     await storage.setSetting('${_prefix}talkativeness', talkativeness);
     await storage.setSetting('${_prefix}hide_in_fullscreen', hideInFullscreen);
+    await storage.setSetting('${_prefix}close_to_tray', closeToTray);
+    await storage.setSetting('${_prefix}weather_sound', weatherSound);
+    await storage.setSetting('${_prefix}weather_volume', weatherVolume);
     await storage.setSetting('${_prefix}pet_mode', petMode);
     await storage.setSetting('${_prefix}pet_see_through', petSeeThrough);
     await storage.setSetting('${_prefix}ptt_key', pushToTalkKey);
@@ -320,6 +394,9 @@ class CompanionSettings {
     bool? dailyLife,
     int? talkativeness,
     bool? hideInFullscreen,
+    bool? closeToTray,
+    bool? weatherSound,
+    double? weatherVolume,
     bool? petMode,
     bool? petSeeThrough,
     int? pushToTalkKey,
@@ -355,6 +432,9 @@ class CompanionSettings {
       dailyLife: dailyLife ?? this.dailyLife,
       talkativeness: talkativeness ?? this.talkativeness,
       hideInFullscreen: hideInFullscreen ?? this.hideInFullscreen,
+      closeToTray: closeToTray ?? this.closeToTray,
+      weatherSound: weatherSound ?? this.weatherSound,
+      weatherVolume: (weatherVolume ?? this.weatherVolume).clamp(0.0, 1.0),
       petMode: petMode ?? this.petMode,
       petSeeThrough: petSeeThrough ?? this.petSeeThrough,
       pushToTalkKey: pushToTalkKey ?? this.pushToTalkKey,

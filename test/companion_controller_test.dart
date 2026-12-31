@@ -254,6 +254,119 @@ void main() {
     expect(controller.windowHidden, isFalse);
   });
 
+  test('你自己最小化了：前台全屏也不藏，一直留在任务栏', () async {
+    await create(settings: const CompanionSettings(proactive: false));
+    bridge.foreground = const ForegroundInfo(
+        title: 'ELDEN RING',
+        process: 'eldenring.exe',
+        fullscreen: true,
+        selfMinimized: true);
+    await tick(advance: const Duration(seconds: 5));
+    await tick(advance: const Duration(seconds: 5));
+    expect(bridge.visibility, isEmpty);
+    expect(controller.windowHidden, isFalse);
+    // 点托盘图标是想看她：从任务栏里还原，不是再藏一层
+    await controller.toggleWindow();
+    expect(bridge.visibility, [true]);
+    expect(controller.windowHidden, isFalse);
+    // 还原出来以后，挡着游戏了，照旧藏
+    bridge.foreground = const ForegroundInfo(
+        title: 'ELDEN RING', process: 'eldenring.exe', fullscreen: true);
+    await tick(advance: const Duration(seconds: 5));
+    expect(bridge.visibility, [true, false]);
+  });
+
+  test('全屏写代码不算打游戏：不藏，也不当成你在玩', () async {
+    await create(settings: const CompanionSettings(proactive: false));
+    bridge.foreground = const ForegroundInfo(
+        title: 'main.dart', process: 'antigravity.exe', fullscreen: true);
+    await tick(advance: const Duration(seconds: 5));
+    expect(bridge.visibility, isEmpty);
+    expect(controller.snapshot?.mode, ScreenMode.normal);
+    // 自己标成游戏的还是按游戏
+    await controller.updateSettings(
+        controller.settings.copyWith(gameApps: ['antigravity.exe']));
+    await tick(advance: const Duration(seconds: 5));
+    expect(bridge.visibility, [false]);
+  });
+
+  test('点叉收进托盘：记下是你收的，不会自己跑回来', () async {
+    await create(settings: const CompanionSettings(proactive: false));
+    expect(bridge.closeToTray, [true]);
+    bridge.tray.add('closed');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.windowHidden, isTrue);
+    await tick(advance: const Duration(seconds: 5));
+    await tick(advance: const Duration(seconds: 5));
+    expect(bridge.visibility, isEmpty);
+    bridge.tray.add('click');
+    await Future<void>.delayed(Duration.zero);
+    expect(bridge.visibility, [true]);
+    await controller
+        .updateSettings(controller.settings.copyWith(closeToTray: false));
+    expect(bridge.closeToTray, [true, false]);
+  });
+
+  test('窗口被盖住、露出来：只通知界面，不算藏起来', () async {
+    await create(settings: const CompanionSettings(proactive: false));
+    bridge.covered.add(true);
+    expect(controller.windowCovered, isTrue);
+    expect(controller.windowHidden, isFalse);
+    bridge.covered.add(false);
+    expect(controller.windowCovered, isFalse);
+  });
+
+  test('左右 Ctrl 都行；打游戏时左 Ctrl 是下蹲，只认右边，打完换回来', () async {
+    await create(settings: const CompanionSettings(proactive: false));
+    expect(bridge.pttKeys, [CompanionSettings.eitherCtrl]);
+    bridge.foreground = const ForegroundInfo(
+        title: 'Apex', process: 'r5apex.exe', fullscreen: true);
+    await tick(advance: const Duration(seconds: 5));
+    expect(bridge.pttKeys.last, CompanionSettings.rightCtrl);
+    bridge.foreground =
+        const ForegroundInfo(title: 'a.dart', process: 'code.exe');
+    await tick(advance: const Duration(seconds: 5));
+    expect(bridge.pttKeys.last, CompanionSettings.eitherCtrl);
+    expect(await controller.setMode(CompanionMode.game), isTrue);
+    expect(bridge.pttKeys.last, CompanionSettings.rightCtrl);
+    expect(controller.talkKeyName, '右 Ctrl');
+    // 选了别的键：打不打游戏都是它
+    await controller
+        .updateSettings(controller.settings.copyWith(pushToTalkKey: 0x77));
+    expect(bridge.pttKeys.last, 0x77);
+  });
+
+  test('原来默认的右 Ctrl 只换一次；后来自己选右 Ctrl 就一直是右 Ctrl', () async {
+    final store = MemoryStorage();
+    await store.setSetting('companion_ptt_key', CompanionSettings.rightCtrl);
+    await CompanionSettings.adoptEitherCtrlOnce(store);
+    expect(CompanionSettings.load(store).pushToTalkKey,
+        CompanionSettings.eitherCtrl);
+    await CompanionSettings.load(store)
+        .copyWith(pushToTalkKey: CompanionSettings.rightCtrl)
+        .save(store);
+    await CompanionSettings.adoptEitherCtrlOnce(store);
+    expect(CompanionSettings.load(store).pushToTalkKey,
+        CompanionSettings.rightCtrl);
+    final other = MemoryStorage();
+    await other.setSetting('companion_ptt_key', 0x77);
+    await CompanionSettings.adoptEitherCtrlOnce(other);
+    expect(CompanionSettings.load(other).pushToTalkKey, 0x77);
+  });
+
+  test('点叉、天气声的设置存得住', () async {
+    final store = MemoryStorage();
+    expect(CompanionSettings.load(store).closeToTray, isTrue);
+    expect(CompanionSettings.load(store).weatherSound, isTrue);
+    await const CompanionSettings(
+            closeToTray: false, weatherSound: false, weatherVolume: .2)
+        .save(store);
+    final loaded = CompanionSettings.load(store);
+    expect(loaded.closeToTray, isFalse);
+    expect(loaded.weatherSound, isFalse);
+    expect(loaded.weatherVolume, .2);
+  });
+
   test('关掉“全屏时藏起来”后不再隐藏', () async {
     await create(
         settings: const CompanionSettings(

@@ -36,10 +36,14 @@ class StudyPanel extends ConsumerStatefulWidget {
     this.link,
     this.onSpeechBegin,
     this.onReplyMeta,
+    this.mic,
   });
 
   final VoidCallback onClose;
   final ValueChanged<bool> onQuietChanged;
+
+  /// 输入框和发送按钮之间的麦克风
+  final Widget? mic;
 
   /// Interrupt prior speech without changing the countdown or quiet idle mode.
   final VoidCallback? onMessageStart;
@@ -801,9 +805,17 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                         decoration: const InputDecoration(
                             hintText: '想说什么，我听着…', counterText: ''),
                         onSubmitted: (text) => _send(text, fromDraft: true))),
-                const SizedBox(width: 6),
+                if (widget.mic != null) ...[
+                  const SizedBox(width: 2),
+                  widget.mic!,
+                  const SizedBox(width: 2),
+                ] else
+                  const SizedBox(width: 6),
                 IconButton.filled(
                     tooltip: '发送',
+                    style: IconButton.styleFrom(
+                        backgroundColor: AppTheme.send,
+                        foregroundColor: Colors.white),
                     onPressed: _busy
                         ? null
                         : () => _send(_draft.text, fromDraft: true),

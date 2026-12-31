@@ -1,12 +1,16 @@
 import 'package:ai_girlfriend/core/theme.dart';
+import 'package:ai_girlfriend/domain/background_provider.dart';
 import 'package:ai_girlfriend/domain/character_provider.dart';
 import 'package:ai_girlfriend/domain/chat_provider.dart';
 import 'package:ai_girlfriend/domain/companion/companion_controller.dart';
 import 'package:ai_girlfriend/domain/companion/companion_mode.dart';
 import 'package:ai_girlfriend/domain/companion/companion_settings.dart';
+import 'package:ai_girlfriend/domain/companion/voice_input.dart';
 import 'package:ai_girlfriend/presentation/pages/home_page.dart';
 import 'package:ai_girlfriend/presentation/pages/settings_page.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -32,7 +36,8 @@ void main() {
   });
 
   Future<CompanionController> mount(
-      WidgetTester tester, Widget page, Size size) async {
+      WidgetTester tester, Widget page, Size size,
+      {bool room = false}) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -44,6 +49,9 @@ void main() {
         currentCharacterProvider.overrideWithValue(testCharacter),
         llmApiProvider.overrideWithValue(null),
         desktopBridgeProvider.overrideWithValue(bridge),
+        if (room)
+          currentRoomProvider.overrideWithValue(
+              (id: 'suwan', name: '宿舍', model: 'unused')),
       ],
       child: Consumer(builder: (context, ref, _) {
         controller = ref.read(companionControllerProvider);
@@ -129,6 +137,135 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(TextField), findsNothing);
     expect(bridge.hitRegions, hasLength(1));
+    await unmount(tester);
+  });
+
+  testWidgets('陪学时按住说话键也能说：麦克风在输入框旁边，看得到正在听', (tester) async {
+    final controller =
+        await mount(tester, const HomePage(), const Size(1280, 720));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('陪学'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    final draft = find.byKey(const Key('study-draft'));
+    final mic = find.byKey(const Key('mic-button'));
+    expect(mic, findsOneWidget, reason: '顶栏那个挪过来了，不留两个');
+    expect(tester.getRect(mic).left,
+        greaterThanOrEqualTo(tester.getRect(draft).right));
+    expect((tester.getCenter(mic).dy - tester.getCenter(draft).dy).abs(),
+        lessThan(24));
+    bridge.ptt.add(true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    if (bridge.micStarts > 0) {
+      expect(find.byIcon(Icons.stop_circle_outlined), findsOneWidget);
+      // 又按了别的键：是快捷键，收起来不发
+      bridge.pttCancelled.add(null);
+      await tester.pump();
+      expect(bridge.micStops, 1);
+      expect(controller.voice.state, VoiceInputState.off);
+    } else {
+      expect(find.textContaining('语音输入需要先'), findsOneWidget);
+    }
+    await unmount(tester);
+  });
+
+  testWidgets('主界面能一键关掉环境音，再点恢复；窄窗口里也在', (tester) async {
+    for (final size in [const Size(1280, 720), const Size(520, 720)]) {
+      final controller =
+          await mount(tester, const HomePage(), size, room: true);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.takeException(), isNull);
+      final button = find.byKey(const Key('weather-sound-toggle'));
+      expect(button, findsOneWidget);
+      expect(controller.settings.weatherSound, isTrue);
+      await tester.tap(button);
+      await tester.pump();
+      await tester.pump();
+      expect(CompanionSettings.load(storage).weatherSound, isFalse);
+      expect(find.byIcon(Icons.volume_off_rounded), findsOneWidget);
+      expect(find.byTooltip('打开环境音'), findsOneWidget);
+      await controller
+          .updateSettings(controller.settings.copyWith(weatherVolume: 0));
+      await tester.tap(button);
+      await tester.pump();
+      await tester.pump();
+      expect(controller.settings.weatherSound, isTrue);
+      expect(controller.settings.weatherVolume,
+          CompanionSettings.defaultWeatherVolume, reason: '打开就要听得见');
+      expect(find.byIcon(Icons.volume_up_rounded), findsOneWidget);
+      await unmount(tester);
+    }
+  });
+
+  testWidgets('鼠标停在喇叭上出来音量条：拖着调，拉到底就是关，移开收起来', (tester) async {
+    final controller = await mount(
+        tester, const HomePage(), const Size(1280, 720),
+        room: true);
+    await tester.pump(const Duration(milliseconds: 100));
+    final button = find.byKey(const Key('weather-sound-toggle'));
+    final slider = find.byKey(const Key('weather-volume-quick'));
+    expect(slider, findsNothing);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(button));
+    await tester.pump();
+    await tester.pump();
+    expect(slider, findsOneWidget);
+    expect(tester.takeException(), isNull);
+    final bar = tester.getRect(slider);
+    expect(bar.top, greaterThanOrEqualTo(tester.getRect(button).bottom));
+    expect(bar.right, lessThan(1280));
+    expect(bar.height, lessThan(60));
+
+    await tester.tapAt(Offset(bar.left + bar.width * .75, bar.center.dy));
+    await tester.pump();
+    await tester.pump();
+    final set = CompanionSettings.load(storage).weatherVolume;
+    expect(set, greaterThan(.65));
+    expect(set, lessThan(.9));
+    await tester.tapAt(Offset(bar.left + 2, bar.center.dy));
+    await tester.pump();
+    await tester.pump();
+    expect(controller.settings.weatherSound, isFalse);
+    expect(controller.settings.weatherVolume, set, reason: '原来的音量要记住');
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump();
+    expect(controller.settings.weatherSound, isTrue);
+    expect(controller.settings.weatherVolume, set);
+
+    await mouse.moveTo(const Offset(300, 400));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(slider, findsOneWidget, reason: '留一点空当');
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(slider, findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('全屏：顶栏按钮和 F11 都能进出，Esc 退出', (tester) async {
+    await mount(tester, const HomePage(), const Size(1280, 720));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byTooltip('全屏（F11）'));
+    await tester.pump();
+    await tester.pump();
+    expect(bridge.fullscreen, isTrue);
+    expect(find.byTooltip('退出全屏（F11 或 Esc）'), findsOneWidget);
+    await tester.tap(find.byType(TextField).first);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump();
+    expect(bridge.fullscreen, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f11);
+    await tester.pump();
+    await tester.pump();
+    expect(bridge.fullscreen, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f11);
+    await tester.pump();
+    await tester.pump();
+    expect(bridge.fullscreen, isFalse);
     await unmount(tester);
   });
 

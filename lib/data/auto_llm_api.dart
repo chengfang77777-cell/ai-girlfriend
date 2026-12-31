@@ -20,7 +20,7 @@ class AutoLlmApi extends DeepSeekApi {
     required this.next,
     this.backup,
     this.onBackupUsed,
-    this.patience = const Duration(milliseconds: 1800),
+    this.patience = const Duration(milliseconds: 1200),
   });
 
   /// 记下这个模型不能用了，返回换上的下一个；没有可换的返回 null。
@@ -33,7 +33,7 @@ class AutoLlmApi extends DeepSeekApi {
   final void Function(String id)? onBackupUsed;
 
   /// 主力这么久还没写出第一个字，就让备用的也开始想，谁先写出来用谁。
-  /// 平时 1.2～1.6 秒就有字；实测偶尔会卡 3 秒以上，还遇到过一次一百秒。
+  /// 快的时候 1.2 秒左右就有字，慢的时候 2～4 秒，还遇到过一次一百秒；两个都是免费额度。
   final Duration patience;
 
   int _running = 0;
@@ -59,6 +59,13 @@ class AutoLlmApi extends DeepSeekApi {
       _running--;
       if (_disposeWanted && _running == 0) super.dispose();
     }
+  }
+
+  /// 备用的也先把连接建好：不然轮到它上场时还得先握手，白等半秒。
+  @override
+  Future<void> warmUp() async {
+    final other = backup?.call();
+    await Future.wait([super.warmUp(), if (other != null) other.warmUp()]);
   }
 
   @override

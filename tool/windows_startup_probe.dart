@@ -8,6 +8,8 @@
 //          must be encrypted in the data file and in the backup
 //   v33    data written by 3.3 (every box AES-encrypted, key sealed by
 //          Windows): nothing may be lost, also on a second start
+//   copy   PROBE_DOCS is a copy of the real documents: the home page must open with every
+//          message and memory still there. The companion stays off, nothing is sent.
 //   stay   opens and stays open for PROBE_SECONDS (to try a second start)
 //   restore  asks for the newest backup back and restarts the app by itself
 // Result: a line in <PROBE_DOCS>/startup.log per phase.
@@ -22,8 +24,13 @@ import 'package:ai_girlfriend/data/backup_service.dart';
 import 'package:ai_girlfriend/data/desktop_bridge.dart';
 import 'package:ai_girlfriend/data/hive_cipher_store.dart';
 import 'package:ai_girlfriend/data/storage_service.dart';
+import 'package:ai_girlfriend/domain/character_provider.dart';
 import 'package:ai_girlfriend/domain/companion/companion_controller.dart';
+import 'package:ai_girlfriend/domain/companion/history_recall.dart';
+import 'package:ai_girlfriend/domain/companion/memory_service.dart';
+import 'package:ai_girlfriend/domain/companion/timetable_service.dart';
 import 'package:ai_girlfriend/main.dart' as app;
+import 'package:ai_girlfriend/models/character_names.dart';
 import 'package:ai_girlfriend/models/message.dart';
 import 'package:ai_girlfriend/presentation/pages/home_page.dart';
 import 'package:ai_girlfriend/presentation/pages/onboarding_page.dart';
@@ -113,7 +120,19 @@ Future<void> main() async {
       await settings.put(AppConstants.currentCharKey, 'preset_07');
       await Hive.close();
     }
-    unawaited(Future<void>.sync(app.main));
+    if (phase == 'copy') {
+      // main() would start the companion, which talks to the models on its own
+      final bridge = createDesktopBridge();
+      Hive.init(docs);
+      app.globalStorageService = StorageService();
+      await app.globalStorageService.init(bridge: bridge);
+      runApp(ProviderScope(overrides: [
+        storageServiceProvider.overrideWithValue(app.globalStorageService),
+        desktopBridgeProvider.overrideWithValue(bridge),
+      ], child: const app.AiGirlfriendApp()));
+    } else {
+      unawaited(Future<void>.sync(app.main));
+    }
     if (phase == 'fresh') {
       await _waitFor<OnboardingPage>();
       log('first-run guide open after ${started.elapsedMilliseconds} ms');
@@ -134,6 +153,18 @@ Future<void> main() async {
         log('old chat lines=$lines backups=${backups.length} '
             'key encrypted=$sealed readable=$readable '
             'character=${storage.currentCharacterId}');
+      } else if (phase == 'copy') {
+        final memory = MemoryService(storage);
+        for (final c in storage.getAllCharacters()) {
+          final m = memory.load(c.id);
+          final said = storage.getMessages(c.id);
+          log('${CharacterNames.nameOf(c)}: ${said.length} messages, '
+              '${m.facts.length} facts, ${memory.sharedFacts(c.id).length} shared, '
+              'prompt ${memory.render(c.id).length} chars, asks about the past: '
+              '${[for (final s in said) if (s.isUser && HistoryRecall.asksPast(s.content)) s.content]}');
+        }
+        log('all messages=${storage.messagesBox.length}, '
+            'timetable empty=${TimetableService(storage).load().isEmpty}');
       } else {
         log('chat lines=$lines backups=${backups.length}');
       }

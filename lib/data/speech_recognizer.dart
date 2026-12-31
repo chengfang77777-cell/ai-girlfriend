@@ -198,9 +198,10 @@ const asrUnavailableMessage = '语音识别需要先在设置的「语音输入�
 class AsrEngines {
   AsrEngines._();
   static const doubao = 'doubao';
-  static const paraformer = 'paraformer';
+  static const qwen4 = 'qwen4';
   static const mimo = 'mimo';
-  static const all = [doubao, paraformer, mimo];
+  static const paraformer = 'paraformer';
+  static const all = [qwen4, doubao, paraformer, mimo];
 
   /// 实际用哪个：选过就按选的；没选过或选了「自动」时，用第一个填了密钥、
   /// 还有免费额度的，都没有时是 MiMo。
@@ -209,7 +210,7 @@ class AsrEngines {
       all.contains(saved)
           ? saved!
           : FreeQuota.pick(
-                free: const [doubao, paraformer],
+                free: const [qwen4, doubao, paraformer],
                 paid: const [mimo],
                 hasKey: (id) => hasKey(vendors[id]!),
                 isFree: (id) => isFree(quotaId(id)),
@@ -220,19 +221,22 @@ class AsrEngines {
   static String quotaId(String id) => 'asr.$id';
 
   static const names = {
-    doubao: '豆包流式语音识别 2.0',
-    paraformer: 'Paraformer 流式语音识别（百炼）',
+    qwen4: '千问流式语音识别 4.0',
+    doubao: '豆包流式语音识别 2.5',
+    paraformer: '百炼 Paraformer',
     mimo: '小米 MiMo 语音识别',
   };
 
   static const descriptions = {
-    doubao: '边说边识别，说完约半秒出字，认她的名字准；免费额度用完会扣费',
-    paraformer: '边说边识别，每月 1 号自动送 10 小时；认不了她的名字这类热词，出错时自动改用 MiMo',
+    qwen4: '边说边识别，说完约 0.3 秒出字，认她的名字准；免费额度用完自动停',
+    doubao: '边说边识别，说完约半秒出字；免费额度用完会扣费',
+    paraformer: '边说边识别，每月 1 号自动送 10 小时；名字认得不如前两个准',
     mimo: '说完整段上传，约 2 秒出字',
   };
 
   /// 密钥归属的平台
   static const vendors = {
+    qwen4: 'dashscope',
     doubao: 'doubao_speech',
     paraformer: 'dashscope',
     mimo: 'mimo',

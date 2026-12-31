@@ -96,6 +96,9 @@ class AvatarDisplay extends StatefulWidget {
   /// 窗口被藏起来了（打游戏时只留声音）：这时不渲染画面，不跟游戏抢显卡。
   final bool windowHidden;
 
+  /// 窗口还开着，但被别的窗口整个盖住了：不画，也不放掉显存，露出来马上接着画
+  final bool windowCovered;
+
   /// 你正在对她说话（按着说话键、开放麦正在收音）：她侧耳听、时不时点头。
   final bool listening;
 
@@ -141,6 +144,7 @@ class AvatarDisplay extends StatefulWidget {
     this.petView = false,
     this.onPetBox,
     this.windowHidden = false,
+    this.windowCovered = false,
     this.listening = false,
     this.attentive = false,
     this.moodValence = 0,
@@ -178,6 +182,8 @@ class _AvatarDisplayState extends State<AvatarDisplay>
     try {
       await _runScript(
           'window.setRenderActive?.(${_appVisible && !widget.windowHidden});');
+      await _runScript(
+          'window.setRenderCovered?.(${widget.windowCovered});');
       await _runScript(
           'window.setRenderCap?.(${widget.lowPower ? lowPowerFps : normalFps});');
     } catch (error) {
@@ -532,6 +538,68 @@ class _AvatarDisplayState extends State<AvatarDisplay>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _initVRM();
+    if (Platform.isWindows) {
+      _watchdog =
+          Timer.periodic(watchEvery, (_) => unawaited(_checkAlive()));
+    }
+  }
+
+  // ---- 她的画面崩掉了自己恢复 ----
+
+  /// 每隔这么久问一次页面还活着没有；连着 [_badLimit] 次不对才重来，
+  /// 电脑一时卡住不算。
+  static const watchEvery = Duration(seconds: 5);
+  static const _badLimit = 3;
+  Timer? _watchdog;
+  bool _checking = false;
+  int _badChecks = 0;
+
+  /// 最近自动恢复的时间：短时间里反复崩就不再自己来，改成显示“重新加载”
+  final List<DateTime> _recoveries = [];
+
+  Future<void> _checkAlive() async {
+    final controller = _windowsCtrl;
+    if (_checking || controller == null) return;
+    if (!_vrmReady || _loadFailed) {
+      _badChecks = 0;
+      return;
+    }
+    _checking = true;
+    Object? state;
+    try {
+      // 页面进程没了以后，里面会换成一张空白页：没有这个函数也算不对
+      state = await controller
+          .executeScript(
+              'typeof window.pageHealth === "function" ? window.pageHealth() : "gone"')
+          .timeout(const Duration(seconds: 4));
+    } catch (error) {
+      state = '没有反应';
+    } finally {
+      _checking = false;
+    }
+    if (!mounted || !_vrmReady || !identical(controller, _windowsCtrl)) return;
+    if (state == 'ok') {
+      _badChecks = 0;
+      return;
+    }
+    // 画面已经确定丢了，不用再等
+    if (++_badChecks < _badLimit && state != 'lost') return;
+    _badChecks = 0;
+    AppLog.error('形象', '画面丢了（$state），自动重新加载', null);
+    final now = DateTime.now();
+    _recoveries
+      ..removeWhere((at) => now.difference(at) > const Duration(minutes: 10))
+      ..add(now);
+    if (_recoveries.length > 3) {
+      setState(() {
+        _vrmReady = false;
+        _loadFailed = true;
+        _pageReady = false;
+        _lastError = '反复崩溃';
+      });
+      return;
+    }
+    await _rebuild();
   }
 
   /// 传给页面的字符串一律按 JSON 转义：自定义角色的名字里带引号、反斜杠时，
@@ -574,6 +642,8 @@ class _AvatarDisplayState extends State<AvatarDisplay>
       ? '显示她要用的 WebView2 组件没有启动起来。重新加载试试，还不行就重启电脑。'
       : _lastError.contains('超时')
           ? '加载花的时间太久了，可能是电脑正忙。'
+          : _lastError.contains('反复崩溃')
+          ? '显卡或内嵌浏览器连着出了几次问题。关掉占显存的程序再重新加载；文字和语音聊天不受影响。'
           : '她的模型没有加载成功，多半再试一次就好。文字聊天不受影响。';
 
   Future<void> _retryLoad() async {
@@ -581,18 +651,29 @@ class _AvatarDisplayState extends State<AvatarDisplay>
       await _reloadModel();
       return;
     }
+    await _rebuild();
+  }
+
+  /// 连同内嵌浏览器一起重来。
+  Future<void> _rebuild() async {
+    ++_audioGeneration;
+    _playback?.cancel();
+    _playback = null;
+    final old = _windowsCtrl;
     setState(() {
+      _vrmReady = false;
       _loadFailed = false;
       _lastError = '';
+      _pageReady = false;
+      _windowsCtrl = null;
+      _mobileCtrl = null;
     });
     await _webMessageSub?.cancel();
     _webMessageSub = null;
     try {
-      await _windowsCtrl?.dispose();
-    } catch (_) {/* 还没初始化好的控制器 */}
-    _windowsCtrl = null;
-    _mobileCtrl = null;
-    _pageReady = false;
+      await old?.dispose().timeout(const Duration(seconds: 3));
+    } catch (_) {/* 还没初始化好、或者已经崩掉的控制器 */}
+    if (!mounted) return;
     await _initVRM();
   }
 
@@ -946,6 +1027,7 @@ class _AvatarDisplayState extends State<AvatarDisplay>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _watchdog?.cancel();
     ++_audioGeneration;
     ++_loadAttempt;
     _playback?.cancel();
@@ -973,6 +1055,7 @@ class _AvatarDisplayState extends State<AvatarDisplay>
       unawaited(_applyPetView());
     }
     if (old.windowHidden != widget.windowHidden ||
+        old.windowCovered != widget.windowCovered ||
         old.lowPower != widget.lowPower) {
       unawaited(_applyRenderActive());
     }

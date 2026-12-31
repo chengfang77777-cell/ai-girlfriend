@@ -32,6 +32,9 @@ constexpr UINT kTrayMessage = WM_APP + 0x51;
 constexpr UINT kAsyncResultMessage = WM_APP + 0x52;
 constexpr UINT_PTR kPttTimerId = 0xA11F0001;
 constexpr UINT_PTR kPetCursorTimerId = 0xA11F0002;
+constexpr UINT_PTR kCoveredTimerId = 0xA11F0003;
+// How long left Ctrl has to be held alone before it means "talk".
+constexpr ULONGLONG kLeftCtrlHoldMs = 300;
 constexpr UINT kTrayMenuBaseId = 41000;
 
 // Smallest size of the normal window, in logical pixels.
@@ -208,6 +211,19 @@ bool HidesWhatIsBehind(HWND window, const RECT& bounds) {
   return true;
 }
 
+// Whether any key or mouse button other than Ctrl is down.
+bool AnotherKeyDown() {
+  for (int key = VK_LBUTTON; key < 0xFF; ++key) {
+    if (key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL) {
+      continue;
+    }
+    if ((GetAsyncKeyState(key) & 0x8000) != 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool FindJpegEncoder(CLSID* clsid) {
   UINT count = 0;
   UINT bytes = 0;
@@ -362,10 +378,12 @@ DesktopBridge::DesktopBridge(flutter::BinaryMessenger* messenger, HWND window)
   channel_->SetMethodCallHandler([this](const auto& call, auto result) {
     HandleMethodCall(call, std::move(result));
   });
+  SetTimer(window_, kCoveredTimerId, 400, nullptr);
 }
 
 DesktopBridge::~DesktopBridge() {
   *alive_ = false;
+  KillTimer(window_, kCoveredTimerId);
   channel_->SetMethodCallHandler(nullptr);
   perception_.reset();
   DrainAsyncResults();
@@ -462,6 +480,12 @@ void DesktopBridge::HandleMethodCall(
   } else if (method == "setWindowVisible") {
     SetWindowVisible(GetBool(args, "visible", true));
     result->Success(EncodableValue(true));
+  } else if (method == "setFullscreen") {
+    SetFullscreen(GetBool(args, "enabled", false));
+    result->Success(EncodableValue(fullscreen_));
+  } else if (method == "setCloseToTray") {
+    close_to_tray_ = GetBool(args, "enabled", false);
+    result->Success(EncodableValue(true));
   } else if (method == "windowRect") {
     result->Success(EncodableValue(WindowRect()));
   } else if (method == "startDrag") {
@@ -493,10 +517,6 @@ void DesktopBridge::HandleMethodCall(
     SetTray(GetBool(args, "enabled", true),
             Utf16FromUtf8(GetString(args, "tooltip")));
     result->Success(EncodableValue(true));
-  } else if (method == "notify") {
-    Notify(Utf16FromUtf8(GetString(args, "title")),
-           Utf16FromUtf8(GetString(args, "text")));
-    result->Success(EncodableValue(tray_added_));
   } else if (method == "setPushToTalkKey") {
     SetPushToTalkKey(GetInt(args, "key", 0));
     result->Success(EncodableValue(true));
@@ -507,6 +527,7 @@ void DesktopBridge::HandleMethodCall(
     result->Success(EncodableValue(true));
   } else if (method == "quit") {
     result->Success(EncodableValue(true));
+    quitting_ = true;
     PostMessage(window_, WM_CLOSE, 0, 0);
   } else if (method == "protectBytes") {
     const auto* data_val = Find(args, "data");
@@ -610,6 +631,8 @@ EncodableMap DesktopBridge::ForegroundInfo() {
   map[EncodableValue("process")] = EncodableValue(process);
   map[EncodableValue("fullscreen")] = EncodableValue(fullscreen);
   map[EncodableValue("isSelf")] = EncodableValue(is_self);
+  map[EncodableValue("selfMinimized")] =
+      EncodableValue(IsIconic(window_) != FALSE);
   return map;
 }
 
@@ -1067,6 +1090,7 @@ void DesktopBridge::SetPetMode(bool enabled, int width, int height, int x,
                                int y, bool has_position, bool see_through) {
   const bool visible = IsWindowVisible(window_) != FALSE;
   if (enabled) {
+    SetFullscreen(false);
     if (!pet_mode_) {
       saved_placement_.length = sizeof(saved_placement_);
       GetWindowPlacement(window_, &saved_placement_);
@@ -1199,9 +1223,77 @@ void DesktopBridge::SetClickThrough(bool enabled) {
   SetWindowLongPtr(window_, GWL_EXSTYLE, style);
 }
 
+void DesktopBridge::SetFullscreen(bool enabled) {
+  if (enabled == fullscreen_ || (enabled && pet_mode_)) {
+    return;
+  }
+  if (enabled) {
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    windowed_placement_.length = sizeof(windowed_placement_);
+    if (!GetWindowPlacement(window_, &windowed_placement_) ||
+        !GetMonitorInfo(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST),
+                        &monitor)) {
+      return;
+    }
+    fullscreen_ = true;
+    windowed_style_ = GetWindowLongPtr(window_, GWL_STYLE);
+    SetWindowLongPtr(window_, GWL_STYLE,
+                     windowed_style_ &
+                         ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW |
+                                                WS_MAXIMIZE));
+    const RECT& area = monitor.rcMonitor;
+    SetWindowPos(window_, HWND_TOP, area.left, area.top,
+                 area.right - area.left, area.bottom - area.top,
+                 SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    return;
+  }
+  fullscreen_ = false;
+  // Keep the window shown or hidden as it is now; the placement brings back
+  // the maximized state.
+  const bool visible = IsWindowVisible(window_) != FALSE;
+  SetWindowLongPtr(window_, GWL_STYLE,
+                   (windowed_style_ &
+                    ~static_cast<LONG_PTR>(WS_MAXIMIZE | WS_VISIBLE)) |
+                       (visible ? WS_VISIBLE : 0));
+  if (!visible) {
+    windowed_placement_.showCmd = SW_HIDE;
+  } else if (windowed_placement_.showCmd == SW_SHOWMINIMIZED) {
+    windowed_placement_.showCmd = SW_SHOWNORMAL;
+  }
+  SetWindowPlacement(window_, &windowed_placement_);
+  SetWindowPos(window_, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+                   SWP_FRAMECHANGED | SWP_NOACTIVATE);
+}
+
+void DesktopBridge::PollCovered() {
+  // Hidden and minimized are known to Dart already.
+  bool covered = false;
+  if (IsWindowVisible(window_) && !IsIconic(window_) && !pet_mode_) {
+    LONGLONG shown = 0;
+    if (!IsCloaked(window_)) {
+      for (const RECT& rect : OwnVisibleRects()) {
+        shown += static_cast<LONGLONG>(rect.right - rect.left) *
+                 (rect.bottom - rect.top);
+      }
+    }
+    // A sliver along an edge does not show her.
+    RECT own{};
+    covered = VisibleBounds(window_, &own) &&
+              shown * 50 < static_cast<LONGLONG>(own.right - own.left) *
+                               (own.bottom - own.top);
+  }
+  if (covered != covered_) {
+    covered_ = covered;
+    Invoke("onWindowCovered", EncodableValue(covered));
+  }
+}
+
 void DesktopBridge::SaveWindowState() {
-  WINDOWPLACEMENT placement = saved_placement_;
-  if (!pet_mode_) {
+  WINDOWPLACEMENT placement =
+      pet_mode_ ? saved_placement_ : windowed_placement_;
+  if (!pet_mode_ && !fullscreen_) {
     placement.length = sizeof(placement);
     if (!GetWindowPlacement(window_, &placement)) {
       return;
@@ -1226,11 +1318,18 @@ void DesktopBridge::SaveWindowState() {
 void DesktopBridge::SetWindowVisible(bool visible) {
   if (visible) {
     if (IsIconic(window_)) {
-      ShowWindow(window_, SW_SHOWNOACTIVATE);
+      // Restores the maximized state too, unlike SW_SHOWNOACTIVATE.
+      ShowWindow(window_, SW_RESTORE);
     } else if (!IsWindowVisible(window_)) {
       ShowWindow(window_, SW_SHOWNA);
     }
+    if (bring_to_front_) {
+      SetForegroundWindow(window_);
+    }
+    bring_to_front_ = false;
+    PollCovered();
   } else {
+    bring_to_front_ = false;
     ShowWindow(window_, SW_HIDE);
   }
 }
@@ -1257,20 +1356,6 @@ void DesktopBridge::SetTray(bool enabled, const std::wstring& tooltip) {
   } else {
     tray_added_ = Shell_NotifyIconW(NIM_ADD, &tray_data_) != FALSE;
   }
-}
-
-void DesktopBridge::Notify(const std::wstring& title,
-                           const std::wstring& text) {
-  if (!tray_added_ || text.empty()) {
-    return;
-  }
-  NOTIFYICONDATAW data = tray_data_;
-  data.uFlags = NIF_INFO;
-  wcsncpy_s(data.szInfoTitle, title.c_str(), _TRUNCATE);
-  wcsncpy_s(data.szInfo, text.c_str(), _TRUNCATE);
-  // Quiet hours / focus assist (e.g. a full-screen game) keep it silent.
-  data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
-  Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
 void DesktopBridge::ShowTrayMenu() {
@@ -1301,6 +1386,7 @@ void DesktopBridge::ShowTrayMenu() {
   PostMessage(window_, WM_NULL, 0, 0);
   if (command >= kTrayMenuBaseId &&
       command < kTrayMenuBaseId + tray_items_.size()) {
+    bring_to_front_ = tray_items_[command - kTrayMenuBaseId].id == "toggle";
     Invoke("onTrayCommand",
            EncodableValue(tray_items_[command - kTrayMenuBaseId].id));
   }
@@ -1315,6 +1401,9 @@ void DesktopBridge::SetPushToTalkKey(int virtual_key) {
     Invoke("onPttKey", EncodableValue(false));
   }
   ptt_key_ = virtual_key > 0 && virtual_key < 256 ? virtual_key : 0;
+  // A Ctrl that is already down now does not start talking.
+  left_ctrl_since_ = 0;
+  left_ctrl_spoiled_ = (GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0;
   if (ptt_key_ != 0) {
     SetTimer(window_, kPttTimerId, 30, nullptr);
   }
@@ -1324,7 +1413,29 @@ void DesktopBridge::PollPushToTalkKey() {
   if (ptt_key_ == 0) {
     return;
   }
-  const bool down = (GetAsyncKeyState(ptt_key_) & 0x8000) != 0;
+  bool down = (GetAsyncKeyState(ptt_key_) & 0x8000) != 0;
+  if (ptt_key_ == VK_CONTROL) {
+    down = (GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0;
+    if ((GetAsyncKeyState(VK_LCONTROL) & 0x8000) == 0) {
+      left_ctrl_since_ = 0;
+      left_ctrl_spoiled_ = false;
+    } else {
+      const ULONGLONG now = GetTickCount64();
+      if (left_ctrl_since_ == 0) {
+        left_ctrl_since_ = now;
+      }
+      if (!left_ctrl_spoiled_ && AnotherKeyDown()) {
+        // Ctrl+C and the like: not talking after all.
+        left_ctrl_spoiled_ = true;
+        if (ptt_down_ && !down) {
+          ptt_down_ = false;
+          Invoke("onPttCancel", EncodableValue(true));
+        }
+      }
+      down = down || (!left_ctrl_spoiled_ &&
+                      now - left_ctrl_since_ >= kLeftCtrlHoldMs);
+    }
+  }
   if (down != ptt_down_) {
     ptt_down_ = down;
     Invoke("onPttKey", EncodableValue(down));
@@ -1404,6 +1515,7 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(HWND hwnd,
   if (message == kTrayMessage) {
     const UINT event = LOWORD(lparam);
     if (event == WM_LBUTTONUP) {
+      bring_to_front_ = true;
       Invoke("onTrayCommand", EncodableValue(std::string("click")));
     } else if (event == WM_RBUTTONUP || event == WM_CONTEXTMENU) {
       ShowTrayMenu();
@@ -1419,7 +1531,21 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(HWND hwnd,
   }
   if (message == WM_CLOSE) {
     SaveWindowState();
+    if (close_to_tray_ && !quitting_ && tray_added_) {
+      ShowWindow(window_, SW_HIDE);
+      Invoke("onTrayCommand", EncodableValue(std::string("closed")));
+      return 0;
+    }
     return std::nullopt;
+  }
+  if (message == WM_TIMER && wparam == kCoveredTimerId) {
+    PollCovered();
+    return 0;
+  }
+  if (message == WM_ACTIVATE && LOWORD(wparam) != WA_INACTIVE && covered_) {
+    // Coming to the front: draw again right away.
+    covered_ = false;
+    Invoke("onWindowCovered", EncodableValue(false));
   }
   if (message == WM_GETMINMAXINFO && !pet_mode_) {
     const int dpi = static_cast<int>(GetDpiForWindow(window_));

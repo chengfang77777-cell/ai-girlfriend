@@ -220,6 +220,7 @@ class DeepSeekApi {
                     _sanitizeAction(action)),
             cancelToken: cancelToken);
         release();
+        _requireWords(result);
         _requestCount++;
         return _postProcess(result, userMessage, lately);
       } on CancelledException {
@@ -241,6 +242,7 @@ class DeepSeekApi {
       attempt++;
       try {
         result = await _executeRequest(url, requestBody, attempt);
+        _requireWords(result);
         _requestCount++;
         return _postProcess(result, userMessage, lately);
       } on ApiRequestException {
@@ -265,6 +267,13 @@ class DeepSeekApi {
     }
 
     throw Exception('All API attempts failed after $_maxRetries retries');
+  }
+
+  /// 回来的是空话：当作没回上来（会重试），别留一个空气泡。
+  static void _requireWords(Map<String, String> result) {
+    if ((result['reply'] ?? '').trim().isEmpty) {
+      throw const FormatException('回复是空的');
+    }
   }
 
   Map<String, String> _postProcess(
@@ -546,6 +555,22 @@ class DeepSeekApi {
     return answer.isEmpty ? null : answer;
   }
 
+  /// 照着一张图抄出内容（课表截图），要求对方只写 JSON。不支持看图时抛 [StateError]。
+  Future<String> readImage(Uint8List image,
+      {required String system, required String ask}) {
+    if (!provider.supportsVision) throw StateError('这个模型看不了图');
+    return completeText(messages: [
+      {'role': 'system', 'content': system},
+      {
+        'role': 'user',
+        'content': [
+          _imagePart(image),
+          {'type': 'text', 'text': ask},
+        ],
+      },
+    ], maxTokens: 4000, temperature: 0);
+  }
+
   /// 不带角色设定的一次性补全（看图记日志、整理记忆等后台任务用）。
   /// [json] 为 true 时开启 JSON 模式。只请求一次。
   Future<String> completeText({
@@ -558,7 +583,7 @@ class DeepSeekApi {
     final body = <String, dynamic>{
       'model': provider.model,
       'messages': messages,
-      'temperature': temperature,
+      'temperature': provider.fixedTemperature ?? temperature,
       if (json) 'response_format': {'type': 'json_object'},
     };
     body[provider.useMaxCompletionTokens
@@ -713,6 +738,10 @@ class DeepSeekApi {
                 'reply': msg.content,
                 'emotion': _correctEmotion(msg.content, msg.emotion),
                 'action': _sanitizeAction(msg.action),
+                // 记录里看不到她带过 tool，她就学会了只答应、不去做
+                if (CompanionToolParser.parseJsonString(msg.toolJson)
+                    case final call?)
+                  'tool': call.toJson(),
               }),
       });
     }
@@ -766,7 +795,9 @@ class DeepSeekApi {
     final body = <String, dynamic>{
       'model': provider.model,
       'messages': messages,
-      'temperature': temperature ?? AppConstants.temperature,
+      'temperature': provider.fixedTemperature ??
+          temperature ??
+          AppConstants.temperature,
       'response_format': {'type': 'json_object'},
     };
     // DeepSeek 使用 max_tokens；MiMo 官方示例使用 max_completion_tokens
@@ -1117,7 +1148,8 @@ class DeepSeekApi {
     // Try to extract JSON from the response
     try {
       final parsed = jsonDecode(content) as Map<String, dynamic>;
-      final reply = (parsed['reply'] as String?) ?? content;
+      // 格式对、却没有要说的话：不能把整段格式当成她的话
+      final reply = parsed['reply'] is String ? parsed['reply'] as String : '';
       final emotion =
           _correctEmotion(reply, (parsed['emotion'] as String?) ?? 'neutral');
       final toolCall = CompanionToolParser.parse(parsed['tool']);
@@ -1144,6 +1176,10 @@ class DeepSeekApi {
           };
         } catch (_) {}
       }
+      // 写到一半断了、或者话里带了没转义的引号：把 reply 里的话捞出来，
+      // 不能把花括号、字段名显示给你看、念给你听
+      final salvaged = salvageReply(content);
+      if (salvaged != null) return salvaged;
       // Fallback: raw text
       return {
         'reply': content,
@@ -1151,6 +1187,46 @@ class DeepSeekApi {
         'action': 'talk'
       };
     }
+  }
+
+  static final _replyField = RegExp(r'"reply"\s*:\s*"');
+
+  /// 从坏掉的 JSON 里取出她的话；根本不像那种格式（模型直接说了句话）时返回 null。
+  Map<String, String>? salvageReply(String content) {
+    final start = _replyField.firstMatch(content);
+    if (start == null) {
+      // 只写了表情动作就断了：没有话可说，当作这次没回上来，外面会重试
+      if (RegExp(r'^\s*\{\s*"(emotion|action|speak|reply)"').hasMatch(content)) {
+        throw const FormatException('回复没有写完');
+      }
+      return null;
+    }
+    final rest = content.substring(start.end);
+    // 话的结尾：后面紧跟着下一个字段，或者整段收尾的那个引号；都没有就是断在半路
+    final end = RegExp(r'"\s*(,\s*"(emotion|action|tool|speak)"\s*:|\}\s*$)')
+        .firstMatch(rest);
+    final body = end == null ? rest : rest.substring(0, end.start);
+    final reply = body
+        .replaceAll(RegExp(r'\\u[0-9a-fA-F]{0,3}$|\\$'), '')
+        .replaceAllMapped(RegExp(r'\\(u([0-9a-fA-F]{4})|.)', dotAll: true), (m) {
+          final code = m.group(2);
+          if (code != null) return String.fromCharCode(int.parse(code, radix: 16));
+          return switch (m.group(1)) {
+            'n' => '\n',
+            't' => ' ',
+            'r' => '',
+            final other => other!,
+          };
+        })
+        .trim();
+    if (reply.isEmpty) throw const FormatException('回复没有写完');
+    String? field(String name) =>
+        RegExp('"$name"\\s*:\\s*"([A-Za-z_]+)"').firstMatch(content)?.group(1);
+    return {
+      'reply': reply,
+      'emotion': _correctEmotion(reply, field('emotion') ?? 'neutral'),
+      'action': _sanitizeAction(field('action')),
+    };
   }
 
   /// 验证输入参数

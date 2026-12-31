@@ -99,21 +99,24 @@ test('被顶掉的那次加载失败了不报错；当前这次失败才报', as
 });
 
 /** 页面主循环里“画不画这一帧”的那一段。 */
-function renderHarness() {
+function renderHarness(extra = {}) {
   let renders = 0;
+  const listeners = {};
   const context = vm.createContext({
+    setTimeout: () => 0, clearTimeout() {}, console, roomScene: null, _roomLoading: null, _roomWant: null, sendToFlutter() {},
     _roomActive: false, _roomSettled: () => Promise.resolve(),
     performance: {now: () => 0},
     requestAnimationFrame() {},
     clock: {getDelta: () => 0.016},
     controls: {update() {}},
-    window: {},
+    window: {addEventListener(type, fn) { (listeners[type] ||= []).push(fn); }},
+    ANIMATIONS: {idle: 'idle.vrma'}, _currentAnimName: 'wave.vrma', _fades: [], _listening: false, _thinkingUntil: 0, _frozen: null,
     currentVrm: null,
-    renderer: {render() { renders++; }},
+    renderer: {render() { renders++; }, getContext: () => ({finish() {}})},
     scene: {}, camera: {},
-    updateSceneLight() {}, _keepCameraInRoom() {}, _tellRoom() {}, _serveHighFive() {}, _holdStudioPose() {},
+    updateSceneLight() {}, _keepCameraInRoom() {}, _tellRoom() {}, _serveHighFive() {}, _holdStudioPose() {}, ...extra,
   });
-  const start = html.indexOf('const MIN_FRAME_MS');
+  const start = html.indexOf('// BEGIN REST');
   const end = html.indexOf('\nanimate();', start);
   assert.ok(start > 0 && end > start);
   vm.runInContext(html.slice(start, end), context);
@@ -124,8 +127,37 @@ function renderHarness() {
     for (let t = from; t < from + seconds * 1000 - 1e-6; t += step) context.animate(t);
     return renders - before;
   };
-  return {context, run, stats: () => context.window.renderStats()};
+  return {context, run, listeners, stats: () => context.window.renderStats()};
 }
+
+test('她安静待着、什么都没动时也是每秒 60 张', () => {
+  for (const hz of [60, 120, 144, 200, 239]) {
+    const h = renderHarness();
+    h.context._currentAnimName = 'idle.vrma';
+    h.run(hz, 5);
+    assert.ok(h.run(hz, 2, 5000) / 2 >= 47, `${hz} Hz`);
+  }
+});
+
+test('打游戏时压到低帧率；诊断时可以不封顶', () => {
+  const h = renderHarness();
+  h.context._currentAnimName = 'idle.vrma';
+  h.context.window.setRenderCap(25);
+  h.run(200, 2);
+  assert.ok(h.run(200, 2, 2000) / 2 <= 26);
+  h.context.window.setRenderCap(0);
+  assert.equal(h.run(200, 1, 4000), 200);
+});
+
+test('窗口被整个盖住：一张都不画，露出来马上接着画，不放掉贴图', () => {
+  const h = renderHarness();
+  h.run(200, 1);
+  h.context.window.setRenderCovered(true);
+  assert.equal(h.run(200, 3, 1000), 0);
+  assert.equal(h.stats().rested, false);
+  h.context.window.setRenderCovered(false);
+  assert.ok(h.run(200, 1, 4000) >= 49);
+});
 
 test('不管屏幕多少赫兹，一秒只画 50~60 帧', () => {
   for (const [hz, min, max] of [[60, 59, 61], [120, 59, 61], [144, 47, 49], [200, 49, 51], [239, 59, 61]]) {
@@ -155,6 +187,64 @@ test('看不见她的时候不画画面，只每秒走十来次进度；回来�
   assert.ok(steps >= 28 && steps <= 31, `3 秒里走了 ${steps} 次进度`);
   h.context.window.setRenderActive(true);
   assert.ok(h.run(200, 1, 4000) >= 49);
+});
+
+/** 假的定时器和房间：能看见什么时候放掉、什么时候装回来。 */
+function restHarness() {
+  const timers = new Map(), log = [];
+  let id = 0, ready;
+  const tick = async ms => { for (const [k, t] of [...timers]) if (t.ms <= ms) { timers.delete(k); t.fn(); } await new Promise(r => setImmediate(r)); };
+  const thing = name => ({isTexture: true, dispose: () => log.push('放 ' + name)});
+  const shared = thing('贴图');
+  const vrm = {update() {}, expressionManager: null, scene: {traverse(fn) {
+    fn({}); fn({geometry: {dispose: () => log.push('放 网格')}, material: [{map: shared}, {uniforms: {map: {value: shared}, none: {value: null}}}]});
+  }}};
+  const room = {asleep: false, sleep() { this.asleep = true; log.push('房间睡'); },
+    wake() { return new Promise((ok, no) => { ready = {ok: () => { this.asleep = false; log.push('房间醒'); ok(true); }, no}; }); }};
+  const h = renderHarness({
+    setTimeout: (fn, ms) => { timers.set(++id, {fn, ms}); return id; }, clearTimeout: k => timers.delete(k),
+    currentVrm: vrm, roomScene: room, console: {warn() {}, error() {}}, sendToFlutter: m => log.push(m),
+  });
+  return {...h, log, tick, room, wakeDone: () => ready, show: on => h.context.window.setRenderActive(on)};
+}
+
+test('藏久了才放掉房间和她的贴图；回来时先装好再画', async () => {
+  const h = restHarness();
+  h.show(false); h.show(true); await h.tick(1e9);
+  assert.deepEqual(h.log, [], '马上又回来：什么都不放');
+  h.show(false); h.show(false); await h.tick(20000);
+  assert.deepEqual(h.log, ['房间睡', '放 网格', '放 贴图'], '共用的贴图只放一次');
+  assert.equal(h.stats().rested, true);
+  const back = h.show(true);
+  assert.equal(h.stats().active, false, '贴图没装好之前不画，画面停在最后一帧');
+  h.wakeDone().ok(); await back;
+  assert.equal(h.stats().active, true);
+  assert.equal(h.stats().rested, false);
+});
+
+test('正在换人换房间时先不放；装的工夫又藏起来，过一会儿再放一次', async () => {
+  const h = restHarness();
+  h.context._roomLoading = Promise.resolve();
+  h.show(false); await h.tick(20000);
+  assert.equal(h.stats().rested, false);
+  h.context._roomLoading = null; await h.tick(3000);
+  assert.equal(h.stats().rested, true);
+  const back = h.show(true); h.show(false);
+  h.wakeDone().ok(); await back;
+  assert.equal(h.stats().active, false);
+  await h.tick(20000);
+  assert.equal(h.stats().rested, true);
+});
+
+test('房间贴图装不回来：把房间重开一遍，照样接着画', async () => {
+  const h = restHarness(), asked = [];
+  h.context._roomWant = {id: 'suwan', mode: 'day'};
+  h.context.window.setRoom = async (id, mode) => { asked.push([id, mode]); };
+  h.show(false); await h.tick(20000);
+  const back = h.show(true);
+  h.wakeDone().no(new Error('没了')); await back;
+  assert.deepEqual(JSON.parse(JSON.stringify(asked)), [[null, null], ['suwan', 'day']]);
+  assert.equal(h.stats().active, true);
 });
 
 test('诊断用的帧率上限：0 是不封顶', () => {
@@ -192,7 +282,7 @@ test('坏掉的随机姿势代码拿掉了：页面里不再有引用未定义�
 
 test('部件各带一套骨架的模型合成一套，没设重力的长发补上重力，其余不动', () => {
   const combined = [];
-  const context = vm.createContext({VRMUtils: {combineSkeletons: o => combined.push(o)}, tuckSkin() {}, repaint() {}, guardHair() {}, markDeskParts() {}, limitBend: (joint, degrees) => limited.push([joint, degrees])}), limited = [];
+  const context = vm.createContext({VRMUtils: {combineSkeletons: o => combined.push(o)}, tuckSkin() {}, guardHair() {}, markDeskParts() {}, limitBend: (joint, degrees) => limited.push([joint, degrees])}), limited = [];
   const start = html.indexOf('function _tuneModel(');
   vm.runInContext(html.slice(start, html.indexOf('\n}', start) + 2), context);
   const model = (count, joints) => {

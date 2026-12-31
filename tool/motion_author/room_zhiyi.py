@@ -1,8 +1,7 @@
 """沈知意在家：抿一口红酒、晃杯子看酒、改方案、摸年糕。
 blender -b --python room_zhiyi.py -- <输出目录> [动作,..|person:<存到哪.blend>]"""
-# Rine（作者：Sixz）在 VRoid Hub 上标的是“禁止改变”。用户和作者沟通过：可以改，但只能自用、不外传。这里只导入来量身体，不导出模型
-import os; os.environ['BLENDER_VRM_AUTOMATIC_LICENSE_CONFIRMATION'] = 'true'; HERE = os.path.dirname(os.path.abspath(__file__))
-CFG = dict(id='zhiyi', model='oneesan.vrm', cross=(.026, .013), seat=.326, desk=.700, half=.86, window=(1.1, 2.0, 1.4), window_x=.0, win_twist=15, lookdown=(.06, -.44, .705), cat=dict(at=(.430, -.418, .7178), breed='british'), chin_x=.020, think=('R', False), chin_lean=(12., 16., 20., 23.), home={'R': (-.246, -.268), 'L': (.185, -.285)}, sad_x=.0, back=(.212, 0., .86), stance={'L': (.125, -.330, 8, 0, .16), 'R': (.030, -.290, -14, 0, -.16)}, style=dict(happy='cover', angry='cross', wave=.45, energy=.4, tilt=6))
+import os; HERE = os.path.dirname(os.path.abspath(__file__))
+CFG = dict(id='zhiyi', model='oneesan.vrm', cross=(.026, .013), seat=.431, cuff=.010, desk=.700, half=.86, window=(1.1, 2.0, 1.4), window_x=.0, win_twist=15, lookdown=(.06, -.44, .705), cat=dict(at=(.430, -.418, .7178), breed='british'), chin_x=.020, chin_swing=(.075, .035), think=('R', False), chin_lean=(12., 16., 20., 23.), home={'R': (-.246, -.268), 'L': (.185, -.285)}, sad_x=.0, back=(.212, 0., .86), stance={'L': (.125, -.330, 8, 0, .16), 'R': (.030, -.290, -14, 0, -.16)}, style=dict(happy='cover', angry='cross', wave=.45, energy=.4, tilt=6))
 exec(open(os.path.join(HERE, 'stage.py'), encoding='utf-8').read())
 PROPS['glass'] = Prop((-.130, -.430, DESK + .0042), cyl(.206, (.0325, 0), (.0325, .012), (.012, .025), (.0046, .053), (.0036, .19), (.0036, .38), (.006, .437), (.018, .485), (.033, .583), (.0395, .704), (.0385, .835), (.032, 1)), shadow=.12)
 PROPS['pen'] = Prop((.082, -.400, DESK + .0052 + .0050), rod(.125, .0048), aim((-.643, -.766, 0)))

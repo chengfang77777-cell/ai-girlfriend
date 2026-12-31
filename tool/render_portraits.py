@@ -25,7 +25,7 @@ SIZE = 640
 # 笑到几成（relaxed 表情）。夏柠的满格会咧成一条线，收着点
 SMILE = {"tsundere": 0.45, "ram": 0.4, "rem": 0.4}
 # 有的模型皮肤贴图本来就白得发亮，在头像的光下五官会糊掉，收一点（和她房间里的 skin 一个道理）
-SKIN = {"genki": [0.965, 0.9, 0.88], "oneesan": [0.965, 0.905, 0.885], "iyashi": [0.985, 0.98, 0.97]}
+SKIN = {"senpai": [0.975, 0.93, 0.91], "genki": [0.965, 0.9, 0.88], "oneesan": [0.965, 0.905, 0.885], "iyashi": [0.985, 0.98, 0.97]}
 PICK = """async ([size, smile, skin]) => {
   if (skin) window.currentVrm.scene.traverse(o => {
     for (const m of [].concat(o.material || [])) {

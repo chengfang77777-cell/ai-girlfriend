@@ -2,6 +2,7 @@ import 'package:ai_girlfriend/data/api_keys.dart';
 import 'package:ai_girlfriend/data/llm_provider.dart';
 import 'package:ai_girlfriend/data/speech_recognizer.dart';
 import 'package:ai_girlfriend/data/storage_service.dart';
+import 'package:ai_girlfriend/domain/voice_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'companion_fakes.dart';
@@ -59,15 +60,27 @@ void main() {
     test('语言模型和识图模型各有各的清单，模型名与官方文档一致', () {
       expect(LlmProvider.chatModels.map((p) => p.model), [
         'deepseek-v4.1-flash-1214',
+        'deepseek-v4.1-flash-1017',
+        'kimi-k3.1-pro',
+        'qwen4-35b-a3b',
+        'qwen4-max',
+        'deepseek-v4-1-flash-261214',
+        'deepseek-v4-1-flash-economy-261214',
+        'kimi-k3-2-flash-261221',
         'doubao-seed-2-2-turbo-261215',
+        'doubao-seed-2-1-turbo-260628',
+        'doubao-seed-2-1-lite-260915',
         'mimo-v2.6-flash',
         'deepseek-flash',
       ]);
-      expect(LlmProvider.visionModels.map((p) => p.model), [
-        'doubao-seed-2-1-lite-260915',
-        'deepseek-v4.1-flash-1214',
-        'mimo-v2.6-flash',
-      ]);
+      // 「自动」里会用到的，手动也都能选
+      for (final provider in [...LlmProvider.autoChat, ...LlmProvider.autoVision]) {
+        expect(LlmProvider.fromId(provider.id), provider);
+        expect(LlmProvider.visionFromId(provider.id), provider);
+      }
+      for (final id in TtsEngines.autoOrder) {
+        expect(TtsEngines.all, contains(id));
+      }
       for (final provider in LlmProvider.visionModels) {
         expect(provider.supportsVision, isTrue, reason: provider.name);
         // 这些模型默认都开思考，看屏幕和闲聊都要关掉
@@ -79,17 +92,16 @@ void main() {
       // 智谱已经去掉：以前选过它的，回到默认的识图模型
       expect(LlmProvider.visionFromId('glm_46v_flash'), isNull);
       expect(LlmProvider.vendorNames.containsKey('zhipu'), isFalse);
+      // Kimi 关思考时只认 0.6，给别的 temperature 会报 400
+      expect(LlmProvider.arkKimi.fixedTemperature, 0.6);
+      expect(LlmProvider.bailianKimi.fixedTemperature, 0.6);
       // 百炼关思考的写法和别家不一样
       expect(LlmProvider.qwen35b.thinkingOffBody, {'enable_thinking': false});
       expect(LlmProvider.deepseek.thinkingOffBody, {
         'thinking': {'type': 'disabled'}
       });
       expect(LlmProvider.arkLite.vendor, LlmProvider.arkTurbo22.vendor);
-      // 只在「自动」里用的，不能单独选
-      expect(LlmProvider.visionFromId('ark_turbo'), isNull);
       expect(LlmProvider.visionFromId(null), isNull);
-      // 只能看图的模型不会被当成语言模型
-      expect(LlmProvider.fromId('ark_lite').id, 'deepseek');
     });
 
     test('去掉的智谱密钥仍然按密钥对待，不会被导出', () {
@@ -100,12 +112,18 @@ void main() {
     test('没选过语音输入时：挑第一个填了密钥的；选过就按选的', () {
       String pick(String? saved, Set<String> vendors) =>
           AsrEngines.resolve(saved, vendors.contains, (_) => true);
-      expect(pick(null, {'doubao_speech', 'dashscope'}), AsrEngines.doubao);
-      expect(pick(null, {'dashscope', 'mimo'}), AsrEngines.paraformer);
+      expect(pick(null, {'doubao_speech', 'dashscope'}), AsrEngines.qwen4);
+      expect(pick(null, {'doubao_speech', 'mimo'}), AsrEngines.doubao);
+      expect(pick(null, {'dashscope', 'mimo'}), AsrEngines.qwen4);
       expect(pick(null, {'mimo'}), AsrEngines.mimo);
       expect(pick(null, {}), AsrEngines.mimo);
       expect(pick(AsrEngines.mimo, {'doubao_speech'}), AsrEngines.mimo);
-      expect(pick('gone', {'dashscope'}), AsrEngines.paraformer);
+      expect(pick('gone', {'dashscope'}), AsrEngines.qwen4);
+      expect(pick('paraformer', {'dashscope'}), AsrEngines.paraformer);
+      // 千问 4 代、豆包的额度都用完了：还有每月重发的 Paraformer
+      expect(
+          AsrEngines.resolve(null, (_) => true, (id) => id == 'asr.paraformer'),
+          AsrEngines.paraformer);
       // 免费额度都用完了：用 MiMo
       expect(
           AsrEngines.resolve(LlmProvider.autoId, (_) => true, (_) => false),

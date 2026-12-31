@@ -54,7 +54,7 @@ void main() {
           prompt = user;
           return '```json\n${jsonEncode({
                 'summary': '他最近在给女朋友做桌宠当生日礼物。',
-                'facts': ['在做安卓桌宠项目', ' 喜欢晚上写代码 ', ''],
+                'add': ['在做安卓桌宠项目', ' 喜欢晚上写代码 ', ''],
                 'diary': '今天陪他写了一晚上代码。'
               })}\n```';
         });
@@ -110,6 +110,126 @@ void main() {
     expect(memory.render('c1'), isEmpty);
   });
 
+  Map<String, Object> fact(int i, String text, {bool pinned = false}) => {
+        'id': 'f$i',
+        'text': text,
+        'category': '喜好',
+        'created': DateTime(2026, 11, 1).millisecondsSinceEpoch + i,
+        'pinned': pinned,
+      };
+
+  Future<bool> consolidate(Object? Function(String prompt) reply,
+          {int messages = 30}) =>
+      memory.maybeConsolidate(
+          characterId: 'c1',
+          characterName: '小夏',
+          messages: conversation(messages),
+          complete: (system, user) async => jsonEncode(reply(user)));
+
+  test('只写变化：没提到的事实原样留着，改的保留编号，删得太多会拦住', () async {
+    storage.values['companion_memory_v1:c1'] = {
+      'summary': '旧摘要',
+      'facts': [for (var i = 1; i <= 60; i++) fact(i, '第 $i 件事')],
+    };
+    late String prompt;
+    expect(
+        await consolidate((user) {
+          prompt = user;
+          return {
+            'summary': '新摘要',
+            'add': [
+              {'text': '在学吉他', 'category': '正在做的事'},
+              {'text': '第 8 件事', 'category': '喜好'},
+            ],
+            'update': [
+              {'n': 2, 'text': '第 2 件事变了', 'category': '习惯'},
+              {'n': 99, 'text': '没有这一条'},
+            ],
+            'remove': [for (var i = 10; i <= 60; i++) i],
+          };
+        }),
+        isTrue);
+    expect(prompt, contains('60. [喜好] 第 60 件事'));
+    final facts = memory.load('c1').facts;
+    expect(facts, hasLength(60 - 15 + 1), reason: '一次最多删四分之一');
+    expect(facts[0].id, 'f1');
+    expect(facts[1].id, 'f2');
+    expect(facts[1].text, '第 2 件事变了');
+    expect(facts[1].category, MemoryCategories.habit);
+    expect(facts.last.text, '在学吉他');
+    expect(facts.where((f) => f.text == '第 8 件事'), hasLength(1));
+  });
+
+  test('整理到一半你删了一条、清了记忆：不会又冒出来', () async {
+    storage.values['companion_memory_v1:c1'] = {
+      'facts': [fact(1, '喜欢火锅'), fact(2, '喜欢爬山')],
+    };
+    var changed = await memory.maybeConsolidate(
+        characterId: 'c1',
+        characterName: '小夏',
+        messages: conversation(30),
+        complete: (system, user) async {
+          await memory.deleteFact('c1', 'f1');
+          return jsonEncode({'summary': '摘要', 'add': <Object>[]});
+        });
+    expect(changed, isTrue);
+    expect(memory.load('c1').factTexts, ['喜欢爬山']);
+
+    await storage.setSetting('companion_memory_v1:c1', {
+      'facts': [fact(1, '喜欢火锅')]
+    });
+    changed = await memory.maybeConsolidate(
+        characterId: 'c1',
+        characterName: '小夏',
+        messages: conversation(30),
+        complete: (system, user) async {
+          await memory.clear('c1');
+          return jsonEncode({'summary': '摘要'});
+        });
+    expect(changed, isFalse);
+    expect(memory.load('c1').isEmpty, isTrue);
+  });
+
+  test('攒了很多没整理：从最早的开始，一段一段来，不跳过', () {
+    final messages = conversation(200);
+    final batch = memory.pendingBatch('c1', messages);
+    expect(batch, hasLength(80));
+    expect(batch.first.id, 'm0');
+  });
+
+  test('整理失败后隔一会儿再试，不是每句话都问一次模型', () async {
+    var now = today;
+    memory = MemoryService(storage, clock: () => now);
+    var calls = 0;
+    Future<bool> run() => memory.maybeConsolidate(
+        characterId: 'c1',
+        characterName: '小夏',
+        messages: conversation(30),
+        complete: (system, user) async {
+          calls++;
+          return calls == 1 ? '{"summary": "写到一半' : '{"summary": "好了"}';
+        });
+    expect(await run(), isFalse);
+    expect(await run(), isFalse);
+    expect(calls, 1);
+    now = now.add(MemoryService.retryAfter);
+    expect(await run(), isTrue);
+  });
+
+  test('日记记在聊天的那一天；同一天再整理时，带上已经写过的', () async {
+    memory = MemoryService(storage, clock: () => DateTime(2026, 11, 13, 9));
+    storage.values['companion_memory_v1:c1'] = {
+      'diary': {'2026-11-11': '早上一起赶作业。'}
+    };
+    late String prompt;
+    await consolidate((user) {
+      prompt = user;
+      return {'diary': '早上赶作业，晚上做桌宠。'};
+    });
+    expect(prompt, contains('早上一起赶作业。'));
+    expect(memory.load('c1').diary, {'2026-11-11': '早上赶作业，晚上做桌宠。'});
+  });
+
   test('日记只留最近 14 天', () async {
     storage.values['companion_memory_v1:c1'] = {
       'summary': '',
@@ -125,7 +245,7 @@ void main() {
         characterName: '小夏',
         messages: conversation(30),
         complete: (system, user) async =>
-            jsonEncode({'summary': '摘要', 'facts': [], 'diary': '今天'}));
+            jsonEncode({'summary': '摘要', 'add': [], 'diary': '今天'}));
     final diary = memory.load('c1').diary;
     expect(diary, hasLength(14));
     expect(diary.containsKey('2026-11-11'), isTrue);

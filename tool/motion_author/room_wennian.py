@@ -1,7 +1,7 @@
 """温念在小房间里：吃小熊饼干、给多肉浇水、捧热牛奶、困了打瞌睡。
 blender -b --python room_wennian.py -- <输出目录> [动作,..|person:<存到哪.blend>]"""
 import os; HERE = os.path.dirname(os.path.abspath(__file__))
-CFG = dict(id='wennian', model='iyashi.vrm', seat=.308, desk=.700, window=(-1.0, 1.9, 1.5), window_x=.03, win_twist=22, lookdown=(.03, -.45, .705), sleeve=(.12, -.006, .46, .03), cuff=.008, clasp=.125, sad_x=.010, sad_out=.55, sad_lean=3, chin_dz=-.028, chin_h=((.04, .52, .85), (.12, .60, .79), (.10, .42, .90)), cross=(.040, .025), foot='lively', sip_reach=16, stance={'L': (.092, -.330, -13, 0, .02), 'R': (-.092, -.310, -13, 0, .02)}, style=dict(happy='clasp', angry='puff', wave=1.25, energy=1.2, tilt=11))
+CFG = dict(id='wennian', chin_swing=(.09, .0), model='iyashi.vrm', seat=.346, desk=.700, window=(-1.0, 1.9, 1.5), window_x=.03, win_twist=22, lookdown=(.03, -.45, .705), cuff=.010, clasp=.120, grip_back=.066, home={'R': (-.240, -.266), 'L': (.185, -.285)}, think=('L', True), edge_w=9000, chin_h=((.04, .52, .85), (.12, .60, .79), (.10, .42, .90)), cross=(.052, .045), foot='lively', sip_reach=16, stance={'L': (.092, -.330, -13, 0, .02), 'R': (-.092, -.310, -13, 0, .02)}, style=dict(happy='clasp', angry='puff', wave=1.25, energy=1.2, tilt=11))
 exec(open(os.path.join(HERE, 'stage.py'), encoding='utf-8').read())
 PROPS['cup'] = Prop((-.160, -.468, DESK + .003), cyl(.088, (.0345, 0), (.0370, .5), (.0345, 1)), shadow=.13, hot=.08)
 CK = V((.026, -.458, DESK + .0185 + .0008)); PROPS['cookie'] = Prop(CK, None, Q(Z, -.1))
@@ -12,7 +12,7 @@ def sip(t, D): return sip_clip(t, D, G, tilt=27)
 @clip('sit_chin', 9.0)
 def chin(t, D): return chin_clip(t, D, 'L', both=True)
 @clip('sit_doze', 12.0)
-def doze(t, D): return chin_clip(t, D, 'L', doze=True)
+def doze(t, D): return chin_clip(t, D, 'L', fist=True, doze=True)
 
 
 # ---------------- 捏起一块小熊饼干，咬两口，心满意足 ----------------

@@ -21,6 +21,9 @@ class AppTheme {
   static Color get accentRose => _pick(0xFFD23F60, 0xFFF58BA3);
   static const Color accentPeach = Color(0xFFE6C8BE);
 
+  /// 发送按钮：深色浅色下都是这个粉，箭头是白的
+  static const Color send = Color(0xFFE8627F);
+
   // Background colors
   static Color get bgLight => _pick(0xFFF2F2F7, 0xFF131316);
   static Color get bgCardLight => _pick(0xFFFFFFFF, 0xFF232327);

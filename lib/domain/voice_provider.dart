@@ -7,6 +7,7 @@ import '../data/doubao_tts.dart';
 import '../data/doubao_tts3.dart';
 import '../data/free_quota.dart';
 import '../data/llm_provider.dart' show LlmProvider, qwenFreeTierMessage;
+import '../data/qwen4_tts.dart';
 import '../data/qwen_realtime_tts.dart';
 import '../data/speech_engine.dart';
 import '../data/spoken_text.dart';
@@ -41,6 +42,18 @@ final qwenRealtimeTtsProvider = Provider<QwenRealtimeTts>((ref) {
   return tts;
 });
 
+/// 千问语音合成 4.0：实时语音的额度没了以后顶上，声音不变。
+final qwen4TtsProvider = Provider<Qwen4Tts>((ref) {
+  final storage = ref.watch(storageServiceProvider);
+  final tts = Qwen4Tts(
+    storage: storage,
+    apiKey: () => ApiKeys(storage).read(ModelRole.tts, 'dashscope'),
+    realtime: ref.watch(qwenRealtimeTtsProvider),
+  );
+  ref.onDispose(tts.dispose);
+  return tts;
+});
+
 /// 豆包语音合成 3.0（火山引擎）。
 final doubaoTts3Provider = Provider<DoubaoTts3>((ref) {
   final storage = ref.watch(storageServiceProvider);
@@ -67,21 +80,23 @@ final doubaoTtsProvider = Provider<DoubaoTts>((ref) {
 class TtsEngines {
   TtsEngines._();
   static const qwenRealtime = 'qwen_realtime';
+  static const qwen4 = 'qwen4';
   static const doubao3 = 'doubao3';
   static const doubao = 'doubao';
   static const mimo = 'mimo';
 
-  /// 设置里能选的。豆包 2.0 只在「自动」里排在后面。
-  static const all = [qwenRealtime, doubao3, mimo];
+  /// 设置里能选的。
+  static const all = [qwenRealtime, qwen4, doubao3, doubao, mimo];
 
   /// 「自动」依次用的免费语音；都用完之后用 MiMo。
-  static const autoOrder = [qwenRealtime, doubao3, doubao];
+  static const autoOrder = [qwenRealtime, qwen4, doubao3, doubao];
 
   /// 在 [FreeQuota] 里的名字。
   static String quotaId(String id) => 'tts.$id';
 
   static const names = {
     qwenRealtime: '千问实时语音 3.1 Flash',
+    qwen4: '千问语音合成 4.0',
     doubao3: '豆包语音合成 3.0',
     doubao: '豆包语音合成 2.0',
     mimo: '小米 MiMo 语音',
@@ -89,6 +104,7 @@ class TtsEngines {
 
   static const descriptions = {
     qwenRealtime: '约 1 秒出声，按人设生成专属音色；免费额度用完自动停',
+    qwen4: '和千问实时语音是同一个声音；免费额度用完自动停',
     doubao3: '情绪更细腻；用现成音色，不能按人设生成；免费额度用完会扣费',
     doubao: '按句合成；用音色设计生成专属音色（需要音色槽位）',
     mimo: '整句写完再读，出声较慢；按量收费',
@@ -97,6 +113,7 @@ class TtsEngines {
   /// 密钥归属的平台
   static const vendors = {
     qwenRealtime: 'dashscope',
+    qwen4: 'dashscope',
     doubao3: 'doubao_speech',
     doubao: 'doubao_speech',
     mimo: 'mimo',
@@ -132,6 +149,7 @@ SpeechEngine? _engineOf(
         String id, T Function<T>(ProviderListenable<T> provider) get) =>
     switch (id) {
       TtsEngines.qwenRealtime => get(qwenRealtimeTtsProvider),
+      TtsEngines.qwen4 => get(qwen4TtsProvider),
       TtsEngines.doubao3 => get(doubaoTts3Provider),
       TtsEngines.doubao => get(doubaoTtsProvider),
       _ => null,
@@ -155,16 +173,12 @@ class SpeechFeed {
   /// 整理好、要念的文字，按送进来的先后。合成失败换一条连接重试时，从头再送一遍。
   final List<String> _pieces = [];
 
-  /// 已经交给当前这次合成的段数
-  int _sent = 0;
+  /// 正在合成这句话的（平时一个；主力迟迟不出声时，备用的也在合成）
+  final List<_Voicing> _voicings = [];
 
-  /// 交给语音服务的字数（记免费额度用；重试会重复计，和服务端计费一样）
-  int _sentChars = 0;
+  /// 第一段文字交得出去的时候完成：从这时起才谈得上语音慢不慢
+  final _started = Completer<void>();
   final _done = Completer<void>();
-  SpeechSession? _session;
-
-  /// 当前这次合成用的语音引擎的情感标签写法
-  String Function(String? emotion)? _tagOf;
   String? _emotion;
   bool _finished = false;
   bool _cancelled = false;
@@ -185,7 +199,8 @@ class SpeechFeed {
     if (_pieces.isEmpty) chunk = chunk.trimLeft();
     if (chunk.isEmpty) return;
     _pieces.add(chunk);
-    _flush();
+    if (!_started.isCompleted) _started.complete();
+    _voicings.forEach(_flush);
   }
 
   void add(String delta) {
@@ -205,7 +220,9 @@ class SpeechFeed {
     if (_finished || _cancelled) return;
     _finished = true;
     _commitPending();
-    _session?.finish();
+    for (final voicing in _voicings) {
+      voicing.session.finish();
+    }
   }
 
   void cancel() {
@@ -213,37 +230,40 @@ class SpeechFeed {
     _onCancel();
   }
 
-  /// 把还没交出去的文字交给当前这次合成；第一段前面带上情感标签。
-  void _flush() {
-    final session = _session;
-    if (session == null) return;
-    while (_sent < _pieces.length) {
-      final text = _pieces[_sent];
+  /// 把还没交出去的文字交给这次合成；第一段前面带上情感标签。
+  void _flush(_Voicing voicing) {
+    while (voicing.sent < _pieces.length) {
+      final text = _pieces[voicing.sent];
       final piece =
-          _sent == 0 ? '${_tagOf?.call(_emotion) ?? ''}$text' : text;
-      session.addText(piece);
-      _sentChars += piece.length;
-      _sent++;
+          voicing.sent == 0 ? '${voicing.tagOf(_emotion)}$text' : text;
+      voicing.session.addText(piece);
+      voicing.chars += piece.length;
+      voicing.sent++;
     }
   }
 
-  void _attach(SpeechSession session, String Function(String? emotion) tagOf) {
-    _session = session;
-    _tagOf = tagOf;
-    _sent = 0;
-    _flush();
+  /// 交给一次新的合成：已经写出来的从头送，后面的写一段送一段。
+  _Voicing _attach(
+      SpeechSession session, String Function(String? emotion) tagOf) {
+    final voicing = _Voicing(session, tagOf);
+    _voicings.add(voicing);
+    _flush(voicing);
     if (_finished) session.finish();
+    return voicing;
   }
 
-  /// 这次合成失败了：下一次 [_attach] 从头再送。
-  void _detach() {
-    _session = null;
-    _sent = 0;
+  /// 这次合成不要了（失败了，或者别的先出声了）。
+  /// 不等它收尾：连接已经断了的话可能迟迟不返回，免得拖住别的。
+  void _drop(_Voicing voicing) {
+    _voicings.remove(voicing);
+    unawaited(voicing.session.cancel().catchError((Object _) {}));
   }
 
   void _abort() {
     _cancelled = true;
-    _session?.cancel();
+    for (final voicing in _voicings) {
+      unawaited(voicing.session.cancel().catchError((Object _) {}));
+    }
     _complete();
   }
 
@@ -251,6 +271,22 @@ class SpeechFeed {
     if (!_done.isCompleted) _done.complete();
   }
 }
+/// 一句话交给某个语音引擎的一次合成。
+class _Voicing {
+  _Voicing(this.session, this.tagOf);
+
+  final SpeechSession session;
+
+  /// 这个引擎的情感标签写法
+  final String Function(String? emotion) tagOf;
+
+  /// 已经交过去的段数
+  int sent = 0;
+
+  /// 交过去的字数（记免费额度用；重试会重复计，和服务端计费一样）
+  int chars = 0;
+}
+
 /// 她的声音正在播放时 [voiceStatusProvider] 的值。
 const speakingStatus = '正在说话…';
 
@@ -295,6 +331,9 @@ class VoiceNotifier extends StateNotifier<bool> {
 
   /// 当前语音合成失败时可以临时顶上的其他语音引擎（只用填了密钥的）。
   List<SpeechEngine> Function()? fallbackEngines;
+
+  /// 文字已经交过去这么久还没出声，就让备用语音也开始念，谁先出声用谁；null = 一直等它。
+  Duration? Function(SpeechEngine engine)? patienceOf;
 
   SpeechFeed? _feed;
 
@@ -346,7 +385,7 @@ class VoiceNotifier extends StateNotifier<bool> {
       for (final other in fallbackEngines?.call() ?? const <SpeechEngine>[])
         if (!identical(other, primary) && other.available) other,
     ];
-    final used = <(String, int, Object?)>[];
+    final used = <_EngineUse>[];
     try {
       unawaited(primary.warmUp());
       await stopPlayback?.call();
@@ -355,47 +394,34 @@ class VoiceNotifier extends StateNotifier<bool> {
         if (generation != _speechGeneration) return;
         final engine = plan[attempt];
         final substitute = !identical(engine, primary);
-        SpeechSession? session;
-        Object? problem;
-        var audible = false;
+        _EngineUse? first;
         try {
-          String voice;
-          if (substitute) {
-            // 临时顶上的语音只用现成的音色，不在这时候去账号里新建专属音色
-            voice = engine.cachedVoice(character) ?? engine.fallbackVoiceId;
-          } else {
-            if (engine.cachedVoice(character) == null) {
-              onStatus?.call('第一次用这个声音，正在为她准备专属音色…');
-            }
-            try {
-              voice = await engine.ensureVoice(character);
-            } on SpeechException catch (error) {
-              // 专属音色建不出来时先用系统音色顶上，别让她哑着
-              debugPrint('Voice: designed voice unavailable: $error');
-              voice = engine.fallbackVoiceId;
-            }
-          }
-          if (generation != _speechGeneration) return;
-          session = await engine.start(character: character, voice: voice);
-          if (generation != _speechGeneration) return;
-          feed._attach(session, engine.emotionTag);
-          await session.ready;
+          first = await _firstVoice(
+              engine,
+              substitute
+                  ? null
+                  : plan.where((other) => !identical(other, primary)).firstOrNull,
+              feed,
+              character,
+              generation,
+              used,
+              substitute: substitute);
+          if (first == null || generation != _speechGeneration) return;
           VoiceLog.write(
-              '[语音] ${engine.id} 第一块音频 +${watch.elapsedMilliseconds}ms'
+              '[语音] ${first.engine.id} 第一块音频 +${watch.elapsedMilliseconds}ms'
               '（从开始准备算，含等语言模型写出第一句）');
-          if (generation != _speechGeneration) return;
-          audible = true;
           onStatus?.call('正在准备播放…');
-          await sender(session.audio,
-              format: engine.audioFormat, sampleRate: engine.audioSampleRate);
+          await sender(first.voicing!.session.audio,
+              format: first.engine.audioFormat,
+              sampleRate: first.engine.audioSampleRate);
           if (generation != _speechGeneration) return;
           VoiceLog.write('[语音] 播完 +${watch.elapsedMilliseconds}ms');
           state = false;
           return;
         } catch (error) {
-          problem = error;
+          first?.problem = error;
           if (generation != _speechGeneration) return;
-          feed._detach();
+          [...feed._voicings].forEach(feed._drop);
           // 整句话里没有可以念的字（比如只有括号动作）不算错误
           if (error is SpeechException && error.message == '没有可朗读的内容') {
             state = false;
@@ -403,23 +429,20 @@ class VoiceNotifier extends StateNotifier<bool> {
           }
           // 提示说选中的那个语音为什么不行，不说临时顶上的那个
           if (!substitute || failure == null) failure = error;
-          if (audible || attempt == plan.length - 1) break;
+          // 已经念出声了就不从头再来
+          if (first != null || attempt == plan.length - 1) break;
+          if (!substitute &&
+              error is SpeechException &&
+              !error.retrySame &&
+              attempt + 2 < plan.length &&
+              identical(plan[attempt + 1], primary)) {
+            attempt++;
+          }
           final next = plan[attempt + 1];
           VoiceLog.write('[语音] ${engine.id} 出错（$error），'
               '${identical(next, engine) ? '重新连接再试一次' : '换成 ${next.id} 再试'}');
           onStatus?.call('语音没连上，正在重试…');
           await Future<void>.delayed(const Duration(milliseconds: 250));
-        } finally {
-          used.add((engine.id, feed._sentChars, problem));
-          feed._sentChars = 0;
-          // 被新的一句顶掉，或者这次失败了：这条合成不再要了。
-          // 不等它收尾（连接已经断了的话可能迟迟不返回），免得拖住下一次重试
-          final stale = session;
-          if (stale != null &&
-              (generation != _speechGeneration ||
-                  !identical(feed._session, stale))) {
-            unawaited(stale.cancel().catchError((Object _) {}));
-          }
         }
       }
       if (generation != _speechGeneration) return;
@@ -440,10 +463,105 @@ class VoiceNotifier extends StateNotifier<bool> {
     } finally {
       if (generation == _speechGeneration) onStatus?.call(null);
       if (identical(_feed, feed)) _feed = null;
-      feed._complete();
-      for (final (engineId, chars, problem) in used) {
-        onEngineUsed?.call(engineId, chars, problem);
+      // 被新的一句顶掉的，剩下的声音不要了
+      if (generation != _speechGeneration) {
+        [...feed._voicings].forEach(feed._drop);
       }
+      feed._complete();
+      for (final use in used) {
+        onEngineUsed?.call(use.engine.id, use.voicing?.chars ?? 0, use.problem);
+      }
+    }
+  }
+
+  /// 用 [engine] 开始合成，等到第一块声音。文字交过去 [patienceOf] 那么久还没声音，
+  /// [rescue] 也从头开始念，谁先出声用谁，另一个马上停掉。被新的一句顶掉时返回 null。
+  ///
+  /// 换了语音，这一句的声音会不一样，所以只在主力明显卡住时才用。
+  Future<_EngineUse?> _firstVoice(
+      SpeechEngine engine,
+      SpeechEngine? rescue,
+      SpeechFeed feed,
+      Character character,
+      int generation,
+      List<_EngineUse> used,
+      {required bool substitute}) async {
+    final result = Completer<_EngineUse?>();
+    // 音色还没做好的头一句要多等一会儿，那不算卡住
+    final patience = rescue == null || engine.cachedVoice(character) == null
+        ? null
+        : patienceOf?.call(engine);
+    Timer? timer;
+    Object? failure;
+    var running = 0;
+
+    void voice(SpeechEngine which, {required bool borrowed}) {
+      final use = _EngineUse(which);
+      used.add(use);
+      running++;
+      () async {
+        String id;
+        if (borrowed) {
+          // 临时顶上的语音只用现成的音色，不在这时候去账号里新建专属音色
+          id = which.cachedVoice(character) ?? which.fallbackVoiceId;
+        } else {
+          if (which.cachedVoice(character) == null) {
+            onStatus?.call('第一次用这个声音，正在为她准备专属音色…');
+          }
+          try {
+            id = await which.ensureVoice(character);
+          } on SpeechException catch (error) {
+            // 专属音色建不出来时先用系统音色顶上，别让她哑着
+            debugPrint('Voice: designed voice unavailable: $error');
+            id = which.fallbackVoiceId;
+          }
+        }
+        bool late() => generation != _speechGeneration || result.isCompleted;
+        if (late()) return;
+        final session = await which.start(character: character, voice: id);
+        if (late()) {
+          unawaited(session.cancel().catchError((Object _) {}));
+          return;
+        }
+        final voicing = use.voicing = feed._attach(session, which.emotionTag);
+        await session.ready;
+        if (late()) return feed._drop(voicing);
+        for (final other in [...feed._voicings]) {
+          if (!identical(other, voicing)) feed._drop(other);
+        }
+        result.complete(use);
+      }()
+          .then((_) {
+        // 走到这里还没结果，只可能是被新的一句顶掉了
+        if (!result.isCompleted) result.complete(null);
+      }, onError: (Object error) {
+        use.problem = error;
+        running--;
+        if (result.isCompleted) return;
+        final voicing = use.voicing;
+        if (voicing != null) feed._drop(voicing);
+        if (identical(which, engine)) failure = error;
+        // 备用的已经在念了就等它，都不行才算失败
+        if (running == 0) result.completeError(failure ?? error);
+      });
+    }
+
+    voice(engine, borrowed: substitute);
+    if (patience != null) {
+      unawaited(feed._started.future.then((_) {
+        if (result.isCompleted) return;
+        timer = Timer(patience, () {
+          if (result.isCompleted || generation != _speechGeneration) return;
+          VoiceLog.write('[语音] ${engine.id} ${patience.inMilliseconds} 毫秒还没出声，'
+              '${rescue!.id} 也开始念');
+          voice(rescue, borrowed: true);
+        });
+      }));
+    }
+    try {
+      return await result.future;
+    } finally {
+      timer?.cancel();
     }
   }
 
@@ -575,12 +693,24 @@ class VoiceNotifier extends StateNotifier<bool> {
   }
 }
 
+/// 一句话里用过的一个语音引擎。
+class _EngineUse {
+  _EngineUse(this.engine);
+  final SpeechEngine engine;
+  _Voicing? voicing;
+  Object? problem;
+}
+
 final voiceNotifierProvider = StateNotifierProvider<VoiceNotifier, bool>((ref) {
   final tts = ref.watch(ttsServiceProvider);
   final notifier = VoiceNotifier(tts, ref.read(speechEngineProvider))
     ..onStatus = (message) {
       ref.read(voiceStatusProvider.notifier).state = message;
     }
+    // 千问实时语音正常 1 秒左右出声（实测最慢 2.1 秒）；别的语音本来就慢，不抢
+    ..patienceOf = ((engine) => engine.id == TtsEngines.qwenRealtime
+        ? const Duration(milliseconds: 2200)
+        : null)
     ..fallbackEngines =
         () => [
               // 只用还免费的顶上，免得悄悄扣费
@@ -591,7 +721,7 @@ final voiceNotifierProvider = StateNotifierProvider<VoiceNotifier, bool>((ref) {
   notifier.onEngineUsed = (engineId, chars, error) {
     final quota = ref.read(freeQuotaProvider);
     final id = TtsEngines.quotaId(engineId);
-    // 千问按 Token 算、用完自己会停，这里只数豆包的字数
+    // 千问按 Token 算、用完自己会停，这里只数按字算的
     final ranOut = quota.add(id, engineId == TtsEngines.qwenRealtime ? 0 : chars);
     final refused =
         error is SpeechException && error.message == qwenFreeTierMessage;
@@ -604,7 +734,8 @@ final voiceNotifierProvider = StateNotifierProvider<VoiceNotifier, bool>((ref) {
     // 当场换掉，不等下一次界面刷新：打游戏时窗口是藏起来的，等刷新会多扣几句的钱
     notifier.engine = ref.read(speechEngineProvider);
     notifier.onNotice?.call('「${TtsEngines.names[before]}」的免费额度用完了，'
-        '后面改用「${TtsEngines.names[after]}」，她的声音会有些变化');
+        '后面改用「${TtsEngines.names[after]}」'
+        '${after == TtsEngines.qwen4 ? '' : '，她的声音会有些变化'}');
   };
   // 在设置里换语音模型：只换引擎，不重建播放状态。
   // 自动换的不打断正在说的这句，下一句再用新的

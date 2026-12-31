@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -24,11 +25,15 @@ import '../character_provider.dart';
 import '../chat_provider.dart';
 import '../voice_provider.dart';
 import 'companion_settings.dart';
+import 'companion_tools.dart';
 import 'daily_life.dart';
 import 'game_profile.dart';
+import 'history_recall.dart';
 import 'memory_service.dart';
 import 'mood_service.dart';
 import 'proactive_policy.dart';
+import 'reminder_service.dart';
+import 'timetable_service.dart';
 import 'room_sense.dart';
 import 'scene_tone.dart';
 import 'screen_journal.dart';
@@ -125,6 +130,8 @@ class CompanionController extends ChangeNotifier {
     );
     memory = MemoryService(storage, clock: _clock);
     mood = MoodService(storage, clock: _clock);
+    reminders = ReminderService(storage, clock: _clock);
+    timetable = TimetableService(storage, clock: _clock);
     voice = VoiceInput(
       bridge: bridge,
       recognizer: recognizer,
@@ -204,6 +211,16 @@ class CompanionController extends ChangeNotifier {
     '豆包',
     DoubaoAsr(
         apiKey: () => ApiKeys(storage).read(ModelRole.asr, 'doubao_speech'),
+        // 2.5 给了热词会把相近的词也听成她的名字，平时不给；游戏里要靠名字判断是不是在跟她说
+        hotwords: () =>
+            _mode == CompanionMode.game ? _hotwords() : const <String>[]),
+  );
+
+  late final _qwenRecognizer = _withFallback(
+    AsrEngines.qwen4,
+    '千问',
+    QwenAsr(
+        apiKey: () => ApiKeys(storage).read(ModelRole.asr, 'dashscope'),
         hotwords: _hotwords),
   );
 
@@ -211,8 +228,8 @@ class CompanionController extends ChangeNotifier {
     AsrEngines.paraformer,
     'Paraformer',
     QwenAsr(
-        apiKey: () => ApiKeys(storage).read(ModelRole.asr, 'dashscope'),
-        modelId: QwenAsr.paraformerModel),
+        modelId: QwenAsr.paraformerModel,
+        apiKey: () => ApiKeys(storage).read(ModelRole.asr, 'dashscope')),
   );
 
   /// 她的名字当热词：你喊她时更容易认对（游戏陪伴里要靠名字判断是不是在跟她说）
@@ -228,7 +245,7 @@ class CompanionController extends ChangeNotifier {
   }
 
   /// 设置里选的语音输入；选的是「自动」时按 [AsrEngines.resolve] 挑一个还免费的。
-  /// 豆包、Paraformer 识别出错时这句话自动交给 MiMo 再识别一次（填了 MiMo 密钥的话）。
+  /// 千问、豆包识别出错时这句话自动交给 MiMo 再识别一次（填了 MiMo 密钥的话）。
   SpeechRecognizer recognizer() {
     final id = AsrEngines.resolve(
         storage.getSetting<String>(AppConstants.asrEngineKey),
@@ -236,6 +253,7 @@ class CompanionController extends ChangeNotifier {
         _freeQuota.isFree);
     return switch (id) {
       AsrEngines.doubao => _doubaoRecognizer,
+      AsrEngines.qwen4 => _qwenRecognizer,
       AsrEngines.paraformer => _paraformerRecognizer,
       _ => _mimoRecognizer,
     };
@@ -249,6 +267,12 @@ class CompanionController extends ChangeNotifier {
 
   /// 她的心情和你们的亲密度
   late final MoodService mood;
+
+  /// 你让她到点叫你的事
+  late final ReminderService reminders;
+
+  /// 课表和作业
+  late final TimetableService timetable;
   late final VoiceInput voice;
 
   /// 游戏实时状态高速轮询定时器（1.5 秒一次，仅在游戏陪伴且开启游戏感知时运行）
@@ -540,6 +564,10 @@ class CompanionController extends ChangeNotifier {
   /// 窗口当前是否被藏起来了（她只剩声音）
   bool get windowHidden => _hiddenByUs || _hiddenByUser;
 
+  /// 她的窗口开着，但被别的窗口整个盖住了
+  bool get windowCovered => _windowCovered;
+  bool _windowCovered = false;
+
   /// 你正在打游戏、她又没藏起来：画面少画一半，把显卡和处理器留给游戏。
   bool get yieldToGame =>
       _started &&
@@ -602,9 +630,16 @@ class CompanionController extends ChangeNotifier {
       ..add(bridge.pttKey.listen((down) {
         unawaited(down ? voice.pushStart() : voice.pushEnd());
       }))
+      ..add(bridge.pttCancel.listen((_) => voice.pushCancel()))
+      ..add(bridge.windowCovered.listen((covered) {
+        if (covered == _windowCovered) return;
+        _windowCovered = covered;
+        notifyListeners();
+      }))
       ..add(bridge.trayCommands.listen(_onTrayCommand));
     await _refreshTray();
-    await bridge.setPushToTalkKey(_settings.pushToTalkKey);
+    await bridge.setCloseToTray(_settings.closeToTray);
+    await _syncTalkKey();
     if (_settings.petMode) await _applyPetMode();
     if (_settings.openMic) await voice.setOpenMic(true);
     _restartTimer();
@@ -639,8 +674,9 @@ class CompanionController extends ChangeNotifier {
         (next.petMode && previous.petSeeThrough != next.petSeeThrough)) {
       await _applyPetMode();
     }
-    if (previous.pushToTalkKey != next.pushToTalkKey) {
-      await bridge.setPushToTalkKey(next.pushToTalkKey);
+    if (previous.pushToTalkKey != next.pushToTalkKey) await _syncTalkKey();
+    if (previous.closeToTray != next.closeToTray) {
+      await bridge.setCloseToTray(next.closeToTray);
     }
     if (previous.openMic != next.openMic) {
       await voice.setOpenMic(next.openMic);
@@ -660,6 +696,24 @@ class CompanionController extends ChangeNotifier {
       _hiddenByUs = false;
       await bridge.setWindowVisible(true);
     }
+  }
+
+  /// 你此刻是不是在打游戏（游戏陪伴，或者前台就是全屏游戏）
+  bool get _gamingNow =>
+      _mode == CompanionMode.game || sense.last?.mode == ScreenMode.gaming;
+
+  /// 此刻按哪个键跟她说话，界面上提示用
+  String get talkKeyName => CompanionSettings.talkKeyName(
+      _settings.pushToTalkKey,
+      gaming: _mode == CompanionMode.game);
+
+  int? _talkKey;
+  Future<void> _syncTalkKey() async {
+    final key = CompanionSettings.effectiveTalkKey(_settings.pushToTalkKey,
+        gaming: _gamingNow);
+    if (key == _talkKey) return;
+    _talkKey = key;
+    await bridge.setPushToTalkKey(key);
   }
 
   /// 桌宠此刻是不是去掉了背景：界面上所有底色都不画。
@@ -704,6 +758,11 @@ class CompanionController extends ChangeNotifier {
       case 'show':
         // 已经开着又点了一次图标：原生那边会把窗口叫到前面，这里把“藏起来”的记录清掉
         if (windowHidden) unawaited(toggleWindow());
+      case 'closed':
+        // 点了右上角的叉：窗口已经收起来了，这里记一笔，点托盘图标才叫得回来
+        _hiddenByUs = false;
+        _hiddenByUser = true;
+        notifyListeners();
       case 'work':
         unawaited(setMode(_mode == CompanionMode.work
             ? CompanionMode.chat
@@ -723,6 +782,11 @@ class CompanionController extends ChangeNotifier {
 
   /// 手动显示或隐藏窗口（托盘、小窗上的按钮）。
   Future<void> toggleWindow() async {
+    if (!windowHidden && (await bridge.foregroundInfo()).selfMinimized) {
+      // 最小化在任务栏里：点托盘图标是想看她，不是想再藏一层
+      await bridge.setWindowVisible(true);
+      return;
+    }
     if (windowHidden) {
       _hiddenByUs = false;
       _hiddenByUser = false;
@@ -745,6 +809,8 @@ class CompanionController extends ChangeNotifier {
   bool get proactiveRunning => _proactiveRunning;
 
   Future<void> _tick() async {
+    // 放在最前面：别的事卡住了，到点的提醒也得响
+    unawaited(_checkReminders());
     if (_ticking) return;
     _ticking = true;
     try {
@@ -783,6 +849,7 @@ class CompanionController extends ChangeNotifier {
       if (directFast && !_settings.paused && !snapshot.blocked) {
         await sense.sampleFrameForBuffer(_effective);
       }
+      await _syncTalkKey();
       await _syncWindow(snapshot);
       _trackPresence(snapshot);
       if (_mode == CompanionMode.game &&
@@ -802,6 +869,228 @@ class CompanionController extends ChangeNotifier {
       debugPrint('[Companion] tick failed: $error');
     } finally {
       _ticking = false;
+    }
+  }
+
+  // ---------------------------------------------------------------- 到点叫你
+
+  bool _reminding = false;
+
+  /// 到点时她正说着话：最多等这么久，免得把话掐断
+  static const reminderWait = Duration(seconds: 20);
+
+  /// 有到点的就叫你，一次一条。
+  Future<void> _checkReminders() async {
+    if (!_started || _reminding || host?.companionCharacter == null) return;
+    // 刚打开应用：等她的形象加载好，补响才听得见
+    final opened = _appOpenedAt;
+    if (opened != null &&
+        _clock().difference(opened) < ProactivePolicy.openGreetingDelay) {
+      return;
+    }
+    _reminding = true;
+    try {
+      final due = await reminders.takeDue();
+      if (due != null) {
+        await _remind(due);
+        return;
+      }
+      // 上课、交作业的提醒；暂停陪伴时不出声
+      if (_settings.paused) return;
+      final notice = await timetable.takeDue();
+      if (notice != null) {
+        VoiceLog.write('[提醒] 课表：${notice.title}');
+        await _announce(
+            subject: notice.subject,
+            reason: notice.reason,
+            plain: notice.plain);
+      }
+    } catch (error) {
+      debugPrint('[Companion] reminder failed: $error');
+    } finally {
+      _reminding = false;
+    }
+  }
+
+  Future<void> _remind(Reminder reminder) async {
+    final now = _clock();
+    VoiceLog.write('[提醒] 到点：${ReminderService.whenText(reminder, now)}');
+    await _announce(
+        subject: reminder.text,
+        reason: ReminderService.reasonFor(reminder, now),
+        plain: ReminderService.plainLine(reminder, now));
+  }
+
+  /// 让她开口说这件事（用户要求不弹系统通知）。[subject] 是她那句话里一定要说到的；
+  /// 她没说清、或者模型没来得及写时用 [plain]。
+  Future<void> _announce(
+      {required String subject,
+      required String reason,
+      required String plain}) async {
+    final now = _clock();
+    final waited = Stopwatch()..start();
+    while ((_proactiveRunning || (host?.companionBusy ?? false)) &&
+        waited.elapsed < reminderWait) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    final character = host?.companionCharacter;
+    if (character == null) return;
+    // 这一声就算打过招呼了
+    _appOpenedAt = null;
+    var spoken = false;
+    final api = _apiOf();
+    if (api != null) {
+      _proactiveRunning = true;
+      try {
+        spoken = await _sayUnprompted(character, api,
+            reason: reason,
+            startedAt: now,
+            insist: true,
+            force: true,
+            patience: const Duration(seconds: 6),
+            // 光撒娇没说是什么事的不算
+            accept: (reply) => mentions(reply, subject));
+      } catch (error) {
+        debugPrint('[Companion] reminder line failed: $error');
+      } finally {
+        _proactiveRunning = false;
+      }
+    }
+    if (!spoken) {
+      await _deliverLine(character, plain);
+    }
+    _lastProactiveAt = _clock();
+  }
+
+  /// 按课表你这会儿正在上课，她该安静（课表页可以关）。
+  bool inClass(DateTime now) {
+    final table = timetable.load();
+    return table.quietInClass && table.current(now) != null;
+  }
+
+  /// [reply] 里有没有说到 [what] 这件事：说到一半以上的字就算（“关火”和“火关了没”）。
+  static bool mentions(String reply, String what) {
+    final chars = {
+      for (final rune in what.runes)
+        if (RegExp(r'[\u4e00-\u9fffA-Za-z0-9]').hasMatch(String.fromCharCode(rune)))
+          String.fromCharCode(rune)
+    };
+    return chars.isEmpty ||
+        chars.where(reply.contains).length * 2 >= chars.length;
+  }
+
+  /// 设提醒、取消提醒、记作业、交作业。返回给你看的说明，和怎么撤销（撤销不了的是 null）。
+  Future<({String notice, Future<void> Function()? undo})> runReminderTool(
+      CompanionToolCall call, String characterId) async {
+    final now = _clock();
+    final args = call.args;
+    switch (call.name) {
+      case 'set_timer':
+        final minutes = args['minutes'] as int;
+        final label = (args['label'] as String?) ?? '你定的时间到了';
+        final reminder = await reminders.add(
+            label, now.add(Duration(minutes: minutes)),
+            minutes: minutes);
+        return (
+          notice: '$minutes 分钟后叫你：$label',
+          undo: () => reminders.remove(reminder.id),
+        );
+      case 'cancel_reminder':
+        final gone = await reminders.cancel(args['text'] as String);
+        return (
+          notice: gone.isEmpty
+              ? '没有找到这条提醒，可以在「她记得的事」里看'
+              : '已取消提醒：${gone.map((r) => r.text).join('、')}',
+          undo: null,
+        );
+      case 'add_homework':
+        final text = args['text'] as String;
+        final day = ReminderService.fixYear(
+            DateTime.parse(args['date'] as String), now);
+        final minutes = Timetable.minutesOf((args['time'] as String?) ?? '') ??
+            TimetableService.endOfDay;
+        final due = DateTime(
+            day.year, day.month, day.day, minutes ~/ 60, minutes % 60);
+        if (!due.isAfter(now)) {
+          return (notice: '这个截止时间已经过了，没有记：$text', undo: null);
+        }
+        // 本来就有这一项、只是改了截止时间的，撤销要改回去，不能删掉
+        final before = timetable
+            .homework()
+            .where((w) => !w.done && w.text == text)
+            .firstOrNull;
+        final work = await timetable.addHomework(text, due);
+        return (
+          notice: '${before == null ? '记下作业' : '改了截止时间'}：$text，'
+              '${TimetableService.dueText(due, now)}截止',
+          undo: () async {
+            if (before == null) {
+              await timetable.removeHomework(work.id);
+            } else {
+              await timetable.addHomework(text, before.due);
+            }
+          },
+        );
+      case 'finish_homework':
+        final done = await timetable.finish(args['text'] as String);
+        return (
+          notice: done == null
+              ? '没对上是哪一项作业，可以在「课表和作业」里勾掉'
+              : '已标成交了：${done.text}',
+          undo: done == null ? null : () => timetable.setDone(done.id, false),
+        );
+      default:
+        final text = args['text'] as String;
+        final date = args['date'] as String?;
+        final time = args['time'] as String?;
+        if (time == null) {
+          final day = date == null ? null : DateTime.tryParse(date);
+          await memory.addEvent(characterId,
+              text: text,
+              date: day == null
+                  ? date
+                  : MemoryService.dateKey(ReminderService.fixYear(day, now)), part: (args['part'] as String?) ?? '');
+          return (notice: '记进日程了：$text（没说几点，到时候她会提一句）', undo: null);
+        }
+        final repeat = ReminderRepeat.of(args['repeat']);
+        final due = ReminderService.resolve(date, time, now, repeat: repeat);
+        if (due == null) {
+          return (notice: '这个时间已经过了，没有设提醒：$text', undo: null);
+        }
+        final reminder = await reminders.add(text, due, repeat: repeat);
+        return (
+          notice: '${ReminderService.whenText(reminder, now)} 提醒你：$text',
+          undo: () => reminders.remove(reminder.id),
+        );
+    }
+  }
+
+  /// 你让她做一件她做得到的事、她的回复里却没带动作：再问一次模型该做什么。
+  /// 本来就不是在让她做事时返回 null。
+  Future<CompanionToolCall?> recoverTool(String userText, String reply) async {
+    final api = _apiOf();
+    if (api == null || !CompanionToolParser.seemsAsked(userText)) return null;
+    final now = _clock();
+    final pending = [reminders.render(now), timetable.render(now)]
+        .where((part) => part.isNotEmpty)
+        .join('\n');
+    try {
+      final raw = await _jsonCompleter(api, maxTokens: 200)(
+          '你负责把用户的要求换成一条动作指令。只输出 JSON。',
+          '现在是 ${MemoryService.dateKey(now)} 星期${_weekdays[now.weekday - 1]} '
+              '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}。\n'
+              '${pending.isEmpty ? '' : '$pending\n'}'
+              '用户说：$userText\n对方回：$reply\n\n可用的动作：\n'
+              '${CompanionToolParser.guide}\n\n'
+              '用户明确要求做其中一件、需要的时间也说清楚了，就输出 {"tool": 那条动作}；'
+              '只是聊到、在提问、或者没说清几点，就输出 {"tool": null}。');
+      final start = raw.indexOf('{'), end = raw.lastIndexOf('}');
+      if (start < 0 || end <= start) return null;
+      final parsed = jsonDecode(raw.substring(start, end + 1));
+      return parsed is Map ? CompanionToolParser.parse(parsed['tool']) : null;
+    } catch (error) {
+      debugPrint('[Companion] recover tool failed: $error');
+      return null;
     }
   }
 
@@ -825,6 +1114,7 @@ class CompanionController extends ChangeNotifier {
     final api = _apiOf();
     final character = currentHost?.companionCharacter;
     if (!_settings.proactive ||
+        inClass(now) ||
         _proactiveRunning ||
         currentHost == null ||
         api == null ||
@@ -865,7 +1155,8 @@ class CompanionController extends ChangeNotifier {
             : _settings.hideInFullscreen && snapshot.immersive);
     if (shouldHide) {
       _calmTicks = 0;
-      if (!windowHidden) {
+      // 你自己最小化的：本来就不挡着，留在任务栏里
+      if (!windowHidden && !snapshot.foreground.selfMinimized) {
         _hiddenByUs = true;
         await bridge.setWindowVisible(false);
       }
@@ -910,6 +1201,8 @@ class CompanionController extends ChangeNotifier {
     if (windowHidden && !_autoPlayOf()) return;
 
     final now = snapshot.time;
+    // 你正在上课：突然出声会吓到你，也会被别人听见
+    if (inClass(now)) return;
     // 打开太久还没轮到她开口，这次招呼就不打了
     final opened = _appOpenedAt;
     if (opened != null &&
@@ -1209,6 +1502,9 @@ class CompanionController extends ChangeNotifier {
     List<Uint8List>? images,
     ReplyTuning? tuning,
     Duration? freshFor,
+    bool force = false,
+    Duration patience = proactivePatience,
+    bool Function(String reply)? accept,
   }) async {
     // 她写这句话的工夫把语音连接建好，写完就能出声
     if (_autoPlayOf()) host?.warmUpSpeech();
@@ -1226,7 +1522,7 @@ class CompanionController extends ChangeNotifier {
       touch: touch,
       tuning: tuning,
     )
-        .timeout(proactivePatience);
+        .timeout(patience);
     final now = _clock();
     final currentHost = host;
     final reply = result['reply']?.trim() ?? '';
@@ -1234,23 +1530,40 @@ class CompanionController extends ChangeNotifier {
     if (result['speak'] != 'true' ||
         reply.isEmpty ||
         currentHost == null ||
-        (freshFor != null && now.difference(startedAt) > freshFor) ||
-        currentHost.companionBusy ||
-        currentHost.companionUserTyping ||
-        currentHost.companionMuted ||
-        currentHost.companionCharacter?.id != character.id ||
-        (_lastUserMessageAt?.isAfter(startedAt) ?? false)) {
+        !(accept?.call(reply) ?? true) ||
+        currentHost.companionCharacter?.id != character.id) {
       return false;
     }
+    // [force]：到点的提醒不管你在干什么都要说
+    if (!force &&
+        ((freshFor != null && now.difference(startedAt) > freshFor) ||
+            currentHost.companionBusy ||
+            currentHost.companionUserTyping ||
+            currentHost.companionMuted ||
+            (_lastUserMessageAt?.isAfter(startedAt) ?? false))) {
+      return false;
+    }
+    await _deliverLine(character, reply,
+        // 还在生你的气时不会突然笑着来找你
+        emotion: moodEmotion(character.id, result['emotion'] ?? 'neutral', ''),
+        action: keepHands ? 'talk' : result['action']);
+    return true;
+  }
+
+  /// 把她自己说的一句话存进聊天记录、交给主页表现出来。
+  Future<void> _deliverLine(Character character, String reply,
+      {String emotion = 'neutral', String? action = 'talk'}) async {
+    final currentHost = host;
+    if (currentHost == null) return;
+    final now = _clock();
     final message = Message(
       id: '${now.millisecondsSinceEpoch}_ai_pro',
       characterId: character.id,
       role: 'assistant',
       content: reply,
       timestamp: now,
-      // 还在生你的气时不会突然笑着来找你
-      emotion: moodEmotion(character.id, result['emotion'] ?? 'neutral', ''),
-      action: keepHands ? 'talk' : result['action'],
+      emotion: emotion,
+      action: action,
     );
     await storage.addMessage(message);
     _lastAssistantAt = now;
@@ -1265,7 +1578,6 @@ class CompanionController extends ChangeNotifier {
         debugPrint('[Companion] mark mentioned failed: $error');
       }));
     }
-    return true;
   }
 
   /// 你摸了摸她的头、戳了戳她的脸、点了她手边的东西（页面上已经先做了表情和小动作）：让她按自己的性格回一句。
@@ -1342,10 +1654,10 @@ class CompanionController extends ChangeNotifier {
     final now = _clock();
     final buffer = StringBuffer()
       ..writeln('=== 此刻的情况（只有你知道，不要照着念出来）===')
-      ..writeln('现在是 ${now.month}月${now.day}日 星期${_weekdays[now.weekday - 1]} '
+      ..writeln('现在是 ${now.year}年${now.month}月${now.day}日 星期${_weekdays[now.weekday - 1]} '
           '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}。');
     // 聊天记录里看不出隔了多久：久没说话时告诉她，免得把几小时前的话当成刚才
-    final history = storage.getMessages(characterId);
+    final history = _saidBefore(characterId, query);
     if (history.isNotEmpty) {
       final gap = now.difference(history.last.timestamp);
       if (gap >= DeepSeekApi.quietGap) {
@@ -1445,6 +1757,18 @@ class CompanionController extends ChangeNotifier {
         ..writeln()
         ..writeln(MoodService.describe(
             mood.load(characterId, history: history), now));
+    }
+    final promised = gaming ? '' : reminders.render(now);
+    if (promised.isNotEmpty) {
+      buffer
+        ..writeln()
+        ..writeln(promised);
+    }
+    final lessons = gaming ? '' : timetable.render(now, query: query);
+    if (lessons.isNotEmpty) {
+      buffer
+        ..writeln()
+        ..writeln(lessons);
     }
     if (_settings.memory) {
       // 你说过要发生的事：快到的、刚过去还没问过的
@@ -1586,8 +1910,43 @@ class CompanionController extends ChangeNotifier {
     return _prepareReply(userText, characterId);
   }
 
+  /// 你说这句话之前的聊天记录：这句话多半已经先存进去了，要去掉。
+  List<Message> _saidBefore(String characterId, String text) {
+    final all = storage.getMessages(characterId);
+    return text.trim().isNotEmpty &&
+            all.isNotEmpty &&
+            all.last.isUser &&
+            all.last.content.trim() == text.trim()
+        ? all.sublist(0, all.length - 1)
+        : all;
+  }
+
+  /// 你问起以前的事：去全部聊天记录里把原话翻出来。没在说以前的事时是空串。
+  Future<String> _recallPast(String userText, String characterId) async {
+    if (!_settings.memory) return '';
+    // 打游戏时“上次那把”这种随口一提不翻，明确在问才翻
+    if (_mode == CompanionMode.game && !HistoryRecall.asksPast(userText)) {
+      return '';
+    }
+    try {
+      final api = _apiOf();
+      final all = _saidBefore(characterId, userText);
+      final seen = DeepSeekApi.recentWindow(all).length;
+      return await HistoryRecall.recall(userText,
+          older: all.sublist(0, all.length - seen),
+          all: all,
+          now: _clock(),
+          complete: api == null ? null : _jsonCompleter(api, maxTokens: 120));
+    } catch (error) {
+      debugPrint('[Companion] recall failed: $error');
+      return '';
+    }
+  }
+
   Future<ChatPreparation> _prepareReply(String userText, String characterId,
       {bool ahead = false}) async {
+    // 和下面看屏幕的事同时做，不多等
+    final recalling = _recallPast(userText, characterId);
     Uint8List? image;
     var images = const <Uint8List>[];
     String? extra;
@@ -1598,7 +1957,8 @@ class CompanionController extends ChangeNotifier {
       final content = MemoryService.rememberRequest(userText);
       if (content != null) {
         try {
-          await memory.remember(characterId, content);
+          await memory.remember(characterId, content,
+              category: MemoryCategories.guess(content));
           remembered = MemoryService.rememberedNote(content);
         } catch (error) {
           debugPrint('[Companion] remember failed: $error');
@@ -1692,13 +2052,15 @@ class CompanionController extends ChangeNotifier {
         debugPrint('[Companion] capture for chat failed: $error');
       }
     }
+    final past = await recalling;
     final situation = buildSituation(characterId, query: userText);
     return (
       context: _withTone(
           [
             situation,
             if (extra != null) extra,
-            if (remembered != null) remembered
+            if (remembered != null) remembered,
+            if (past.isNotEmpty) past
           ].join('\n\n'),
           characterId),
       image: image,
@@ -1718,7 +2080,7 @@ class CompanionController extends ChangeNotifier {
     unawaited(_trackPlans(character.id, api, history));
     unawaited(memory.maybeConsolidate(
       characterId: character.id,
-      characterName: character.name,
+      characterName: CharacterNames.nameOf(character),
       messages: history,
       screenDigest: _settings.paused ? '' : journal.digest(_clock()),
       complete: _jsonCompleter(api, maxTokens: 1500),

@@ -5,7 +5,7 @@ ROOM_ID = 'wennian'; WALL_Y, LEFT, RIGHT, TOP, DESK = 1.95, -2.45, 2.45, 2.72, .
 WINS = [(-.86, 1.56, .90, 2.30)]; WIN = WINS[0]; SUN = [.36, -.46, 1]; BED_X = .30; SIZE = {'art': 2048}
 BOUNDS = [-2.45, 2.45, 2.72, 3.05]          # 左墙、右墙、天花板、屋子朝镜头这边到哪（glTF 坐标）：镜头不许看到这外面
 CHAIR = {"seat": 0.462, "half": 0.2, "front": 0.17, "back": -0.212, "slope": 0.1, "top": 0.9}          # 椅面、椅背在哪：长发搭在上面，不从中间穿过去
-LAMPS = [(-.600, -.660, DESK + .085, .42), (.98, .78, 2.02, .6)]; STEAMS = []; VIEW = views(((-.08, 1.15, 1.98), (.03, .975, 0)), ((-.04, 1.12, 1.25), (0, 1.045, 0))); SKIRT = [[28, 18], [4, 0], [45, 20]]; SKIN = [.96, .905, .88]; SLEEVE = [.12, -.006, .46, .03]
+LAMPS = [(-.600, -.660, DESK + .085, .42), (.98, .78, 2.02, .6)]; STEAMS = []; VIEW = views(((-.08, 1.15, 1.98), (.03, .975, 0)), ((-.04, 1.12, 1.25), (0, 1.045, 0))); SKIRT = [[0], [0], [10]]; SKIN = [.96, .905, .88]
 HABITS = dict(day={'sit_cookie': 5, 'sit_water': 5, 'sit_sip': 3, 'sit_window': 2, 'sit_chin': 3, 'sit_stretch': 2}, dusk={'sit_cookie': 4, 'sit_water': 4, 'sit_sip': 3, 'sit_window': 4, 'sit_chin': 3, 'sit_stretch': 2}, night={'sit_cookie': 5, 'sit_sip': 5, 'sit_chin': 4, 'sit_stretch': 2, 'sit_water': 1, 'sit_yawn': 2}, late={'sit_doze': 5, 'sit_yawn': 4, 'sit_sip': 3, 'sit_chin': 3, 'sit_stretch': 2})
 LIGHT = dict(day=dict(ambient=['#fff6ec', .92], key=['#fff7ea', 1.74, [-.8, 1.7, 2.8]], rim=['#fff0cc', .85, [-1.0, 1.0, -1.8]]), night=dict(ambient=['#d8bcb4', .66], key=['#ffd8ac', 1.72, [1.2, 1.5, 2.2]]))
 LOOKS = looks(day=dict(dir=[-.6, .7, .5]), night=dict(dir=[.6, .8, .5]), late=dict(lampbulb=['#ffe6bc', 1], lampGlow=['#ffc075', .42], dir=[-.6, .4, .6], lit=['#f2d2b2', .60], shade=['#8c7c84', .54]))

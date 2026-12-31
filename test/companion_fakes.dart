@@ -89,6 +89,12 @@ class FakeBridge extends NoopDesktopBridge {
   List<Rect> hitRegions = const [];
   final hover = StreamController<bool>.broadcast(sync: true);
   final pttKeys = <int>[];
+  final ptt = StreamController<bool>.broadcast(sync: true);
+  final pttCancelled = StreamController<void>.broadcast(sync: true);
+  final covered = StreamController<bool>.broadcast(sync: true);
+  final tray = StreamController<String>.broadcast(sync: true);
+  final closeToTray = <bool>[];
+  bool fullscreen = false;
   int micStarts = 0;
   int micStops = 0;
   final mic = StreamController<Uint8List>.broadcast(sync: true);
@@ -178,6 +184,19 @@ class FakeBridge extends NoopDesktopBridge {
   Future<void> micStop() async {
     micStops++;
   }
+
+  @override
+  Stream<bool> get pttKey => ptt.stream;
+  @override
+  Stream<void> get pttCancel => pttCancelled.stream;
+  @override
+  Stream<bool> get windowCovered => covered.stream;
+  @override
+  Stream<String> get trayCommands => tray.stream;
+  @override
+  Future<bool> setFullscreen(bool enabled) async => fullscreen = enabled;
+  @override
+  Future<void> setCloseToTray(bool enabled) async => closeToTray.add(enabled);
 
   @override
   Stream<Uint8List> get micChunks => mic.stream;

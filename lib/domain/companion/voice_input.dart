@@ -432,6 +432,18 @@ class VoiceInput {
     _syncState();
   }
 
+  /// 按着说话键又按了别的（Ctrl + C 之类）：不是在说话，录的不要了。
+  Future<void> pushCancel() async {
+    final utterance = _push;
+    if (utterance == null) return;
+    _push = null;
+    utterance.session.cancel();
+    _partial = '';
+    _log('按着说话键又按了别的键，不发');
+    await _releaseMicIfIdle();
+    _syncState();
+  }
+
   /// 松开说话键：结束录音并识别。
   Future<void> pushEnd() async {
     final utterance = _push;

@@ -16,6 +16,7 @@ import '../../data/deepseek_api.dart'
     show ApiRequestException, CancelToken, CancelledException;
 import '../../data/llm_provider.dart' show accountProblemMessages;
 import '../../data/ambient_audio_mixer.dart';
+import '../../data/weather_ambience.dart';
 import '../../data/user_profile.dart';
 import '../../data/voice_log.dart';
 import '../../data/preset_characters.dart';
@@ -32,10 +33,12 @@ import '../../domain/companion/companion_mode.dart';
 import '../../domain/companion/companion_settings.dart';
 import '../../domain/companion/companion_tools.dart';
 import '../../domain/companion/voice_input.dart';
+import '../../domain/companion/weather_sound.dart';
 import '../../models/character.dart';
 import '../../models/character_names.dart';
 import '../../models/message.dart';
 import '../widgets/ambient_noise_panel.dart';
+import '../widgets/weather_sound_button.dart';
 import '../widgets/photo_studio_overlay.dart';
 import '../widgets/avatar_display.dart'
     if (dart.library.html) '../widgets/avatar_display_web.dart';
@@ -47,6 +50,7 @@ import '../widgets/chat_wheel_region.dart';
 import '../widgets/glass.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/high_five_control.dart';
+import '../widgets/mic_button.dart';
 import '../widgets/page_route.dart';
 import '../widgets/study_panel.dart';
 import '../widgets/study_music_panel.dart';
@@ -316,19 +320,8 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
   void showCompanionNotice(String message) {
     if (!mounted) return;
     VoiceLog.write('[提示] $message');
-    _notifyIfUnseen(message);
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  /// 窗口最小化或藏起来时，应用里的提示看不到：改从托盘图标弹通知。
-  void _notifyIfUnseen(String message) {
-    if (!_companion.started) return;
-    final lifecycle = WidgetsBinding.instance.lifecycleState;
-    final unseen = _companion.windowHidden ||
-        lifecycle == AppLifecycleState.hidden ||
-        lifecycle == AppLifecycleState.paused;
-    if (unseen) unawaited(_companion.bridge.notify('AI 女友', message));
   }
 
   /// 朗读一句她说的话（音色选择规则与普通回复一致）。
@@ -415,7 +408,62 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
       if (mounted) _ambientController.stopAllLocal();
     },
   );
-  final List<Timer> _toolTimers = [];
+
+  /// 跟着窗外天气自己响的声音
+  final WeatherAmbience _weatherAmbience = WeatherAmbience();
+  late final AppLifecycleListener _lifecycle;
+  bool _onScreen = true;
+
+  /// 看得见她的房间、又没有别的声音在放时才响；你自己开的白噪音、音乐优先。
+  void _syncWeatherSound() {
+    if (!mounted) return;
+    final settings = _companion.settings;
+    final audible = _companion.started &&
+        (settings.weatherSound || _weatherVolumeNow != null) &&
+        !settings.petMode &&
+        _onScreen &&
+        !_companion.windowHidden &&
+        !_musicOpen &&
+        !_ambientController.anyPlaying &&
+        _companion.mode != CompanionMode.game &&
+        _companion.mode != CompanionMode.watch &&
+        ref.read(currentRoomProvider) != null;
+    final speaking = ref.read(voiceStatusProvider) == speakingStatus;
+    _weatherAmbience.update(
+        audible
+            ? WeatherSound.of(ref.read(roomWeatherProvider),
+                ref.read(roomLightProvider), DateTime.now().month)
+            : WeatherSound.silent,
+        volume: _weatherVolumeNow ?? settings.weatherVolume,
+        ducked: speaking ||
+            _companion.voice.state == VoiceInputState.recording,
+        // 开放麦、又是外放：雷声鸟叫会被当成你在说话
+        quietEvents: settings.openMic && !settings.headphones);
+  }
+
+  /// 顶栏的环境音按钮：一点就关，再点恢复。音量被拉到 0 时再打开，回到默认音量。
+  Future<void> _toggleWeatherSound() {
+    final settings = _companion.settings;
+    final on = !settings.weatherSound;
+    return _companion.updateSettings(settings.copyWith(
+        weatherSound: on,
+        weatherVolume: on && settings.weatherVolume == 0
+            ? CompanionSettings.defaultWeatherVolume
+            : null));
+  }
+
+  /// 正在拖顶栏那条音量：马上听得到，松手才存
+  double? _weatherVolumeNow;
+  void _setWeatherVolume(double volume, {required bool done}) {
+    _weatherVolumeNow = done ? null : volume;
+    if (!done) return _syncWeatherSound();
+    // 拉到底就是关掉，记住原来的音量，再点喇叭还能回来
+    final settings = _companion.settings;
+    unawaited(_companion.updateSettings(volume == 0
+        ? settings.copyWith(weatherSound: false)
+        : settings.copyWith(weatherSound: true, weatherVolume: volume)));
+  }
+
   bool _celebrationDismissed = false;
   bool _celebratedOnce = false;
   bool _photoStudioMode = false;
@@ -475,9 +523,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     if (_companion.started && !await _companion.setMode(target)) return;
     if (!mounted) return;
     if (_studyMode) _toggleStudy();
-    final talkKey =
-        CompanionSettings.pushToTalkKeys[_companion.settings.pushToTalkKey] ??
-            '说话键';
+    final talkKey = _companion.talkKeyName;
     switch (target) {
       case CompanionMode.game:
         showCompanionNotice(!_companion.settings.hideInFullscreen
@@ -579,35 +625,20 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
       CompanionToolCall call, Character character) async {
     if (!mounted) return;
     switch (call.name) {
-      case 'set_timer':
-        final minutes = call.args['minutes'] as int;
-        final label = (call.args['label'] as String?) ?? '计时结束';
-        late final Timer timer;
-        timer = Timer(Duration(minutes: minutes), () {
-          _toolTimers.remove(timer);
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('计时到点：$label（$minutes 分钟）')),
-          );
-          unawaited(_companion.bridge.notify('AI 女友', '$label（$minutes 分钟计时到点啦）'));
-          if (ref.read(autoPlayVoiceProvider)) {
-            _speakLine(character, '$minutes分钟到啦，$label。');
-          }
-        });
-        _toolTimers.add(timer);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已开启 $minutes 分钟倒计时：$label')),
-        );
-      case 'add_reminder':
-        final text = call.args['text'] as String;
-        final date = call.args['date'] as String?;
-        final part = (call.args['part'] as String?) ?? '';
-        await _companion.memory
-            .addEvent(character.id, text: text, date: date, part: part);
+      case 'set_timer' ||
+            'add_reminder' ||
+            'cancel_reminder' ||
+            'add_homework' ||
+            'finish_homework':
+        final result = await _companion.runReminderTool(call, character.id);
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已添到日程提醒：$text')),
-        );
+        final undo = result.undo;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(result.notice),
+            action: undo == null
+                ? null
+                : SnackBarAction(
+                    label: '撤销', onPressed: () => unawaited(undo()))));
       case 'change_background':
         saveBackgroundChoice(ref, call.args['id'] as String);
       case 'switch_mode':
@@ -618,6 +649,22 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
           'study' => _HomeMode.study,
           _ => _HomeMode.chat,
         };
+        if (target == _homeMode) return;
+        if (const {_HomeMode.work, _HomeMode.game, _HomeMode.watch}
+            .contains(target)) {
+          // 看屏幕这件事必须你自己点：听错一句话就开始截屏不行
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              duration: const Duration(seconds: 12),
+              content: Text('${switch (target) {
+                _HomeMode.work => '工作',
+                _HomeMode.game => '游戏',
+                _ => '看剧',
+              }}陪伴会看你的屏幕'),
+              action: SnackBarAction(
+                  label: '开始',
+                  onPressed: () => unawaited(_selectMode(target)))));
+          return;
+        }
         await _selectMode(target);
       case 'toggle_white_noise':
         final track = call.args['track'] as String;
@@ -770,6 +817,12 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     _voiceNotifier = ref.read(voiceNotifierProvider.notifier);
     _inputController.addListener(_onDraftChanged);
     _petHoverSub = _companion.bridge.petHover.listen(_onPetHover);
+    _ambientController.addListener(_syncWeatherSound);
+    _lifecycle = AppLifecycleListener(onStateChange: (state) {
+      _onScreen = state == AppLifecycleState.resumed ||
+          state == AppLifecycleState.inactive;
+      _syncWeatherSound();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final restored = ref.read(restoredBackupProvider);
       if (restored != null) {
@@ -782,8 +835,14 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
       final speech = ref.read(speechEngineProvider);
       if (speech is QwenRealtimeTts) {
         final current = ref.read(currentCharacterProvider);
-        unawaited(speech.prepareAll(
-            [if (current != null) current, ...PresetCharacters.getPresets()]));
+        final all = [
+          if (current != null) current,
+          ...PresetCharacters.getPresets()
+        ];
+        // 实时语音的做完了，再把顶替它的那个也做好：换过去时还是同一个声音
+        final next = ref.read(qwen4TtsProvider);
+        unawaited(
+            speech.prepareAll(all).then((_) => next.prepareAll(all)));
       }
       final voiceNotifier = ref.read(voiceNotifierProvider.notifier);
       voiceNotifier.lipSyncSender = _sendAudioToLipSync;
@@ -799,7 +858,6 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
       voiceNotifier.onTtsError = (message) {
         VoiceLog.write('[语音] 出错：$message');
         if (mounted) {
-          _notifyIfUnseen(message);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
                 content: Text(message),
@@ -818,15 +876,13 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
   void dispose() {
     if (identical(_companion.host, this)) _companion.host = null;
     _activeCancelToken?.cancel();
-    for (final t in _toolTimers) {
-      t.cancel();
-    }
-    _toolTimers.clear();
     _petBubbleTimer?.cancel();
     _attentiveTimer?.cancel();
     _scrollController.dispose();
     _studyScrollController.dispose();
     _searchController.dispose();
+    _lifecycle.dispose();
+    unawaited(_weatherAmbience.dispose());
     _ambientController.dispose();
     unawaited(_ambientMixer.dispose());
     _inputController.removeListener(_onDraftChanged);
@@ -892,6 +948,10 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
 
   Future<void> _zoomModel(double delta) async {
     if (!delta.isFinite) return;
+    // 按着左 Ctrl 滚轮是在缩放，不是在说话
+    if (HardwareKeyboard.instance.isControlPressed) {
+      unawaited(_companion.voice.pushCancel());
+    }
     final dynamic state = _avatarKey.currentState;
     if (state == null) return;
     try {
@@ -1082,6 +1142,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     _reactionId = '${character.id}:$generation';
     final chat = ref.read(chatNotifierProvider.notifier);
     Message? userMessage;
+    Message? answered;
     SpeechFeed? feed;
     Timer? thinkingTimer;
     final ahead = said == null && replacing == null && attachedImage == null
@@ -1240,12 +1301,8 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
         // 重说不算新的一轮：心情、亲密度已经按你那句话算过了
         if (replacing == null) _companion.afterReply(character);
         if (generation == _replyGeneration) _showPetBubble(aiMessage.content);
-        if (aiMessage.toolJson != null) {
-          final call = CompanionToolParser.parseJsonString(aiMessage.toolJson);
-          if (call != null) {
-            unawaited(_executeToolCall(call, character));
-          }
-        }
+        // 重说只是换个说法，已经设好的不再设一遍
+        if (replacing == null) answered = aiMessage;
       }
 
       // TTS + 情绪/动作触发动画
@@ -1370,6 +1427,20 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     }
 
     _scrollToBottom(force: true);
+    // 等这一轮收了尾再去做：回复还没算完时切换陪伴方式会被挡掉
+    if (answered != null) unawaited(_doWhatSheSaid(answered, text, character));
+  }
+
+  /// 她答应了的事真的去做；嘴上答应了却没带动作的，再核对一遍。
+  Future<void> _doWhatSheSaid(
+      Message reply, String userText, Character character) async {
+    try {
+      final call = CompanionToolParser.parseJsonString(reply.toolJson) ??
+          await _companion.recoverTool(userText, reply.content);
+      if (call != null) await _executeToolCall(call, character);
+    } catch (error) {
+      debugPrint('[HomePage] tool failed: $error');
+    }
   }
 
   /// 清除当前角色的聊天记录（带二次确认，仅影响该角色）
@@ -1512,6 +1583,16 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
       _closeSearch();
     } else if (ref.read(voiceStatusProvider) != null) {
       _stopSpeaking();
+    } else if (_fullscreen) {
+      unawaited(_setFullscreen(false));
+    }
+  }
+
+  bool _fullscreen = false;
+  Future<void> _setFullscreen(bool value) async {
+    final actual = await _companion.bridge.setFullscreen(value);
+    if (mounted && actual != _fullscreen) {
+      setState(() => _fullscreen = actual);
     }
   }
 
@@ -1529,6 +1610,8 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
         },
         const SingleActivator(LogicalKeyboardKey.keyJ, control: true): () =>
             setState(() => _chatCollapsed = !_chatCollapsed),
+        const SingleActivator(LogicalKeyboardKey.f11): () =>
+            unawaited(_setFullscreen(!_fullscreen)),
         const SingleActivator(LogicalKeyboardKey.escape): _onEscape,
       };
 
@@ -1892,6 +1975,20 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
           .addPostFrameCallback((_) => _jumpToBottomIfNeeded());
     }
 
+    ref.watch(currentRoomProvider);
+    ref.watch(roomWeatherProvider);
+    ref.watch(roomLightProvider);
+    _syncWeatherSound();
+
+    final Widget? mic = companion.started && character != null
+        ? MicButton(
+            state: voiceState,
+            talkKey: companion.settings.pushToTalkKey == 0
+                ? ''
+                : companion.talkKeyName,
+            onPressed: () => unawaited(_companion.toggleMic()))
+        : null;
+
     final celebrationText = _celebrationText();
     if (celebrationText != null && !_celebratedOnce && character != null) {
       _celebratedOnce = true;
@@ -1926,6 +2023,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
               }
             }),
             musicOpen: _musicOpen,
+            mic: mic,
           )
         : GlassSurface(
             radius: 26,
@@ -2091,6 +2189,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                       ? _pasteChatImage
                       : null,
                   onStop: _stopGeneration,
+                  mic: mic,
                   isLoading: isSending),
             ]),
           );
@@ -2113,6 +2212,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
       stageInset: !petMode && wideScreen && chatOpen ? sidebarWidth + 16 : 0,
       // 离开或打开全屏子页时暂停 WebView 动画与 BG 循环，把 GPU/UI 帧率留给路由转场
       windowHidden: _subpageOpen || (companion.started && companion.windowHidden),
+      windowCovered: companion.started && companion.windowCovered,
       lowPower: companion.yieldToGame,
       // 你正在对她说话时她侧耳听；你在打字时她看着你
       listening: voiceState == VoiceInputState.recording,
@@ -2230,9 +2330,6 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
       scrollDirection: Axis.horizontal,
       child: modeSwitch,
     );
-    final talkKey =
-        CompanionSettings.pushToTalkKeys[companion.settings.pushToTalkKey] ??
-            '说话键';
     final topBar = GlassSurface(
       radius: 28,
       color: barColor,
@@ -2308,22 +2405,14 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
             onPressed: _togglePhotoStudio,
           ),
         ],
-        if (companion.started && character != null)
-          GlassIconButton(
-              size: 36,
-              tooltip: voiceState == VoiceInputState.recording
-                  ? '点一下结束并发送'
-                  : '语音输入（也可以按住$talkKey说话）',
-              onPressed: _companion.toggleMic,
-              active: voiceState == VoiceInputState.recording,
-              color: voiceState == VoiceInputState.recording
-                  ? colorScheme.error
-                  : null,
-              icon: switch (voiceState) {
-                VoiceInputState.recording => Icons.stop_circle_outlined,
-                VoiceInputState.transcribing => Icons.hourglass_top_rounded,
-                _ => Icons.mic_none_rounded,
-              }),
+        // 屋里才有天气声；和设置里的「天气声」是同一个开关
+        if (companion.bridge.isSupported &&
+            ref.watch(currentRoomProvider) != null)
+          WeatherSoundButton(
+              enabled: companion.settings.weatherSound,
+              volume: companion.settings.weatherVolume,
+              onToggle: () => unawaited(_toggleWeatherSound()),
+              onVolume: _setWeatherVolume),
         GlassIconButton(
             tooltip: '切换角色（Ctrl + K）',
             icon: Icons.people_outline_rounded,
@@ -2335,6 +2424,14 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
             icon: Icons.tune_rounded,
             size: 36,
             onPressed: _openSettings),
+        if (companion.bridge.isSupported)
+          GlassIconButton(
+              tooltip: _fullscreen ? '退出全屏（F11 或 Esc）' : '全屏（F11）',
+              icon: _fullscreen
+                  ? Icons.fullscreen_exit_rounded
+                  : Icons.fullscreen_rounded,
+              size: 36,
+              onPressed: () => unawaited(_setFullscreen(!_fullscreen))),
       ]),
     );
 
@@ -2565,6 +2662,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                                     ? _pasteChatImage
                                     : null,
                                 onStop: _stopGeneration,
+                                mic: mic,
                                 isLoading: isSending)),
                       ])),
             if (_studyMode && _musicOpen)
@@ -2682,7 +2780,8 @@ class _ShortcutsDialog extends StatelessWidget {
     ('Ctrl + J', '收起 / 展开聊天'),
     ('Ctrl + K', '切换角色'),
     ('Ctrl + 逗号', '设置'),
-    ('Esc', '关闭查找，或让她停下'),
+    ('F11', '全屏 / 退出全屏'),
+    ('Esc', '关闭查找、让她停下、退出全屏'),
   ];
 
   @override

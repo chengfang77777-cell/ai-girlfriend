@@ -1,6 +1,8 @@
 import 'package:hive/hive.dart';
 import 'package:json_annotation/json_annotation.dart';
 
+import '../domain/companion/companion_tools.dart';
+
 part 'character.g.dart';
 
 @JsonSerializable()
@@ -169,9 +171,15 @@ class Character {
         'emotion 取值：happy / shy / angry / sad / surprised / neutral / refuse / thankful');
     buffer.writeln('action 取值：上面列出的英文名之一，或者 talk。');
     buffer.writeln('情绪按语义选，没有明显情绪时 emotion=neutral；动作按这句话的意思选。');
-    buffer.writeln('可选工具字段：仅当用户明确要求设倒计时/添提醒/换背景/切换陪伴模式/开关白噪音时，'
-        '可附加 "tool":{"name":"set_timer|add_reminder|change_background|switch_mode|toggle_white_noise","args":{...}}；'
-        '其余情况不要输出 tool 字段。');
+    buffer.writeln('');
+    buffer.writeln('=== 你真的能帮我做的事（tool）===');
+    buffer.writeln('我明确让你做下面这些事时，在 reply 后面再加一个 tool 字段。只在嘴上答应、不带 tool，等于什么都没做：');
+    buffer.writeln(CompanionToolParser.guide);
+    buffer.writeln('例如我说“十分钟后叫我关火”，整段回复是：');
+    buffer.writeln('{"emotion": "neutral", "action": "nod", "reply": "好，十分钟后喊你。", '
+        '"tool": {"name": "set_timer", "args": {"minutes": 10, "label": "关火"}}}');
+    buffer.writeln('没说清几点就先问我，不带 tool；一次只带一个；我没让你做这些事时不要带 tool。'
+        '除了这些，电脑上别的事你做不了，别答应。');
 
     return buffer.toString();
   }

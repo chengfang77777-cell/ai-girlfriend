@@ -30,6 +30,29 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('发送按钮是粉色底、白箭头；麦克风在输入框和它之间', (tester) async {
+    await mount(tester,
+        input: const ChatInput(mic: SizedBox(key: Key('mic'), width: 40)));
+    Color? circle() => (tester
+            .widgetList<Container>(find.descendant(
+                of: find.byType(ChatInput), matching: find.byType(Container)))
+            .map((box) => box.decoration)
+            .whereType<BoxDecoration>()
+            .firstWhere((box) => box.shape == BoxShape.circle))
+        .color;
+    Icon arrow() =>
+        tester.widget<Icon>(find.byIcon(Icons.arrow_upward_rounded));
+    expect(circle(), isNot(AppTheme.send), reason: '没写字时淡一些');
+    await tester.enterText(getInput(), '在吗');
+    await tester.pump();
+    expect(circle(), AppTheme.send);
+    expect(arrow().color, Colors.white);
+    final mic = tester.getCenter(find.byKey(const Key('mic'))).dx;
+    expect(mic, greaterThan(tester.getRect(getInput()).right));
+    expect(mic,
+        lessThan(tester.getCenter(find.byIcon(Icons.arrow_upward_rounded)).dx));
+  });
+
   testWidgets('input is ready to type on entry', (tester) async {
     await mount(tester);
     expect(inputFocus(tester).hasFocus, isTrue);

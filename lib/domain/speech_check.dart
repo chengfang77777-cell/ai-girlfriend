@@ -10,6 +10,7 @@ import '../data/doubao_tts.dart';
 import '../data/doubao_tts3.dart';
 import '../data/mimo_asr.dart';
 import '../data/preset_characters.dart';
+import '../data/qwen4_tts.dart';
 import '../data/qwen_asr.dart';
 import '../data/qwen_realtime_tts.dart';
 import '../data/speech_engine.dart';
@@ -61,6 +62,10 @@ Future<CheckResult> checkTts(
       switch (engineId) {
         TtsEngines.doubao3 => DoubaoTts3(apiKey: () => key),
         TtsEngines.doubao => DoubaoTts(storage: storage, apiKey: () => key),
+        TtsEngines.qwen4 => Qwen4Tts(
+            storage: storage,
+            apiKey: () => key,
+            realtime: QwenRealtimeTts(storage: storage, apiKey: () => key)),
         _ => QwenRealtimeTts(storage: storage, apiKey: () => key),
       };
   SpeechSession? session;
@@ -81,6 +86,8 @@ Future<CheckResult> checkTts(
     await session?.cancel();
     switch (speech) {
       case QwenRealtimeTts():
+        speech.dispose();
+      case Qwen4Tts():
         speech.dispose();
       case DoubaoTts():
         speech.dispose();
@@ -107,8 +114,9 @@ Future<CheckResult> checkAsr(
   final service = recognizer ??
       switch (engineId) {
         AsrEngines.doubao => DoubaoAsr(apiKey: () => key),
+        AsrEngines.qwen4 => QwenAsr(apiKey: () => key),
         AsrEngines.paraformer =>
-          QwenAsr(apiKey: () => key, modelId: QwenAsr.paraformerModel),
+          QwenAsr(modelId: QwenAsr.paraformerModel, apiKey: () => key),
         _ => BatchRecognizer(mimo!),
       };
   final session = service.start();
@@ -148,9 +156,7 @@ Future<bool> _doubaoRejects(String key) async {
   try {
     final request = await client
         .getUrl(Uri.parse(asr.url.replaceFirst('wss://', 'https://')));
-    request.headers
-      ..set('X-Api-Key', key)
-      ..set('X-Api-Resource-Id', asr.resourceId);
+    request.headers.set('X-Api-Key', key);
     final response = await request.close().timeout(const Duration(seconds: 5));
     return response.statusCode == 401;
   } catch (_) {

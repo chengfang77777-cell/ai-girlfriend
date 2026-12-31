@@ -33,6 +33,7 @@
 //   * foreground window / idle time / full-screen detection
 //   * screen capture of one monitor, returned as JPEG
 //   * small always-on-top "pet" window mode, show / hide without activation
+//   * full screen, and closing to the tray instead of quitting
 //   * tray icon with a menu supplied by Dart
 //   * push-to-talk key polling (GetAsyncKeyState, not a keyboard hook)
 //   * microphone capture (waveIn, 16 kHz mono 16-bit PCM)
@@ -110,12 +111,13 @@ class DesktopBridge {
   void SetClickThrough(bool enabled);
   void SaveWindowState();
   void SetWindowVisible(bool visible);
+  // The whole monitor, without a title bar.
+  void SetFullscreen(bool enabled);
+  // Tells Dart when other windows cover ours completely (nothing to draw then).
+  void PollCovered();
 
   void SetTray(bool enabled, const std::wstring& tooltip);
   void ShowTrayMenu();
-  // Balloon from the tray icon: used when the window is minimized or hidden,
-  // where an in-app message would never be seen.
-  void Notify(const std::wstring& title, const std::wstring& text);
 
   void SetPushToTalkKey(int virtual_key);
   void PollPushToTalkKey();
@@ -149,6 +151,19 @@ class DesktopBridge {
   LONG_PTR saved_style_ = 0;
   LONG_PTR saved_ex_style_ = 0;
   bool see_through_ = false;
+
+  // Full screen.
+  bool fullscreen_ = false;
+  WINDOWPLACEMENT windowed_placement_{};
+  LONG_PTR windowed_style_ = 0;
+
+  // The close button only hides the window while the tray icon is there.
+  bool close_to_tray_ = false;
+  bool quitting_ = false;
+  // The next SetWindowVisible(true) was asked for from the tray.
+  bool bring_to_front_ = false;
+  bool covered_ = false;
+
   bool click_through_ = false;
   bool pet_hover_ = false;
   std::vector<RECT> hit_regions_;
@@ -162,6 +177,10 @@ class DesktopBridge {
   // Push-to-talk.
   int ptt_key_ = 0;
   bool ptt_down_ = false;
+  // Left Ctrl is also half of every shortcut: it only counts after being held
+  // alone for a moment, and pressing anything else takes it back.
+  ULONGLONG left_ctrl_since_ = 0;
+  bool left_ctrl_spoiled_ = false;
 
   // Microphone.
   static constexpr size_t kMicBufferCount = 4;

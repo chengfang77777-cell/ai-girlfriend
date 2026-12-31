@@ -1,7 +1,7 @@
 """林小满在宿舍里的动作：横着手机打游戏、喝奶茶、抛羽毛球，加上大家都会的那些。
 blender -b --python room_xiaoman.py -- <输出目录> [动作,..|person:<存到哪.blend>]"""
 import os; HERE = os.path.dirname(os.path.abspath(__file__))
-CFG = dict(id='xiaoman', model='genki.vrm', seat=.332, desk=.700, window=(1.36, 1.9, 1.6), win_twist=20, win_head=28, home={'R': (-.225, -.268), 'L': (.180, -.285)}, lookdown=(.02, -.45, .70), sip_out=.055, foot='lively', stance={'L': (.100, -.400, 9, 0, .22), 'R': (-.085, -.215, 6, 24, .16)}, style=dict(happy='fists', angry='puff', wave=1.5, energy=1.6, tilt=8))
+CFG = dict(id='xiaoman', chin_swing=(.08, .0), chin_thumb=(36, 17, 10, 8, -5), model='genki.vrm', seat=.332, desk=.700, window=(1.36, 1.9, 1.6), win_twist=20, win_head=28, home={'R': (-.225, -.268), 'L': (.180, -.285)}, lookdown=(.02, -.45, .70), sip_out=.055, foot='lively', stance={'L': (.100, -.400, 9, 0, .22), 'R': (-.085, -.215, 6, 24, .16)}, style=dict(happy='fists', angry='puff', wave=1.5, energy=1.6, tilt=8))
 exec(open(os.path.join(HERE, 'stage.py'), encoding='utf-8').read())
 CUP_H = .125; STRAW = (.006, .010, .192)
 PROPS['cup'] = Prop((-.150, -.474, DESK), cyl(CUP_H, (.029, 0), (.0405, .97), (.0430, 1)), shadow=.13)

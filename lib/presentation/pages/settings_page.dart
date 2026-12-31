@@ -12,6 +12,7 @@ import '../../data/doubao_tts3.dart' show DoubaoTts3;
 import '../../data/free_quota.dart';
 import '../../data/llm_provider.dart';
 import '../../data/preset_characters.dart';
+import '../../data/qwen4_tts.dart' show Qwen4Tts;
 import '../../data/qwen_realtime_tts.dart' show QwenRealtimeTts;
 import '../../data/speech_engine.dart';
 import '../../data/speech_recognizer.dart';
@@ -40,6 +41,7 @@ import '../widgets/model_key_card.dart';
 import '../widgets/page_route.dart';
 import '../widgets/user_profile_card.dart';
 import 'memory_page.dart';
+import 'timetable_page.dart';
 
 /// 设置的几大类，左侧导航按这个顺序排：和她有关的在前，模型、数据在后。
 enum SettingsSection {
@@ -147,6 +149,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       advanced: false
     ),
     (
+      id: 'shareProfile',
+      section: SettingsSection.you,
+      title: '基本情况大家都知道',
+      keywords: '共享 共用 角色 喜好 记忆',
+      advanced: false
+    ),
+    (
+      id: 'timetable',
+      section: SettingsSection.you,
+      title: '课表和作业',
+      keywords: '上课 课程 提醒 截止 导入 周次',
+      advanced: false
+    ),
+    (
       id: 'clearMemory',
       section: SettingsSection.you,
       title: '清除长期记忆',
@@ -228,6 +244,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       section: SettingsSection.companion,
       title: '打游戏或全屏时藏起来',
       keywords: '隐藏 全屏',
+      advanced: false
+    ),
+    (
+      id: 'closeToTray',
+      section: SettingsSection.companion,
+      title: '点叉收进托盘',
+      keywords: '关闭 退出 最小化 任务栏 窗口',
+      advanced: false
+    ),
+    (
+      id: 'weatherSound',
+      section: SettingsSection.companion,
+      title: '天气声',
+      keywords: '环境音 下雨 打雷 鸟叫 风声 虫鸣 音量 白噪音',
       advanced: false
     ),
     (
@@ -375,6 +405,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   /// 没开桌面陪伴（网页版、测试）时不存在的设置，搜索里也不出现
   static const _companionOnly = {
     'moods', 'dailyLife', 'touch', 'memory', 'memoryList', 'clearMemory', //
+    'shareProfile', 'timetable', //
     'pushToTalk', 'openMic', 'headphones', 'thinkingSound',
   };
 
@@ -436,6 +467,27 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     return '${provider.name}：${await _testChatModel(provider, key)}';
   }
 
+  /// 手动选的模型，说明后面接上免费额度还剩多少：手动选的用完不会自动换，要让人看得见。
+  ModelOption _withQuota(ModelOption option, String quotaId) {
+    final quota = ref.read(freeQuotaProvider);
+    final allowance = FreeQuota.table[quotaId];
+    final note = allowance == null
+        ? null
+        : quota.isFree(quotaId)
+            ? '免费额度估计还剩${quota.remainingText(quotaId)}'
+                '${allowance.until == null ? '' : '，${allowance.until} 到期'}'
+            : allowance.stopsItself
+                ? '免费额度已经用完或到期'
+                : '免费额度快用完或已到期，再用可能扣费';
+    return note == null
+        ? option
+        : ModelOption(
+            id: option.id,
+            name: option.name,
+            description: '${option.description}\n$note',
+            vendor: option.vendor);
+  }
+
   /// 「自动」下面的说明：现在用的是哪个、还剩多少、用完换谁。
   /// [chain] 是按顺序会用到的（没填密钥的不在里面）。
   String _autoNote(String nowId,
@@ -445,12 +497,17 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final at = chain.indexWhere((item) => item.id == nowId);
     final now = chain[at < 0 ? 0 : at];
     final free = quota.isFree(now.quotaId);
+    final rest = chain.skip(at < 0 ? 1 : at + 1);
+    final spare = [
+      for (final item in rest)
+        if (quota.isFree(item.quotaId)) item.name
+    ];
+    // 免费的备用有好几个，只写最先换到的，免得一长串
     final later = [
-      for (final item in chain.skip(at < 0 ? 1 : at + 1))
-        if (quota.isFree(item.quotaId))
-          item.name
-        else if (!FreeQuota.table.containsKey(item.quotaId))
-          '${item.name}（收费）',
+      ...spare.take(2),
+      if (spare.length > 2) '另外 ${spare.length - 2} 个免费的',
+      for (final item in rest)
+        if (!FreeQuota.table.containsKey(item.quotaId)) '${item.name}（收费）',
     ];
     return '正在用 ${now.name}'
         '${free ? '，免费额度还剩${quota.remainingText(now.quotaId)}' : '（没有免费的可用了，这个按量收费）'}'
@@ -512,7 +569,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             role: ModelRole.chat,
             options: [
               ModelOption.auto(modelNote(chat, LlmProvider.autoChat)),
-              ...LlmProvider.chatModels.map(ModelOption.of),
+              for (final model in LlmProvider.chatModels)
+                _withQuota(ModelOption.of(model), model.id),
               ModelOption.of(CustomLlmConfig.load(storage, forVision: false)
                   .toProvider(forVision: false)),
             ],
@@ -548,7 +606,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             role: ModelRole.vision,
             options: [
               ModelOption.auto(modelNote(vision, LlmProvider.autoVision)),
-              ...LlmProvider.visionModels.map(ModelOption.of),
+              for (final model in LlmProvider.visionModels)
+                _withQuota(ModelOption.of(model), model.id),
               ModelOption.of(CustomLlmConfig.load(storage, forVision: true)
                   .toProvider(forVision: true)),
             ],
@@ -592,12 +651,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
               ])),
               for (final id in TtsEngines.all)
-                ModelOption(
-                  id: id,
-                  name: TtsEngines.names[id]!,
-                  description: TtsEngines.descriptions[id]!,
-                  vendor: TtsEngines.vendors[id]!,
-                ),
+                _withQuota(
+                    ModelOption(
+                      id: id,
+                      name: TtsEngines.names[id]!,
+                      description: TtsEngines.descriptions[id]!,
+                      vendor: TtsEngines.vendors[id]!,
+                    ),
+                    TtsEngines.quotaId(id)),
             ],
             selectedId: ttsChoice,
             onSelected: (id) async {
@@ -654,12 +715,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
               ])),
               for (final id in AsrEngines.all)
-                ModelOption(
-                  id: id,
-                  name: AsrEngines.names[id]!,
-                  description: AsrEngines.descriptions[id]!,
-                  vendor: AsrEngines.vendors[id]!,
-                ),
+                _withQuota(
+                    ModelOption(
+                      id: id,
+                      name: AsrEngines.names[id]!,
+                      description: AsrEngines.descriptions[id]!,
+                      vendor: AsrEngines.vendors[id]!,
+                    ),
+                    AsrEngines.quotaId(id)),
             ],
             selectedId: AsrEngines.all.contains(asrSaved)
                 ? asrSaved!
@@ -763,12 +826,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         : 0;
     // 豆包 3.0 只有现成音色，没有“按人设生成”这回事
     final presetOnly = engine is DoubaoTts3;
+    // 千问 4.0 用的是实时语音那几段录音，只能轮着换
+    final cycles = engine is Qwen4Tts &&
+        character != null &&
+        QwenRealtimeTts.samplesOf(character) > 0;
     final note = !hasKey
         ? '在「模型 - 语音模型」里填好密钥后，每个角色会按人设生成专属音色。没填时暂时用 MiMo 语音。'
         : character == null
             ? '先在主页选一个角色。'
             : samples > 0
                 ? '按她的年龄和身份挑好了 $samples 个声音，点一下就换上，并念一句给你听。都不喜欢的话，可以重新生成一个，要将近一分钟，每次都不太一样。'
+            : cycles
+                ? '用的是为她挑好的 ${QwenRealtimeTts.samplesOf(character)} 个声音，不喜欢可以换下一个，换完一圈会回到原来的。'
             : presetOnly
                 ? '豆包 3.0 只有现成的音色，不能按人设生成。不喜欢这个可以换一个，一共 ${DoubaoTts3.presetVoices.length} 个，换完一圈会回到原来的。'
                 : noSlots
@@ -830,7 +899,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     onPressed:
                         _voiceBusy ? null : () => _regenerateVoice(character),
                     icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: Text(presetOnly
+                    label: Text(presetOnly || cycles
                         ? '换一个音色'
                         : ready || samples > 0
                             ? '重新生成音色'
@@ -1116,7 +1185,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               SwitchListTile(
                 secondary: const Icon(Icons.auto_stories_outlined),
                 title: const Text('长期记忆'),
-                subtitle: const Text('聊得多了以后，她会把旧对话整理成摘要记住，只存在本机'),
+                subtitle: const Text('聊得多了以后，她会把旧对话整理成摘要记住；你问起以前的事，她会去翻聊天记录里的原话。都只存在本机'),
                 value: settings.memory,
                 onChanged: (value) => _update(settings.copyWith(memory: value)),
               )),
@@ -1129,6 +1198,31 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () =>
                     Navigator.of(context).push(softRoute(const MemoryPage())),
+              )),
+          _item(
+              'shareProfile',
+              SwitchListTile(
+                secondary: const Icon(Icons.groups_outlined),
+                title: const Text('基本情况大家都知道'),
+                subtitle: const Text(
+                    '告诉过一个角色的基本情况和喜好（例如不吃香菜），别的角色也知道；聊过什么、你和谁的事还是各记各的'),
+                value: companion.memory.sharing,
+                onChanged: settings.memory
+                    ? (value) async {
+                        await companion.memory.setSharing(value);
+                        if (mounted) setState(() {});
+                      }
+                    : null,
+              )),
+          _item(
+              'timetable',
+              ListTile(
+                leading: const Icon(Icons.calendar_month_outlined),
+                title: const Text('课表和作业'),
+                subtitle: const Text('导入课表、记要交的作业：上课前和截止前她会提醒你，上课时不出声'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.of(context)
+                    .push(softRoute(const TimetablePage())),
               )),
           _item(
               'clearMemory',
@@ -1241,7 +1335,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ListTile(
                 leading: const Icon(Icons.keyboard_voice_outlined),
                 title: const Text('按键说话'),
-                subtitle: const Text('按住说话、松开发送，在游戏里也能用'),
+                subtitle: const Text('按住说话、松开发送，在游戏里也能用。'
+                    '左 Ctrl 要单独按住一会儿才算，Ctrl+C 这类快捷键不受影响；打游戏时只认右 Ctrl'),
                 trailing: DropdownButton<int>(
                   value: CompanionSettings.pushToTalkKeys
                           .containsKey(settings.pushToTalkKey)
@@ -1525,6 +1620,52 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 onChanged: (value) =>
                     _update(settings.copyWith(hideInFullscreen: value)),
               )),
+          _item(
+              'closeToTray',
+              SwitchListTile(
+                secondary: const Icon(Icons.cancel_presentation_outlined),
+                title: const Text('点叉收进托盘'),
+                subtitle: const Text('点右上角的叉，她收进托盘继续陪着；关掉后点叉就直接退出。最小化一直留在任务栏'),
+                value: settings.closeToTray,
+                onChanged: (value) =>
+                    _update(settings.copyWith(closeToTray: value)),
+              )),
+          _item(
+              'weatherSound',
+              Column(children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.thunderstorm_outlined),
+                  title: const Text('天气声'),
+                  subtitle: Text('在她房间里时，窗外什么天气就轻轻响什么声音，像隔着窗户听：雨声、闷雷、鸟叫、风声。'
+                      '她说话时会变小；放白噪音、看剧、打游戏或窗口收起时不响'
+                      '${WorldContext.configuredCity(ref.read(storageServiceProvider)).isEmpty ? '。在「关于你」里填了城市才会跟着真实天气' : ''}'),
+                  value: settings.weatherSound,
+                  onChanged: (value) =>
+                      _update(settings.copyWith(weatherSound: value)),
+                ),
+                if (settings.weatherSound)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(56, 0, 20, 8),
+                    child: Row(children: [
+                      Icon(Icons.volume_down_rounded,
+                          size: 18, color: AppTheme.textSecondary),
+                      Expanded(
+                          child: Slider(
+                              key: const Key('weather-volume'),
+                              value: settings.weatherVolume,
+                              onChanged: (value) => _update(
+                                  settings.copyWith(weatherVolume: value)))),
+                      SizedBox(
+                          width: 40,
+                          child: Text(
+                              '${(settings.weatherVolume * 100).round()}%',
+                              textAlign: TextAlign.end,
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppTheme.textSecondary))),
+                    ]),
+                  ),
+              ])),
           _item(
               'autostart',
               SwitchListTile(

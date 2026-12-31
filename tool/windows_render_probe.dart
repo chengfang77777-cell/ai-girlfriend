@@ -24,6 +24,9 @@
 // patted, and every character is loaded in turn, while the memory of the process
 // tree is logged; memory that keeps growing round after round is a leak.
 //
+// With PROBE_PARTS=1 it only measures, in a maximized window, what the frame
+// rate and the room cost, and stops there.
+//
 // Result: <Documents>/windows-render-probe.log, exit code 0 on PASS.
 // A line "SHOT name x y w h" means: an outside script may screenshot now.
 import 'dart:async';
@@ -43,6 +46,7 @@ import 'package:ai_girlfriend/domain/companion/companion_settings.dart';
 import 'package:ai_girlfriend/main.dart' as app;
 import 'package:ai_girlfriend/presentation/pages/home_page.dart';
 import 'package:ai_girlfriend/presentation/widgets/avatar_display.dart';
+import 'package:ai_girlfriend/presentation/widgets/glass.dart';
 
 Element? findElement(bool Function(Element) match) {
   Element? found;
@@ -69,7 +73,14 @@ Future<void> until(FutureOr<bool> Function() ready,
   }
 }
 
-typedef Load = ({double? cpu, double? gpu, double? cardLoad, double? cardWatts});
+typedef Load = ({
+  double? cpu,
+  double? gpu,
+  double? cardLoad,
+  double? cardWatts,
+  double? own,
+  double? mhz
+});
 
 /// Runs a PowerShell script file and returns the last line it printed.
 Future<String> powershell(String scriptPath, List<String> arguments,
@@ -99,9 +110,18 @@ Future<Load> measureLoad(String scriptPath, int seconds) async {
       gpu: field('gpu'),
       cardLoad: field('nvutil'),
       cardWatts: field('nvpower'),
+      own: field('own'),
+      mhz: field('mhz'),
     );
   } catch (_) {
-    return (cpu: null, gpu: null, cardLoad: null, cardWatts: null);
+    return (
+      cpu: null,
+      gpu: null,
+      cardLoad: null,
+      cardWatts: null,
+      own: null,
+      mhz: null
+    );
   }
 }
 
@@ -141,19 +161,19 @@ function Get-Cpu {
 }
 $cpu0 = Get-Cpu
 $watch = [System.Diagnostics.Stopwatch]::StartNew()
-$gpuSum = 0.0; $gpuN = 0; $nvU = 0.0; $nvP = 0.0; $nvN = 0
+$own3d = 0.0; $clock = 0.0; $gpuSum = 0.0; $gpuN = 0; $nvU = 0.0; $nvP = 0.0; $nvN = 0
 for ($i = 0; $i -lt $Seconds; $i++) {
   try {
     $s = Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction Stop
     $total = 0.0
     foreach ($c in $s.CounterSamples) {
-      if ($c.InstanceName -match 'pid_(\d+)_' -and $ids.Contains([int]$Matches[1])) { $total += $c.CookedValue }
+      if ($c.InstanceName -match 'pid_(\d+)_' -and $ids.Contains([int]$Matches[1])) { $total += $c.CookedValue; if ([int]$Matches[1] -eq $RootPid) { $own3d += $c.CookedValue } }
     }
     $gpuSum += $total; $gpuN++
   } catch { Start-Sleep -Milliseconds 1000 }
   try {
-    $line = & nvidia-smi --query-gpu=utilization.gpu,power.draw --format=csv,noheader,nounits 2>$null | Select-Object -First 1
-    if ($line -match '^\s*([\d.]+)\s*,\s*([\d.]+)') { $nvU += [double]$Matches[1]; $nvP += [double]$Matches[2]; $nvN++ }
+    $line = & nvidia-smi --query-gpu=utilization.gpu,power.draw,clocks.gr --format=csv,noheader,nounits 2>$null | Select-Object -First 1
+    if ($line -match '^\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)') { $clock += [double]$Matches[3]; $nvU += [double]$Matches[1]; $nvP += [double]$Matches[2]; $nvN++ }
   } catch {}
 }
 $elapsed = $watch.Elapsed.TotalSeconds
@@ -162,7 +182,9 @@ $cpu = [math]::Round(($cpu1 - $cpu0) / $elapsed * 100, 1)
 $gpu = if ($gpuN -gt 0) { [math]::Round($gpuSum / $gpuN, 1) } else { 'nan' }
 $nvu = if ($nvN -gt 0) { [math]::Round($nvU / $nvN, 1) } else { 'nan' }
 $nvp = if ($nvN -gt 0) { [math]::Round($nvP / $nvN, 1) } else { 'nan' }
-Write-Output "cpu=$cpu gpu=$gpu nvutil=$nvu nvpower=$nvp"
+$own = if ($gpuN -gt 0) { [math]::Round($own3d / $gpuN, 1) } else { 'nan' }
+$mhz = if ($nvN -gt 0) { [math]::Round($clock / $nvN) } else { 'nan' }
+Write-Output "cpu=$cpu gpu=$gpu nvutil=$nvu nvpower=$nvp own=$own mhz=$mhz"
 ''';
 
 // Private memory of the process tree, in MB.
@@ -298,7 +320,8 @@ Future<void> main() async {
       await log('$name: page called ${raf.toStringAsFixed(1)}/s, '
           'frames drawn ${drawn.toStringAsFixed(1)}/s | '
           'app CPU ${_n(load.cpu, '% of one core')}, '
-          'app GPU ${_n(load.gpu, '%')} | '
+          'app GPU ${_n(load.gpu, '%')} (Flutter ${_n(load.own, '%')}) '
+          'at ${_n(load.mhz, ' MHz')} | '
           'NVIDIA card ${_n(load.cardLoad, '%')}, ${_n(load.cardWatts, ' W')}');
       return (raf: raf, drawn: drawn, load: load);
     }
@@ -318,6 +341,31 @@ Future<void> main() async {
       throw StateError('Patting her head did not show on her face');
     }
     await Future<void>.delayed(const Duration(seconds: 4));
+
+    // ---- PROBE_PARTS=1: only where the load comes from, in a maximized window.
+    if (Platform.environment['PROBE_PARTS'] == '1') {
+      await powershell(windowScript.path, ['-TargetPid', '$pid', '-Command', '3']);
+      await Future<void>.delayed(const Duration(seconds: 4));
+      final size = await js('JSON.stringify([innerWidth, innerHeight, devicePixelRatio])');
+      await log('page size $size');
+      await js('window.setRenderCap(60)');
+      await measure('60 frames a second');
+      await js('currentVrm.scene.visible = false');
+      await measure('60, without her');
+      await js('currentVrm.scene.visible = true');
+      Glass.blurEnabled = false;
+      WidgetsBinding.instance.reassembleApplication();
+      await measure('60, no glass blur');
+      Glass.blurEnabled = true;
+      WidgetsBinding.instance.reassembleApplication();
+      await measure('left alone');
+      await js('window.setRenderActive(false)');
+      await measure('not drawing');
+      await js('window.setRenderActive(true)');
+      await measure('drawn again');
+      await log('PASS');
+      return;
+    }
 
     final capped = <({double raf, double drawn, Load load})>[];
     final uncapped = <({double raf, double drawn, Load load})>[];

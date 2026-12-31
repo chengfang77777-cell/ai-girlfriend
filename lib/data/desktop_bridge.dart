@@ -12,6 +12,7 @@ class ForegroundInfo {
     this.process = '',
     this.fullscreen = false,
     this.isSelf = false,
+    this.selfMinimized = false,
   });
 
   /// 窗口标题
@@ -25,6 +26,9 @@ class ForegroundInfo {
 
   /// 前台是否就是本应用
   final bool isSelf;
+
+  /// 她的窗口此刻是不是最小化在任务栏里
+  final bool selfMinimized;
 
   static const none = ForegroundInfo();
 }
@@ -140,6 +144,12 @@ abstract class DesktopBridge {
   /// 去掉背景的小窗里，哪些地方能点（逻辑像素）；其余地方的点击落到后面的窗口上。
   Future<void> setHitRegions(List<Rect> regions);
   Future<void> setWindowVisible(bool visible);
+
+  /// 铺满整个屏幕、不要标题栏；返回现在是不是全屏。
+  Future<bool> setFullscreen(bool enabled);
+
+  /// 点窗口右上角的叉时只收进托盘，不退出（托盘图标在的时候才有效）。
+  Future<void> setCloseToTray(bool enabled);
   Future<WindowRect?> windowRect();
   Future<void> startDrag();
 
@@ -155,9 +165,6 @@ abstract class DesktopBridge {
   Future<bool> micStart();
   Future<void> micStop();
   Future<void> quit();
-
-  /// 从托盘图标弹一条通知（窗口最小化或藏起来时，应用里的提示看不到）。
-  Future<void> notify(String title, String text);
 
   /// 使用平台本机能力（如 Windows DPAPI）加密 / 解密本地敏感密钥字节。
   Future<Uint8List?> protectBytes(Uint8List plain);
@@ -193,6 +200,12 @@ abstract class DesktopBridge {
 
   /// 按键说话键的按下（true）与松开（false）。
   Stream<bool> get pttKey;
+
+  /// 按着左 Ctrl 又按了别的键：是快捷键，不是在说话，刚录的不要了。
+  Stream<void> get pttCancel;
+
+  /// 她的窗口被别的窗口整个盖住（true）、又露出来（false）。
+  Stream<bool> get windowCovered;
 
   /// 鼠标移进（true）、移出（false）小窗里能点的地方。
   Stream<bool> get petHover;
@@ -232,6 +245,10 @@ class NoopDesktopBridge implements DesktopBridge {
   @override
   Future<void> setWindowVisible(bool visible) async {}
   @override
+  Future<bool> setFullscreen(bool enabled) async => false;
+  @override
+  Future<void> setCloseToTray(bool enabled) async {}
+  @override
   Future<WindowRect?> windowRect() async => null;
   @override
   Future<void> startDrag() async {}
@@ -249,8 +266,6 @@ class NoopDesktopBridge implements DesktopBridge {
   Future<void> micStop() async {}
   @override
   Future<void> quit() async {}
-  @override
-  Future<void> notify(String title, String text) async {}
   @override
   Future<Uint8List?> protectBytes(Uint8List plain) async => null;
   @override
@@ -289,6 +304,10 @@ class NoopDesktopBridge implements DesktopBridge {
   @override
   Stream<bool> get pttKey => const Stream.empty();
   @override
+  Stream<void> get pttCancel => const Stream.empty();
+  @override
+  Stream<bool> get windowCovered => const Stream.empty();
+  @override
   Stream<String> get trayCommands => const Stream.empty();
 }
 
@@ -304,6 +323,8 @@ class WindowsDesktopBridge implements DesktopBridge {
   final _micChunks = StreamController<Uint8List>.broadcast();
   final _micVadProb = StreamController<double>.broadcast();
   final _pttKey = StreamController<bool>.broadcast();
+  final _pttCancel = StreamController<void>.broadcast();
+  final _windowCovered = StreamController<bool>.broadcast();
   final _petHover = StreamController<bool>.broadcast();
   final _trayCommands = StreamController<String>.broadcast();
 
@@ -316,6 +337,10 @@ class WindowsDesktopBridge implements DesktopBridge {
         if (argument is num) _micVadProb.add(argument.toDouble());
       case 'onPttKey':
         if (argument is bool) _pttKey.add(argument);
+      case 'onPttCancel':
+        _pttCancel.add(null);
+      case 'onWindowCovered':
+        if (argument is bool) _windowCovered.add(argument);
       case 'onPetHover':
         if (argument is bool) _petHover.add(argument);
       case 'onTrayCommand':
@@ -346,6 +371,7 @@ class WindowsDesktopBridge implements DesktopBridge {
       process: map['process'] as String? ?? '',
       fullscreen: map['fullscreen'] as bool? ?? false,
       isSelf: map['isSelf'] as bool? ?? false,
+      selfMinimized: map['selfMinimized'] as bool? ?? false,
     );
   }
 
@@ -422,6 +448,15 @@ class WindowsDesktopBridge implements DesktopBridge {
   }
 
   @override
+  Future<bool> setFullscreen(bool enabled) async =>
+      await _invoke<bool>('setFullscreen', {'enabled': enabled}) ?? false;
+
+  @override
+  Future<void> setCloseToTray(bool enabled) async {
+    await _invoke<bool>('setCloseToTray', {'enabled': enabled});
+  }
+
+  @override
   Future<WindowRect?> windowRect() async {
     final map = await _invoke<Map<Object?, Object?>>('windowRect');
     if (map == null) return null;
@@ -471,11 +506,6 @@ class WindowsDesktopBridge implements DesktopBridge {
   @override
   Future<void> quit() async {
     await _invoke<bool>('quit');
-  }
-
-  @override
-  Future<void> notify(String title, String text) async {
-    await _invoke<bool>('notify', {'title': title, 'text': text});
   }
 
   @override
@@ -559,6 +589,10 @@ class WindowsDesktopBridge implements DesktopBridge {
   Stream<double> get micVadProb => _micVadProb.stream;
   @override
   Stream<bool> get pttKey => _pttKey.stream;
+  @override
+  Stream<void> get pttCancel => _pttCancel.stream;
+  @override
+  Stream<bool> get windowCovered => _windowCovered.stream;
   @override
   Stream<String> get trayCommands => _trayCommands.stream;
 }

@@ -16,7 +16,7 @@ export 'speech_engine.dart';
 export 'spoken_text.dart';
 
 class QwenTtsException extends SpeechException {
-  const QwenTtsException(super.message);
+  const QwenTtsException(super.message, {super.retrySame});
 }
 
 typedef WebSocketConnector = Future<WebSocket> Function(

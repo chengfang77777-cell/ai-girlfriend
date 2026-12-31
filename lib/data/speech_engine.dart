@@ -4,8 +4,11 @@ import '../models/character.dart';
 
 /// 语音合成出错时给用户看的提示。
 class SpeechException implements Exception {
-  const SpeechException(this.message);
+  const SpeechException(this.message, {this.retrySame = true});
   final String message;
+
+  /// 同一个语音重新连一次有没有用；没用的（比如它就是不照着念）直接换别的语音。
+  final bool retrySame;
   @override
   String toString() => message;
 }

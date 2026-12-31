@@ -9,6 +9,9 @@ import '../../core/theme.dart';
 class Glass {
   Glass._();
 
+  /// 测开销用（tool/windows_render_probe.dart）：关掉所有玻璃的背景模糊
+  static bool blurEnabled = true;
+
   /// 背景模糊半径
   static const double blur = 30;
 
@@ -112,7 +115,7 @@ class GlassSurface extends StatelessWidget {
         ),
       ),
     );
-    if (blur) body = BackdropFilter(filter: Glass._filter, child: body);
+    if (blur && Glass.blurEnabled) body = BackdropFilter(filter: Glass._filter, child: body);
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: borderRadius,

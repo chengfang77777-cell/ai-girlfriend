@@ -2,6 +2,7 @@ import 'package:ai_girlfriend/core/theme.dart';
 import 'package:ai_girlfriend/domain/character_provider.dart';
 import 'package:ai_girlfriend/domain/companion/memory_service.dart';
 import 'package:ai_girlfriend/domain/companion/mood_service.dart';
+import 'package:ai_girlfriend/domain/companion/reminder_service.dart';
 import 'package:ai_girlfriend/models/character.dart';
 import 'package:ai_girlfriend/presentation/pages/memory_page.dart';
 import 'package:flutter/material.dart';
@@ -63,6 +64,31 @@ void main() {
   }
 
   MemoryService memory() => MemoryService(storage);
+
+  testWidgets('到点叫你的事列得出来、可以取消', (tester) async {
+    final tomorrow = DateTime(now.year, now.month, now.day + 1, 21, 30);
+    await ReminderService(storage).add('吃药', tomorrow);
+    await mount(tester);
+    expect(find.text('吃药'), findsOneWidget);
+    expect(find.text('明天 21:30'), findsOneWidget);
+    await tester.tap(find.byTooltip('取消这条提醒'));
+    await tester.pumpAndSettle();
+    expect(find.text('吃药'), findsNothing);
+    expect(ReminderService(storage).all(), isEmpty);
+  });
+
+  testWidgets('别的角色知道的基本情况也列出来，在这里能改掉', (tester) async {
+    storage.characters['c2'] = testCharacter.copyWith(id: 'c2', name: '小白');
+    await memory().remember('c2', '在读大三', category: MemoryCategories.basic);
+    await mount(tester);
+    expect(find.text('她也知道的'), findsOneWidget);
+    await tester.tap(find.text('在读大三'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('让她忘掉'));
+    await tester.pumpAndSettle();
+    expect(find.text('在读大三'), findsNothing);
+    expect(memory().load('c2').facts, isEmpty);
+  });
 
   testWidgets('分类列出她记得的事、你说过要发生的事、摘要和日记', (tester) async {
     await mount(tester);

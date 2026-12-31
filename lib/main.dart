@@ -18,6 +18,7 @@ import 'domain/appearance.dart';
 import 'domain/character_provider.dart';
 import 'domain/background_provider.dart';
 import 'domain/companion/companion_controller.dart';
+import 'domain/companion/companion_settings.dart';
 import 'domain/data_safety.dart';
 import 'presentation/pages/onboarding_page.dart';
 import 'presentation/pages/splash_page.dart';
@@ -59,6 +60,7 @@ Future<void> _launch(BackupService backups) async {
     await globalStorageService.init(bridge: desktopBridge);
     await switchToAutoModels(globalStorageService);
     await introduceRoomOnce(globalStorageService);
+    await CompanionSettings.adoptEitherCtrlOnce(globalStorageService);
     if (daily != null && globalStorageService.migratedSecrets) {
       await backups.refreshSettings(daily);
     }

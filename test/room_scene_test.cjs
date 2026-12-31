@@ -45,6 +45,13 @@ test('逐帧数据取值：中间插值，越界停在两头', () => {
   assert.equal(RoomScene.sampleRow([], 1), null);
 });
 
+test('会变的快慢不能直接乘总时长：否则开得越久，一摸猫尾巴就抽', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../assets/web/js/room-scene.js'), 'utf8');
+  for (const m of src.matchAll(/uTime \* (\([^)]*\)|\w+)/g)) assert.ok(!/uPet|uTwitch/.test(m[1]), m[0]);
+  assert.match(src, /sin\(uWag\)/);
+  assert.match(src, /uWag\.value = \(shared\.uWag\.value \+ dt \* /);
+});
+
 for (const id of rooms) {
   const dir = path.join(scenes, id), read = f => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
 

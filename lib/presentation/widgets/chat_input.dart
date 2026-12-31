@@ -23,6 +23,9 @@ class ChatInput extends StatefulWidget {
   /// 她正在说话时，发送按钮左边多一个“停下”
   final VoidCallback? onStopSpeaking;
 
+  /// 输入框和发送按钮之间的麦克风
+  final Widget? mic;
+
   const ChatInput({
     super.key,
     this.onSend,
@@ -35,6 +38,7 @@ class ChatInput extends StatefulWidget {
     this.controller,
     this.focusNode,
     this.onStopSpeaking,
+    this.mic,
   });
 
   @override
@@ -309,7 +313,12 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                   ),
                 )),
               ),
-              const SizedBox(width: 8),
+              if (widget.mic != null) ...[
+                const SizedBox(width: 4),
+                widget.mic!,
+                const SizedBox(width: 4),
+              ] else
+                const SizedBox(width: 8),
               if (widget.onStopSpeaking != null) ...[
                 SizedBox(
                   width: 46,
@@ -329,8 +338,8 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                   color: widget.isLoading && widget.onStop != null
                       ? AppTheme.accentRose
                       : _canSend
-                          ? AppTheme.primaryColor
-                          : const Color(0x29787880),
+                          ? AppTheme.send
+                          : AppTheme.send.withOpacity(.22),
                   shape: BoxShape.circle,
                 ),
                 child: Tooltip(
@@ -361,8 +370,8 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                             : Icon(
                                 Icons.arrow_upward_rounded,
                                 color: _canSend
-                                    ? AppTheme.textOnPrimary
-                                    : AppTheme.textHint,
+                                    ? Colors.white
+                                    : AppTheme.send.withOpacity(.75),
                                 size: 22,
                               ),
                       ),

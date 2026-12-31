@@ -1,171 +1,162 @@
 <div align="center">
 
-# 💗 AI Girlfriend (AI Girlfriend VRM Companion)
+# 💗 AI Girlfriend
 
-> A local-first 3D VRM AI companion for Windows & Android built with Flutter, Three.js, and `@pixiv/three-vrm` — featuring streaming voice interaction, formant lip-sync, long-term memory, distinct character personas, low-latency multi-frame gaming companionship, native work-text perception, and EAC-safe Apex Legends HUD / official GSI integration.
+**A 3D companion who lives on your Windows desktop. She has her own room, talks, listens, remembers you, and keeps you company while you work, play, watch or study.**
 
-![Flutter](https://img.shields.io/badge/Flutter-3.2%2B-02569B?logo=flutter&logoColor=white)
-![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Android%20%7C%20Web-blue)
-![Language](https://img.shields.io/badge/Dart-3.2%2B-0175C2)
-![License](https://img.shields.io/badge/License-MIT-yellow)
+![Version](https://img.shields.io/badge/version-4.20.2-ff6b9d)
+![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+![Flutter](https://img.shields.io/badge/Flutter-3.24.5-02569B?logo=flutter&logoColor=white)
+![License](https://img.shields.io/badge/code-MIT-yellow)
 
-**中文文档**: [README.md](./README.md)
+[简体中文](./README.md) | **English**
+
+<img src="docs/images/suwan.jpg" width="820" alt="Su Wan having coffee in her dorm room">
 
 </div>
 
----
-
-## ✨ Highlights (v3.3 — Game Mode & Low-Latency Perception Upgrade)
-
-### 1. Enhanced Gaming Companionship & Low-Latency Multimodal Perception
-- **Single-Hop Multi-Frame Direct Vision (`directGameVision`)**: When the active chat model natively supports vision (e.g., DeepSeek V4.1 Flash, Doubao Seed Evolving, Xiaomi MiMo v2.6 Flash), Game and Watch modes maintain a local 3-frame DXGI in-memory ring buffer (zero cloud cost, deduplicated, 12s TTL) and attach the latest 2–3 chronological frames in a single call — cutting 3–5s of two-hop describe-then-chat latency while giving causal awareness of what just happened ([lib/domain/companion/screen_sense.dart](lib/domain/companion/screen_sense.dart), [lib/domain/companion/companion_controller.dart](lib/domain/companion/companion_controller.dart)).
-- **Fresh, App-Isolated Screen Journal**: In Game and Watch modes, screen journal context tightens to **90 seconds** (up to 4 entries) with relative timestamps (`just now` / `Xs ago`) and active-app isolation so stale windows never bleed into live match banter ([lib/domain/companion/screen_journal.dart](lib/domain/companion/screen_journal.dart)).
-- **Apex Legends Dedicated HUD State Machine (100% EAC-Safe)** ([windows/runner/native_perception.cpp](windows/runner/native_perception.cpp), [lib/domain/companion/game_state/apex_hud_tracker.dart](lib/domain/companion/game_state/apex_hud_tracker.dart)):
-  - Pure external DXGI Desktop Duplication frame analysis — **zero process memory reads, zero hooks, zero DLL injection**; automatically detects both native **16:10 (`1920×1200`)** and **16:9** (native or letterboxed) game viewports.
-  - **Sub-2ms Bottom-Left Pixel Analysis**: Accurately reads player HP%, Evo Shield tier (`white / blue / purple / red / gold`) & percentage, and knocked-down state with multi-row structural validation to prevent lobby false positives.
-  - **Hash-Gated Local WinRT Offline OCR (`en-US`, 2x Upscaled)**: Parses top-right `SQUADS LEFT / PLAYERS LEFT / KILLS / ASSISTS / DAMAGE`, kill feed (`KNOCKED DOWN / ELIMINATED`), and center banners (`YOU ARE THE APEX CHAMPIONS`, `SQUAD ELIMINATED`, `ROUND RING CLOSING`).
-  - **Instant Event Reactions (with Anti-Spam Cooldowns)**: Detects **shield broken**, **low HP (<35%)**, **knocked down**, **kills**, **damage spikes**, **final ring (≤3 squads)**, **win**, and **squad elimination**, bypassing silence timers to react immediately with structured match telemetry + recent frames.
-- **Official Read-Only Game State Integration (GSI)** ([lib/domain/companion/game_state/official_gsi_adapters.dart](lib/domain/companion/game_state/official_gsi_adapters.dart)):
-  - **League of Legends**: Polls Riot's official local read-only endpoint `https://127.0.0.1:2999/liveclientdata/allgamedata` (champion, HP%, KDA, kill/death, Dragon/Baron events).
-  - **CS2 & Dota 2**: Built-in loopback-only HTTP GSI listener (`127.0.0.1:39127`) with one-click copy of official `gamestate_integration_aigirlfriend.cfg` and live status preview right in Settings.
-
-### 2. Screenshot-Free Work Mode (`<150ms` Native Text & Offline OCR)
-- **Windows UI Automation + Clipboard + WinRT `Windows.Media.Ocr`** ([windows/runner/native_perception.cpp](windows/runner/native_perception.cpp), [lib/domain/companion/work_context_sense.dart](lib/domain/companion/work_context_sense.dart)):
-  - Reads focused editor/document text, text selections, and browser URLs directly via `IUIAutomation`, plus sequence-guarded clipboard updates;
-  - Persistent background MTA worker thread caches Windows built-in `Windows.Media.Ocr` (`zh-Hans-CN` & `en-US`) for ~100ms offline OCR fallback on custom-rendered IDEs and terminals without blocking the UI thread.
-  - **Secret Redaction & Smart Routing**: Respects `blockedApps` privacy lists and automatically scrubs API keys, JWTs, Bearer tokens, passwords, and 32+ char hex secrets; skips blurry cloud screenshots whenever clean native text is available, automatically falling back to screenshots only for visual/design apps (Photoshop, Figma, Blender, etc.) or explicit visual questions.
-
-### 3. 3D VRM Avatars, Distinct Personas & Expressive Audio-Visual Polish
-- **7 Distinct Preset Characters with Per-Character Chattiness** ([lib/data/preset_characters.dart](lib/data/preset_characters.dart)):
-  - 7 bundled, GLB-optimized offline VRM avatars (~61.1 MB total): Gentle Senpai (*Su Wan*), Cheerful Childhood Friend (*Lin Xiaoman*), Tsundere Deskmate (*Xia Ning*), Elegant Onee-san (*Shen Zhiyi*), Healing Neighbor (*Wen Nian*), Ram, and Rem — plus external `.vrm` import ([lib/data/custom_vrm_store.dart](lib/data/custom_vrm_store.dart)) and WeChat chat-log tone mimicry.
-  - Each preset has a distinct speaking style and proactive chattiness multiplier (e.g., lively neighbor *Wen Nian* `0.65`, childhood friend *Lin Xiaoman* `0.72`, composed *Shen Zhiyi* `1.15`), paired with a **10–300s proactive interval `RangeSlider`** in Settings.
-- **Natural Lip-Sync, Layered Emotions & Smooth Motion Blending**:
-  - **4-Band Speech Formant + Sibilant Lip-Sync** ([assets/web/js/lip-sync.js](assets/web/js/lip-sync.js)) separating `ou / oh / aa / ee / ih` visemes cleanly.
-  - **8 Layered Emotions with ±3% Micro-Breathing & Blush** ([assets/web/js/emotion-driver.js](assets/web/js/emotion-driver.js)), natural double-blink and gaze tracking ([assets/web/js/eye-life.js](assets/web/js/eye-life.js), [assets/web/js/presence.js](assets/web/js/presence.js)).
-  - **Quintic `smootherstep` + Equal-Power Crossfade Idle Return** ([assets/web/vrm_viewer.html](assets/web/vrm_viewer.html), [assets/web/js/gesture-library.js](assets/web/js/gesture-library.js)), head-pat / cheek-poke / high-five interactions, 8 dynamic particle backgrounds with synchronized scene lighting, and a **3D Photo Studio** PNG exporter ([lib/presentation/widgets/photo_studio_overlay.dart](lib/presentation/widgets/photo_studio_overlay.dart)).
-
-### 4. Multi-Provider Voice/LLM Pipeline, Native Ambient Audio & Memory
-- **Mix-and-Match AI Backends**: Independently choose providers for Chat, Vision, TTS, and ASR across **DeepSeek**, **Volcano Engine Ark / Doubao**, **Xiaomi MiMo**, **Alibaba DashScope (Qwen)**, **Zhipu**, or **custom OpenAI-compatible endpoints** (including local Ollama with optional empty API key) ([lib/data/llm_provider.dart](lib/data/llm_provider.dart)).
-- **Anti-Stutter Streaming TTS & Reliable Voice Input**:
-  - Clause-coalescing `SpeechFeed` + `playPcm` 650ms initial cushion & 300ms underrun re-buffering eliminates mid-sentence audio stutter ([lib/domain/voice_provider.dart](lib/domain/voice_provider.dart)); adaptive `EnergyVad` handles push-to-talk and open-mic interruption cleanly with muted-microphone diagnostics ([lib/domain/companion/voice_input.dart](lib/domain/companion/voice_input.dart)).
-  - Supports image attachments, Windows `Ctrl+V` `CF_DIB` clipboard paste, streaming cancellation (`CancelToken`), replay, regenerate, and chat search.
-- **Four Companion Modes + Study Pomodoro + Native Field-Recording Ambient Mixer**:
-  - **Chat / Work / Game / Watch** modes (each screen-aware mode offers a 3–300s capture interval slider) plus **Study Companion** Pomodoro focus timer.
-  - **Native Flutter Multi-Track Ambient Audio Mixer** ([lib/data/ambient_audio_mixer.dart](lib/data/ambient_audio_mixer.dart)): 5 bundled CC0 / Public Domain seamless stereo field recordings (Rain, Fireplace, Ocean, Cafe, Forest — `assets/web/audio/*.mp3`) played natively via `audioplayers` so audio stays alive across subpages and hidden pet/game windows, with independent volume and 60s sleep fade-out.
-- **Long-Term Memory, Closeness Milestones & Safe Local Tools**:
-  - 200-fact long-term memory with Chinese 2-gram/IDF retrieval ([lib/domain/companion/memory_service.dart](lib/domain/companion/memory_service.dart)), 5-tier closeness badges & monthly diary calendar ([lib/presentation/pages/memory_page.dart](lib/presentation/pages/memory_page.dart)), AI-generated daily routines, solar/lunar holiday awareness & keyless Open-Meteo city weather ([lib/domain/companion/world_context.dart](lib/domain/companion/world_context.dart)).
-  - Strictly allowlisted local tool execution: `set_timer`, `add_reminder`, `change_background`, `switch_mode`, `toggle_white_noise` ([lib/domain/companion/companion_tools.dart](lib/domain/companion/companion_tools.dart)).
-
-### 5. Local-First Privacy & Security
-- **Hive AES-256 Encryption + Windows DPAPI Key Custody** ([lib/data/hive_cipher_store.dart](lib/data/hive_cipher_store.dart)): All local settings, API keys, chat history, and memories are AES-256 encrypted, with the master key protected per Windows user via `CryptProtectData`.
-- **Loopback-Only Local Services**: Asset serving and GSI endpoints bind strictly to `127.0.0.1` with canonical path-traversal guards.
-- **JSON Backup & Restore**: Export/merge characters, chats, memories, and profile with all API keys stripped by default ([lib/data/backup_service.dart](lib/data/backup_service.dart)).
+> The app's interface, the characters and their default voices are in Chinese. There is no English interface yet.
 
 ---
 
-## 🚀 Local Setup & Build
+## Seven characters, seven rooms
 
-### Prerequisites
+Each character has her own personality, voice and home. The light in the room follows the time of day (day, dusk, night, late night), rain and snow follow the weather, and the room is decorated for holidays. Click something on the table and she will take a sip, write a few lines or pet the cat.
 
-| Dependency | Version | Purpose |
-| --- | --- | --- |
-| [Flutter SDK](https://docs.flutter.dev/get-started/install) | ≥ 3.2.0 (3.24.5+ recommended) | Core framework |
-| [Visual Studio 2022](https://visualstudio.microsoft.com/downloads/) | "Desktop development with C++" + Windows 10/11 SDK | Windows native bridge (DXGI, UI Automation, WinRT OCR, DPAPI) |
-| [Node.js](https://nodejs.org/) | ≥ 18 | Run `test/*.cjs` WebView JS test suite |
-| [Android Studio](https://developer.android.com/studio) | Latest stable | Build Android APK (optional) |
+| | | |
+|:---:|:---:|:---:|
+| <img src="docs/images/suwan.jpg" width="270"><br>**Su Wan** · gentle senior | <img src="docs/images/xiaoman.jpg" width="270"><br>**Lin Xiaoman** · lively childhood friend | <img src="docs/images/xianing.jpg" width="270"><br>**Xia Ning** · tsundere classmate |
+| <img src="docs/images/zhiyi.jpg" width="270"><br>**Shen Zhiyi** · poised older woman | <img src="docs/images/wennian.jpg" width="270"><br>**Wen Nian** · sweet neighbor | <img src="docs/images/ram.jpg" width="270"><br>**Ram** |
+| <img src="docs/images/rem.jpg" width="270"><br>**Rem** | | |
 
-> ⚠️ **ASCII Path Requirement**: Keep the repository under a **pure ASCII path** (e.g., `D:\ai_girlfriend`) on Windows to prevent Flutter `impellerc` shader compilation errors on non-ASCII paths.
+You can also write your own character and import your own `.vrm` avatar. Imported avatars don't come with a 3D room.
 
-### Quick Commands
+## What she can do
+
+**Keep you company**
+
+| Mode | What happens |
+|---|---|
+| Chat | Text, voice and pictures. **She does not see your screen** |
+| Work | Reads window text on your PC first and takes a screenshot only when that fails. She knows what you are busy with and tries not to interrupt |
+| Game | Watches the game with you, with dedicated rules for Apex Legends, CS2 and VALORANT |
+| Watch | Watches shows with you and talks about the plot |
+| Study | Pomodoro timer, background music and break reminders |
+
+**Talk and listen**
+
+- Hold `Ctrl` to talk, or leave the microphone open and just chat. You can interrupt her mid-sentence.
+- Each of the seven characters has her own voice, with a few recordings to choose from.
+- Lips, expressions and gestures follow what she says.
+
+**Remember you**
+
+- Long-term memory for things you told her, your preferences and your plans. Say "记住……" ("remember…") to save something on the spot. You can view, edit or delete any memory.
+- Old chats: ask what that shop you mentioned was called and she will look up the exact words.
+- Timetable and homework: use a picture, pasted text or an `.ics` file. She reminds you herself, without system notifications.
+- Mood, closeness and a daily routine: she gets sleepy, happy and sometimes a little grumpy.
+
+**Set the mood**
+
+- Five ambient sounds: rain on the window, fireplace, ocean, café and forest, with volume control and a sleep timer.
+- Enter your city and the weather outside her window, including its sound, follows the real weather.
+- Mini window, transparent desktop pet, full screen and a photo studio.
+
+## Getting started
+
+There is no 4.x installer at the moment, so you need to build the app yourself. Version 2.5 under [Releases](https://github.com/chengfang77777-cell/ai-girlfriend/releases) is old and lacks most of the features above.
+
+**You need**
+
+- Windows 10 or 11 with the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (included in Windows 11)
+- [Flutter 3.24.5](https://docs.flutter.dev/release/archive)
+- Visual Studio 2022 with the "Desktop development with C++" workload
+- A project path with **only ASCII characters and no spaces**
+
+**Build**
 
 ```powershell
-# 1. Install dependencies & run static analysis
+git clone https://github.com/chengfang77777-cell/ai-girlfriend.git
+cd ai-girlfriend
+Copy-Item lib\core\secrets.dart.template lib\core\secrets.dart
 flutter pub get
-flutter analyze lib test
-
-# 2. Run all Dart / Widget unit tests (421 tests)
-flutter test --reporter=compact
-
-# 3. Run all WebView JS unit tests (108 tests)
-node --test test\*.cjs
-
-# 4. Run on Windows desktop
-flutter run -d windows
-
-# 5. Build release binaries
 flutter build windows --release
-# Output: build/windows/x64/runner/Release/ai_girlfriend.exe
-
-flutter build apk --release --split-per-abi
 ```
 
-> 🔑 **API Key Configuration**: All API keys are configured directly inside the app (**Settings** page) and encrypted locally via Hive AES-256 + Windows DPAPI. No source edits or hardcoded keys are required (`lib/core/secrets.dart` is optional and `.gitignore`-excluded).
+`secrets.dart` is only a placeholder the build needs. Leave it as it is and enter your keys in the app.
 
----
+The app is at `build\windows\x64\runner\Release\ai_girlfriend.exe`.
 
-## 📁 Project Structure
+**First launch**
 
-```text
+Open 设置 (Settings), choose a model and enter an API key for each of 语言 (language), 识图 (vision), 语音 (voice) and 语音输入 (speech input), then click 测试连接 (Test connection). Each can use a different provider, and one provider is enough to start chatting.
+
+## Supported models
+
+| Used for | Providers |
+|---|---|
+| Language and vision | Alibaba Cloud Model Studio (Qwen, DeepSeek, Kimi), Volcengine Ark (Doubao, DeepSeek, Kimi), Xiaomi MiMo, the official DeepSeek API, and any OpenAI-compatible endpoint such as a local Ollama |
+| Voice | Qwen, Doubao, Xiaomi MiMo |
+| Speech input | Qwen, Paraformer, Doubao, Xiaomi MiMo |
+
+The default option, 自动 (Auto), uses free quota first and switches to the next model when it runs out.
+
+> [!IMPORTANT]
+> The free-quota table in the app was checked against **the author's own account**. It does not sync with the providers, and your account is probably different. To avoid charges, rely on your provider's console, turn on "stop when free quota is used up" in Model Studio, and pick models by hand in Settings. Volcengine charges you as soon as the free quota is gone.
+
+## Shortcuts
+
+| Key | Action |
+|---|---|
+| Hold `Ctrl` | Talk; release to send. In Game mode only the right `Ctrl` works, because the left one is often crouch. You can change the key in Settings |
+| `Ctrl + M` | Microphone on or off |
+| `Ctrl + J` | Collapse or expand the chat |
+| `Ctrl + F` | Search the chat |
+| `Ctrl + R` | Regenerate the last reply |
+| `Ctrl + K` | Switch character |
+| `Ctrl + ,` | Settings |
+| `F11` | Full screen |
+
+## Privacy
+
+- **She sees your screen only after you start Work, Game or Watch mode.** When a picture is needed, the screenshot goes to the model provider you chose. You can list apps she must not look at.
+- Chat text, voice and pictures you send go to the providers you chose, to generate replies. This project has no server of its own.
+- Chats, memories and API keys are stored encrypted on your PC. The key is protected by your Windows account, so the data can't be opened on another PC or account. Backups leave out API keys by default.
+- Game mode uses only screenshots and the read-only interfaces the games provide. It does not read game memory or inject anything. Game rules can change, so decide for yourself whether to use it.
+
+## Development
+
+```
 lib/
-├── main.dart                           # Entry point & encrypted Hive initialization
-├── core/                               # Constants, theme, emotion mapping, backgrounds
-├── data/                               # LLM/TTS/ASR APIs, ApiKeys, HiveCipherStore, AmbientAudioMixer, DesktopBridge
-├── domain/
-│   ├── companion/                      # CompanionController, ScreenSense, ScreenJournal, WorkContextSense,
-│   │   ├── game_state/                 # ApexHudTracker, LolLiveClientAdapter, ValveGsiServer, GameStateService
-│   │   └── ...                         # ProactivePolicy, MemoryService, MoodService, DailyLife, WorldContext, Tools
-│   └── ...                             # Riverpod providers (character, chat, voice, background)
-├── models/                             # Character, Message, CharacterNames
-└── presentation/
-    ├── pages/                          # Splash, Home, Character List/Create, Memory, Settings
-    └── widgets/                        # 3D AvatarDisplay, AmbientNoisePanel, PhotoStudioOverlay, StudyPanel, ModelKeyCard
-
-windows/runner/
-├── desktop_bridge.h / .cpp             # DXGI capture, WinMM mic, DPAPI, tray, pet window, clipboard
-└── native_perception.h / .cpp          # IUIAutomation, WinRT Windows.Media.Ocr worker, EAC-safe Apex HUD analyzer
-
+  data/           model APIs, speech, storage, backup
+  domain/         companion logic, memory, proactive talk, game state
+  presentation/   interface
 assets/
-├── models/                             # 7 optimized offline VRM models (*.vrm)
-├── animations/                         # 10 VRMA motion clips (*.vrma)
-├── web/                                # three.js / three-vrm viewer, lip-sync, emotion-driver, gesture-library
-└── web/audio/                          # 5 seamless CC0/Public Domain stereo ambient loops (*.mp3)
+  web/            VRM avatar page (three.js + three-vrm)
+  scenes/         models, baked light and motions for the seven rooms
+  models/         character models (sources in CREDITS.md)
+windows/runner/   screen capture, window text, offline OCR, voice detection
+tool/             Blender scripts for rooms and motions, checks and probes
+test/             automated tests
 ```
 
----
+```powershell
+flutter analyze
+flutter test
+Get-ChildItem test\*.cjs | ForEach-Object { node $_.FullName }
+```
 
-## 📦 Bundled Assets & Credits
+The front-end script tests need Node.js 18 or later. [log.md](./log.md) (in Chinese) records what changed in each version and why. Some scripts in `tool/` contain paths from the author's PC, so edit them before use.
 
-### VRM Models (`assets/models/`)
+## Credits and license
 
-| Model | Character | Source |
-| --- | --- | --- |
-| `senpai.vrm` | Gentle Senpai (*Su Wan*) | [VRoid Hub](https://hub.vroid.com/en) |
-| `genki.vrm` | Cheerful Childhood Friend (*Lin Xiaoman*) | [VRoid Hub](https://hub.vroid.com/en) |
-| `tsundere.vrm` | Tsundere Deskmate (*Xia Ning*) | [VRoid Hub](https://hub.vroid.com/en) |
-| `oneesan.vrm` | Elegant Onee-san (*Shen Zhiyi*) | [VRoid Hub](https://hub.vroid.com/en) |
-| `iyashi.vrm` | Healing Neighbor (*Wen Nian*) | [VRoid Hub](https://hub.vroid.com/en) |
-| `ram.vrm` | Ram | [VRoid Hub](https://hub.vroid.com/en) |
-| `rem.vrm` | Rem | [VRoid Hub](https://hub.vroid.com/en) |
+The code is under the [MIT License](./LICENSE). **Models, motions and audio are not covered by MIT** and have their own terms:
 
-### VRMA Animations & Ambient Audio
-- **VRMA Clips (`assets/animations/`)**: 10 motion clips from [Mixamo](https://www.mixamo.com/).
-- **Ambient Field Recordings (`assets/web/audio/`)**: 5 seamless stereo MP3 loops (`rain.mp3`, `fireplace.mp3`, `ocean.mp3`, `cafe.mp3`, `forest.mp3`) derived from CC0 / Public Domain recordings curated by Moodist (Pixabay/CC0) and Blanket (Public Domain/CC0).
+- The original models of **Su Wan, Ram and Rem** are by [Mijuuri](https://hub.vroid.com/en/users/51182197). This project changed their clothes and textures. You must credit the author if you redistribute them.
+- **Lin Xiaoman and Xia Ning** are based on pixiv's official VRoid sample models. **Shen Zhiyi and Wen Nian** were made in VRoid Studio.
+- Some motions come from Mixamo. Ambient sounds come from Freesound, Blanket and Moodist.
+- Full lists, in Chinese: [character models](./assets/models/CREDITS.md) and [ambient sounds](./assets/ambience/CREDITS.md).
 
-### Open-Source Frameworks & Services
-- [Flutter](https://flutter.dev/), [Riverpod](https://riverpod.dev/), [Hive](https://docs.hivedb.dev/), [three.js](https://threejs.org/), [@pixiv/three-vrm](https://github.com/pixiv/three-vrm), [audioplayers](https://pub.dev/packages/audioplayers), [shelf](https://pub.dev/packages/shelf)
-- Supported AI platforms: DeepSeek, Volcano Engine Ark / Doubao, Xiaomi MiMo, Alibaba DashScope (Qwen), Zhipu, and OpenAI-compatible local servers (Ollama / LM Studio)
+Ram and Rem are characters from *Re:ZERO -Starting Life in Another World-* and belong to their rights holders. This is an unofficial fan project with no connection to them. Their voices here are original designs, and no voice actor recordings were used.
 
----
-
-## 📄 License
-
-Code in this repository is licensed under the [MIT License](./LICENSE).
-
-**Asset Licensing Note**: Bundled VRM models and VRMA animations belong to their respective creators on VRoid Hub and Mixamo and are **not** covered by the MIT license. Please review and comply with each asset platform's terms before commercial use.
-
----
-
-## 📬 Contact
-
-- Repository: [https://github.com/chengfang77777-cell/ai-girlfriend](https://github.com/chengfang77777-cell/ai-girlfriend)
-- Issues & PRs: [Issue Tracker](https://github.com/chengfang77777-cell/ai-girlfriend/issues)
+Built with Flutter, Riverpod, Hive, three.js, @pixiv/three-vrm, Silero VAD, ONNX Runtime and Open-Meteo.

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import '../../data/storage_service.dart';
+import '../../models/character_names.dart';
 import '../../models/message.dart';
 
 /// 她记得的关于你的一件事。
@@ -28,12 +29,13 @@ class MemoryFact {
   /// 你亲口让她记的、或者你在设置里改过的：整理记忆时不会被删掉或改写
   final bool pinned;
 
-  MemoryFact copyWith({String? text, String? category, bool? pinned}) =>
+  MemoryFact copyWith(
+          {String? text, String? category, bool? pinned, int? createdMs}) =>
       MemoryFact(
         id: id,
         text: text ?? this.text,
         category: category ?? this.category,
-        createdMs: createdMs,
+        createdMs: createdMs ?? this.createdMs,
         pinned: pinned ?? this.pinned,
       );
 
@@ -78,6 +80,17 @@ class MemoryCategories {
   static const other = '其他';
 
   static const all = [basic, preference, habit, people, ongoing, other];
+
+  static final _basic = RegExp(r'^(?:我|本人)?(?:的)?(?:名字|叫|姓|今年|属|身高|体重|血型|星座|生日|家在|老家|住在?|住的|来自'
+      r'|在读|读大|上大|是.{0,8}(?:人|学生|专业|老师|程序员|工程师)|学的?是?.{0,8}专业|专业|学校|工作是|职业)|大[一二三四]|研[一二三]');
+  static final _preference = RegExp(r'喜欢|最爱|爱吃|爱喝|爱看|爱听|爱玩|不吃|不喝|讨厌|受不了|过敏|忌口|口味|偏爱|吃不了|喝不了|怕(?:辣|黑|冷|热|吵)');
+
+  /// 你说“记住我不吃香菜”时没说是哪一类：按字面分一下，分不出的是“其他”。
+  static String guess(String text) => _preference.hasMatch(text)
+      ? preference
+      : _basic.hasMatch(text)
+          ? basic
+          : other;
 
   static String normalize(Object? value) =>
       value is String && all.contains(value.trim()) ? value.trim() : other;
@@ -270,6 +283,9 @@ class CompanionMemory {
       };
 }
 
+/// 别的角色知道的一件事：[from] 是记着它的角色。
+typedef SharedFact = ({MemoryFact fact, String from});
+
 /// 把一段提示词交给模型、拿回 JSON 文本。由调用方接到当前的对话模型上。
 typedef JsonCompleter = Future<String> Function(String system, String user);
 
@@ -285,6 +301,13 @@ class MemoryService {
   final StorageService _storage;
   final DateTime Function() _clock;
   final Set<String> _running = {};
+
+  /// 上一次整理失败的时间：隔 [retryAfter] 再试，别每说一句话都白问一次模型
+  final Map<String, DateTime> _failedAt = {};
+  static const retryAfter = Duration(minutes: 5);
+
+  /// 清除过几次（见 [maybeConsolidate]）
+  final Map<String, int> _clears = {};
   int _serial = 0;
 
   /// 攒够多少条未整理的消息才整理一次
@@ -310,8 +333,10 @@ class MemoryService {
   Future<void> _save(String characterId, CompanionMemory memory) =>
       _storage.setSetting(_key(characterId), memory.toMap());
 
-  Future<void> clear(String characterId) =>
-      _storage.setSetting(_key(characterId), const <String, Object>{});
+  Future<void> clear(String characterId) {
+    _clears.update(characterId, (n) => n + 1, ifAbsent: () => 1);
+    return _storage.setSetting(_key(characterId), const <String, Object>{});
+  }
 
   String _newId(String prefix) =>
       '$prefix${_clock().millisecondsSinceEpoch}_${_serial++}';
@@ -327,6 +352,97 @@ class MemoryService {
   /// 比较两句话是不是同一件事时用：去掉标点和空白。
   static String _plain(String text) =>
       text.replaceAll(RegExp(r'[\s，。！？、,.!?~～…“”"：:；;]'), '');
+
+  // ---------------------------------------------------------------- 角色之间共用的
+
+  static const _shareKey = 'companion_share_profile';
+
+  /// 你的基本情况和喜好，告诉一个角色，别的角色也知道。只共用这两类，聊过什么各记各的。
+  bool get sharing => _storage.getSetting<dynamic>(_shareKey) != false;
+  Future<void> setSharing(bool on) => _storage.setSetting(_shareKey, on);
+
+  /// 只有这两类会共用
+  static const sharedCategories = {
+    MemoryCategories.basic,
+    MemoryCategories.preference
+  };
+  static const _maxShared = 60;
+
+  /// 说的是你和某个角色之间的事：别的角色不该知道。
+  static final _between =
+      RegExp(r'[你她]|女友|女朋友|对象|情侣|恋爱|恋人|在一起|表白|暧昧|亲密|吃醋');
+
+  /// 以前说“记住……”记下的都在“其他”里：按字面看是基本情况、喜好的也算
+  static bool _shareable(MemoryFact fact) =>
+      sharedCategories.contains(fact.category) ||
+      fact.category == MemoryCategories.other &&
+          sharedCategories.contains(MemoryCategories.guess(fact.text));
+
+  List<String> _characterIds() =>
+      [for (final character in _storage.getAllCharacters()) character.id];
+
+  /// 别的角色知道、[characterId] 自己没记过的那些事，新的在前。
+  /// 只在用的时候现取，不会抄一份过去：在哪边改了、删了，这边马上跟着变。
+  List<SharedFact> sharedFacts(String characterId) {
+    if (!sharing) return const [];
+    try {
+      final characters = _storage.getAllCharacters();
+      final names = {
+        for (final character in characters) ...[
+          character.name.trim(),
+          ...CharacterNames.callsOf(character)
+        ]
+      }..removeWhere((name) => name.length < 2);
+      final seen = {
+        for (final fact in load(characterId).facts) _plain(fact.text)
+      };
+      final all = <SharedFact>[
+        for (final character in characters)
+          if (character.id != characterId)
+            for (final fact in load(character.id).facts)
+              if (_shareable(fact) &&
+                  !_between.hasMatch(fact.text) &&
+                  !names.any(fact.text.contains))
+                (fact: fact, from: character.id),
+      ]..sort((a, b) => b.fact.createdMs.compareTo(a.fact.createdMs));
+      return [
+        for (final item in all)
+          if (seen.add(_plain(item.fact.text))) item
+      ].take(_maxShared).toList();
+    } catch (error) {
+      debugPrint('[Memory] shared facts unavailable: $error');
+      return const [];
+    }
+  }
+
+  /// 你改了、删了一件共用的事：别的角色记着一模一样的，也跟着改、跟着删。
+  Future<void> _changeElsewhere(
+      String characterId, MemoryFact? old, String? text) async {
+    if (old == null ||
+        !sharing ||
+        !_shareable(old) ||
+        text != null && _plain(text) == _plain(old.text)) {
+      return;
+    }
+    final plain = _plain(old.text);
+    for (final id in _characterIds()) {
+      if (id == characterId) continue;
+      final memory = load(id);
+      bool same(MemoryFact fact) =>
+          _shareable(fact) && _plain(fact.text) == plain;
+      if (!memory.facts.any(same)) continue;
+      await _save(
+          id,
+          memory.copyWith(facts: [
+            for (final fact in memory.facts)
+              if (!same(fact))
+                fact
+              else if (text != null)
+                fact.copyWith(
+                    text: text, createdMs: _clock().millisecondsSinceEpoch)
+          ]));
+    }
+  }
 
   // ---------------------------------------------------------------- 看和改
 
@@ -371,6 +487,10 @@ class MemoryService {
     final memory = load(characterId);
     final clean = text?.trim();
     if (clean != null && clean.isEmpty) return deleteFact(characterId, id);
+    final old = memory.facts.where((fact) => fact.id == id).firstOrNull;
+    // 说法变了，记下的时间也跟着变：和别处旧的说法对不上时，以新的为准
+    final changed =
+        old != null && clean != null && _plain(clean) != _plain(old.text);
     await _save(
         characterId,
         memory.copyWith(facts: [
@@ -380,9 +500,12 @@ class MemoryService {
                     text: clean,
                     category:
                         category == null ? null : MemoryCategories.normalize(category),
+                    createdMs:
+                        changed ? _clock().millisecondsSinceEpoch : null,
                     pinned: true)
                 : fact,
         ]));
+    if (changed) await _changeElsewhere(characterId, old, clean);
   }
 
   Future<void> deleteFact(String characterId, String id) async {
@@ -392,6 +515,8 @@ class MemoryService {
           for (final fact in memory.facts)
             if (fact.id != id) fact,
         ]));
+    await _changeElsewhere(characterId,
+        memory.facts.where((fact) => fact.id == id).firstOrNull, null);
   }
 
   Future<void> updateSummary(String characterId, String summary) async {
@@ -517,7 +642,7 @@ class MemoryService {
       ..writeln()
       ..writeln('从“我说”的这句话里找出将来要发生在我身上、到时候值得关心一句或问问结果的事'
           '（面试、考试、出差、旅行、约会、看病、体检、比赛、演出、搬家、交付、答辩、见重要的人这类）。')
-      ..writeln('不算：已经发生过的事；每天都做的日常（吃饭、睡觉、上班、下班）；没说哪天的；只是随口的设想。')
+      ..writeln('不算：要交的作业、报告、论文（另外记着）；已经发生过的事；每天都做的日常（吃饭、睡觉、上班、下班）；没说哪天的；只是随口的设想。')
       ..writeln('只输出 JSON：{"events": [{"what": "不超过12个字，说清是什么事", '
           '"date": "YYYY-MM-DD", "part": "morning / afternoon / evening，没说就留空"}]}')
       ..writeln('没有就输出 {"events": []}。日期要换算成具体的年月日。');
@@ -821,7 +946,14 @@ class MemoryService {
   /// 渲染成提示词片段；没有记忆时返回空串。
   String render(String characterId, {String query = '', int maxRecall = 16}) {
     final memory = load(characterId);
-    if (memory.summary.isEmpty && memory.facts.isEmpty && memory.diary.isEmpty) {
+    final shared = selectFactsForPrompt(
+        [for (final item in sharedFacts(characterId)) item.fact],
+        query: query,
+        maxRecall: 8);
+    if (memory.summary.isEmpty &&
+        memory.facts.isEmpty &&
+        memory.diary.isEmpty &&
+        shared.isEmpty) {
       return '';
     }
     final buffer = StringBuffer('=== 你记得的事（长期记忆）===\n');
@@ -851,6 +983,16 @@ class MemoryService {
         }
       }
     }
+    if (shared.isNotEmpty) {
+      buffer.writeln('我的基本情况和喜好，你也知道（不是我在你们的聊天里说的，别说“你上次跟我说过”）：');
+      for (final fact in shared) {
+        buffer.writeln('- ${fact.text}'
+            '${fact.createdMs > 0 ? '（${_monthDay(fact.createdMs)}记下）' : ''}');
+      }
+      if (memory.facts.isNotEmpty) {
+        buffer.writeln('和上面对不上的，以记下日期晚的为准。');
+      }
+    }
     if (memory.diary.isNotEmpty) {
       final days = memory.diary.keys.toList()..sort();
       final recent = days.length > 5 ? days.sublist(days.length - 5) : days;
@@ -873,10 +1015,14 @@ class MemoryService {
         .toList();
     if (fresh.length < batchThreshold) return const [];
     final batch = fresh.sublist(0, fresh.length - keepRecent);
-    return batch.length > 80 ? batch.sublist(batch.length - 80) : batch;
+    // 攒得太多（之前一直没连上网）时先整理最早的，剩下的下一轮接着来
+    return batch.length > 80 ? batch.sublist(0, 80) : batch;
   }
 
   /// 需要时整理一次记忆。返回 true 表示记忆有更新。
+  ///
+  /// 只让模型写“新增、改动、删除了哪几条”，没提到的一律原样留着。原来是让它把全部
+  /// 事实重写一遍：聊得久了写不下，整理从此每次都失败；写得下时它也会顺手丢掉一批。
   Future<bool> maybeConsolidate({
     required String characterId,
     required String characterName,
@@ -885,13 +1031,21 @@ class MemoryService {
     String screenDigest = '',
   }) async {
     if (_running.contains(characterId)) return false;
+    final failedAt = _failedAt[characterId];
+    if (failedAt != null && _clock().difference(failedAt) < retryAfter) {
+      return false;
+    }
     final batch = pendingBatch(characterId, messages);
     if (batch.isEmpty) return false;
     _running.add(characterId);
+    final clears = _clears[characterId] ?? 0;
+    var done = false;
     try {
       final memory = load(characterId);
       final pinned = memory.facts.where((fact) => fact.pinned).toList();
       final auto = memory.facts.where((fact) => !fact.pinned).toList();
+      final day = dateKey(batch.last.timestamp);
+      final written = memory.diary[day] ?? '';
       final transcript = batch.map((m) {
         final text = m.content.length > 200
             ? '${m.content.substring(0, 200)}…'
@@ -900,15 +1054,20 @@ class MemoryService {
       }).join('\n');
       final user = StringBuffer()
         ..writeln('已有的长期记忆摘要：${memory.summary.isEmpty ? '（还没有）' : memory.summary}')
-        ..writeln('已知的关于我的事实：${auto.isEmpty ? '（还没有）' : auto.map((f) => '[${f.category}] ${f.text}').join('；')}');
+        ..writeln('已知的关于我的事实：${auto.isEmpty ? '（还没有）' : ''}');
+      for (var i = 0; i < auto.length; i++) {
+        user.writeln('${i + 1}. [${auto[i].category}] ${auto[i].text}');
+      }
       if (pinned.isNotEmpty) {
-        user.writeln(
-            '我亲口让$characterName记住的（已经单独存好，不要写进 facts，也不要写和它们重复的）：'
+        user.writeln('我亲口让$characterName记住的（已经单独存好，不要再写和它们重复的）：'
             '${pinned.map((f) => f.text).join('；')}');
+      }
+      if (written.isNotEmpty) {
+        user.writeln('这一天（$day）已经写过的日记：$written');
       }
       user
         ..writeln()
-        ..writeln('下面是我和$characterName之间新增的对话：')
+        ..writeln('下面是我和$characterName之间新增的对话（$day）：')
         ..writeln(transcript);
       if (screenDigest.trim().isNotEmpty) {
         user
@@ -920,91 +1079,151 @@ class MemoryService {
         ..writeln()
         ..writeln('请更新记忆，只输出 JSON：')
         ..writeln('{"summary": "不超过300字：两个人的关系进展、最近在聊的事、我最近的状态",')
-        ..writeln(' "facts": [{"text": "关于我的一条稳定事实，不超过30字", '
+        ..writeln(' "add": [{"text": "新知道的一条关于我的稳定事实，不超过30字", '
             '"category": "${MemoryCategories.all.join(' / ')} 里选一个"}],')
-        ..writeln(' "diary": "用$characterName的口吻写一句今天的日记，不超过60字"}')
-        ..writeln('facts 最多$maxAutoFacts条：喜好、习惯、长期在做的事、重要的人、基本情况；'
-            '合并重复的，去掉过时的；没变的照原样保留。')
-        ..writeln('屏幕上一时看到的东西不算事实：游戏比分、余额、开着哪些窗口、画面卡顿、正在看的某个视频，'
-            '这些不要写进 facts，已有的这类也删掉；summary 里也只概括在做什么，不记这些细节。');
+        ..writeln(' "update": [{"n": 3, "text": "第 3 条现在变成了什么样", "category": "同上"}],')
+        ..writeln(' "remove": [5],')
+        ..writeln(' "diary": "用$characterName的口吻写一句这一天的日记，不超过60字'
+            '${written.isEmpty ? '' : '；把已经写过的那句也揉进去'}"}')
+        ..writeln('事实只写有变化的：没变的不用写，会原样留着。'
+            '和已有的说的是同一件事就用 update，别再 add 一条；'
+            'remove 只用在这次对话说明它已经不对了、或者和另一条重复的时候，拿不准就别删。没有就给空数组。')
+        ..writeln('事实是喜好、习惯、长期在做的事、重要的人、基本情况。'
+            '屏幕上一时看到的东西不算事实：游戏比分、余额、开着哪些窗口、画面卡顿、正在看的某个视频，'
+            '这些不要写进事实，已有的这类用 remove 去掉；summary 里也只概括在做什么，不记这些细节。');
 
       final raw = await complete(
           '你在帮一个陪伴角色整理她的长期记忆。忠实于对话内容，不要编造没有出现过的事。只输出 JSON。',
           user.toString());
       final parsed = _parseJson(raw);
-      if (parsed == null) return false;
+      if (parsed == null ||
+          !const ['summary', 'add', 'update', 'remove', 'diary']
+              .any(parsed.containsKey)) {
+        return false;
+      }
+      // 整理期间你点了“清除长期记忆”：别把旧的又写回来
+      if ((_clears[characterId] ?? 0) != clears) return false;
 
-      final summary = parsed['summary'];
-      final facts = parsed['facts'];
+      // 整理期间你可能又让她记了、删了、改了几条：以存盘的最新一份为准
+      final latest = load(characterId);
       final diaryLine = parsed['diary'];
-      final diary = Map<String, String>.of(memory.diary);
+      final diary = Map<String, String>.of(latest.diary);
       if (diaryLine is String && diaryLine.trim().isNotEmpty) {
-        diary[dateKey(_clock())] = diaryLine.trim();
+        diary[day] = diaryLine.trim();
         final days = diary.keys.toList()..sort();
-        for (final day in days.take(
+        for (final old in days.take(
             days.length > _maxDiaryDays ? days.length - _maxDiaryDays : 0)) {
-          diary.remove(day);
+          diary.remove(old);
         }
       }
-      // 整理期间你可能又让她记了新的事：以存盘的最新一份为准，只换掉模型整理的那部分
-      final latest = load(characterId);
+      final summary = parsed['summary'];
       await _save(
           characterId,
           latest.copyWith(
-            summary: summary is String && summary.trim().isNotEmpty
+            // 你在这期间自己改过摘要的话，留你改的
+            summary: summary is String &&
+                    summary.trim().isNotEmpty &&
+                    latest.summary == memory.summary
                 ? summary.trim()
-                : memory.summary,
-            facts: facts is List
-                ? [
-                    ..._mergeFacts(auto, facts,
-                        latest.facts.where((fact) => fact.pinned).toList()),
-                    ...latest.facts.where((fact) => fact.pinned),
-                  ]
-                : latest.facts,
+                : latest.summary,
+            facts: _applyChanges(latest.facts, auto, parsed),
             diary: diary,
             cursorMs: batch.last.timestamp.millisecondsSinceEpoch,
           ));
-      return true;
+      return done = true;
     } catch (error) {
       debugPrint('[Memory] consolidate failed: $error');
       return false;
     } finally {
       _running.remove(characterId);
+      if (done) {
+        _failedAt.remove(characterId);
+      } else {
+        _failedAt[characterId] = _clock();
+      }
     }
   }
 
-  /// 把模型整理出的事实和原来的对上：文字没变的保留原来的记下时间，新的记成现在。
-  List<MemoryFact> _mergeFacts(
-      List<MemoryFact> before, List<dynamic> raw, List<MemoryFact> pinned) {
+  /// 把模型给的改动落到 [facts] 上。[numbered] 是给它看时编了号的那几条。
+  List<MemoryFact> _applyChanges(List<MemoryFact> facts,
+      List<MemoryFact> numbered, Map<String, dynamic> parsed) {
     final now = _clock().millisecondsSinceEpoch;
-    final old = {for (final fact in before) _plain(fact.text): fact};
-    final taken = {for (final fact in pinned) _plain(fact.text)};
-    final result = <MemoryFact>[];
-    for (final item in raw) {
-      String? text;
-      Object? category;
-      if (item is String) {
-        text = item;
-      } else if (item is Map) {
-        text = item['text'] is String ? item['text'] as String : null;
-        category = item['category'];
-      }
-      final clean = text?.trim() ?? '';
-      if (clean.isEmpty) continue;
-      final plain = _plain(clean);
-      if (!taken.add(plain)) continue;
-      final previous = old[plain];
-      result.add(MemoryFact(
-        id: previous?.id ?? _newId('f'),
-        text: clean,
-        category: category == null && previous != null
-            ? previous.category
-            : MemoryCategories.normalize(category),
-        createdMs: previous?.createdMs ?? now,
-      ));
-      if (result.length >= maxAutoFacts) break;
+    List<dynamic> listOf(String key) =>
+        parsed[key] is List ? parsed[key] as List : const [];
+    MemoryFact? numberedFact(Object? n) {
+      final at = n is num ? n.toInt() : int.tryParse('$n');
+      return at == null || at < 1 || at > numbered.length
+          ? null
+          : numbered[at - 1];
     }
-    return result;
+
+    ({String text, Object? category})? read(Object? item) {
+      final text = item is String ? item : (item is Map ? item['text'] : null);
+      if (text is! String || text.trim().isEmpty) return null;
+      return (
+        text: text.trim(),
+        category: item is Map ? item['category'] : null
+      );
+    }
+
+    // 一次最多删四分之一：模型偶尔会把一大片都当成过时的
+    final limit = math.max(3, numbered.length ~/ 4);
+    final removed = {
+      for (final n in listOf('remove').take(limit))
+        if (numberedFact(n) case final fact?) fact.id,
+    };
+    final updated = <String, ({String text, Object? category})>{};
+    for (final item in listOf('update')) {
+      final fact = item is Map ? numberedFact(item['n']) : null;
+      final change = read(item);
+      if (fact != null && change != null) updated[fact.id] = change;
+    }
+
+    final result = <MemoryFact>[];
+    final taken = {
+      for (final fact in facts)
+        if (fact.pinned) _plain(fact.text)
+    };
+    for (final fact in facts) {
+      if (fact.pinned) {
+        result.add(fact);
+        continue;
+      }
+      if (removed.contains(fact.id)) continue;
+      final change = updated[fact.id];
+      final next = change == null || _plain(change.text) == _plain(fact.text)
+          ? fact
+          : MemoryFact(
+              id: fact.id,
+              text: change.text,
+              category: change.category == null
+                  ? fact.category
+                  : MemoryCategories.normalize(change.category),
+              createdMs: now,
+            );
+      if (taken.add(_plain(next.text))) result.add(next);
+    }
+    for (final item in listOf('add')) {
+      final added = read(item);
+      if (added == null || !taken.add(_plain(added.text))) continue;
+      result.add(MemoryFact(
+        id: _newId('f'),
+        text: added.text,
+        category: MemoryCategories.normalize(added.category),
+        createdMs: now,
+      ));
+    }
+    // 太多时挤掉她自己整理的里面最早的
+    final auto = result.where((fact) => !fact.pinned).toList()
+      ..sort((a, b) => a.createdMs.compareTo(b.createdMs));
+    final extra = {
+      for (final fact in auto.take(math.max(0, auto.length - maxAutoFacts)))
+        fact.id
+    };
+    return [
+      for (final fact in result)
+        if (!extra.contains(fact.id)) fact
+    ];
   }
 
   static Map<String, dynamic>? _parseJson(String raw) {

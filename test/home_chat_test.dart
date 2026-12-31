@@ -11,6 +11,7 @@ import 'package:ai_girlfriend/models/character.dart';
 import 'package:ai_girlfriend/models/message.dart';
 import 'package:ai_girlfriend/presentation/pages/home_page.dart';
 import 'package:ai_girlfriend/presentation/widgets/chat_bubble.dart';
+import 'package:ai_girlfriend/presentation/widgets/study_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -136,6 +137,69 @@ void main() {
     expect(storage.messages.map((m) => m.role), ['user', 'assistant']);
     expect(storage.messages.last.emotion, 'happy');
     expect(tester.takeException(), isNull);
+    await unmount(tester);
+  });
+
+  testWidgets('她答应的事真的去做：提醒设上；看屏幕的模式要你自己点开始', (tester) async {
+    var tool = <String, Object>{};
+    respond = () async => http.StreamedResponse(
+        Stream.fromIterable([
+          _chunk(jsonEncode({
+            'emotion': 'neutral',
+            'action': 'nod',
+            'reply': '好。',
+            'tool': tool,
+          })),
+          'data: [DONE]\n\n',
+        ].map(utf8.encode)),
+        200);
+    await mount(tester);
+    tool = {
+      'name': 'set_timer',
+      'args': {'minutes': 10, 'label': '关火'}
+    };
+    await send(tester, '十分钟后叫我关火');
+    await settle(tester);
+    expect(find.text('10 分钟后叫你：关火'), findsOneWidget);
+    expect(storage.values['companion_reminders_v1'], hasLength(1));
+    await tester.tap(find.text('撤销'));
+    await settle(tester);
+    expect(storage.values['companion_reminders_v1'], isEmpty);
+
+    tool = {
+      'name': 'switch_mode',
+      'args': {'mode': 'study'}
+    };
+    await send(tester, '陪我学习');
+    await settle(tester);
+    expect(find.byType(StudyPanel), findsOneWidget,
+        reason: '原来回复还没收尾，切换被挡掉了');
+    await unmount(tester);
+  });
+
+  testWidgets('让她切到工作陪伴：弹出按钮，不会自己开始看屏幕', (tester) async {
+    respond = () async => http.StreamedResponse(
+        Stream.fromIterable([
+          _chunk(jsonEncode({
+            'emotion': 'neutral',
+            'action': 'nod',
+            'reply': '点一下开始就行。',
+            'tool': {
+              'name': 'switch_mode',
+              'args': {'mode': 'work'}
+            },
+          })),
+          'data: [DONE]\n\n',
+        ].map(utf8.encode)),
+        200);
+    await mount(tester);
+    await send(tester, '切到工作陪伴');
+    await settle(tester);
+    expect(find.text('工作陪伴会看你的屏幕'), findsOneWidget);
+    expect(find.text('开始'), findsOneWidget);
+    final container = ProviderScope.containerOf(
+        tester.element(find.byType(HomePage)));
+    expect(container.read(companionControllerProvider).watchingScreen, isFalse);
     await unmount(tester);
   });
 

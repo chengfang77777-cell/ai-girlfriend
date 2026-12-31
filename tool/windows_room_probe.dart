@@ -9,6 +9,9 @@
 //
 //   flutter run --release -d windows -t tool/windows_room_probe.dart
 //
+// PROBE_REST=1: only minimize and restore the window, and compare memory before, while
+// hidden and after (the page lets go of the room and of her textures while hidden).
+//
 // Result: <Documents>/windows-room-probe.log, exit code 0 on PASS.
 // Pictures of the page: <Documents>/windows-room-probe-<name>.png
 import 'dart:async';
@@ -153,7 +156,7 @@ Write-Output "cpu=$cpu gpu=$gpu nvutil=$nvu nvpower=$nvp"
 
 // Private memory of the process tree, in MB.
 const _memoryScript = r'''
-param([int]$RootPid)
+param([int]$RootPid, [switch]$Detail)
 $all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name
 $ids = New-Object System.Collections.Generic.HashSet[int]
 [void]$ids.Add($RootPid)
@@ -163,8 +166,18 @@ do {
     if ($p.Name -ne 'powershell.exe' -and $p.Name -ne 'conhost.exe' -and $ids.Contains([int]$p.ParentProcessId) -and $ids.Add([int]$p.ProcessId)) { $added = $true }
   }
 } while ($added)
-$sum = 0
-foreach ($id in $ids) { $q = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($q) { $sum += $q.PrivateMemorySize64 } }
+$sum = 0; $parts = @()
+foreach ($id in $ids) { $q = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($q) { $sum += $q.PrivateMemorySize64; if ($q.PrivateMemorySize64 -gt 60MB) { $parts += [math]::Round($q.PrivateMemorySize64 / 1MB) } } }
+if ($Detail) {
+  $card = 0.0
+  try {
+    foreach ($c in (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction Stop).CounterSamples) {
+      if ($c.InstanceName -match 'pid_(\d+)_' -and $ids.Contains([int]$Matches[1])) { $card += $c.CookedValue }
+    }
+  } catch {}
+  Write-Output "$([math]::Round($sum / 1MB)) MB in all ($($parts -join ' + ')), graphics memory $([math]::Round($card / 1MB)) MB"
+  exit 0
+}
 Write-Output ([math]::Round($sum / 1MB))
 ''';
 
@@ -177,6 +190,10 @@ if ($p.MainWindowHandle -eq 0) { Write-Output 'no-window'; exit 0 }
 [void][Probe.Win]::ShowWindow($p.MainWindowHandle, $Command)
 Write-Output 'ok'
 ''';
+
+class _Done implements Exception {
+  const _Done();
+}
 
 String _n(double? value, [String unit = '']) =>
     value == null || value.isNaN ? 'n/a' : '${value.toStringAsFixed(1)}$unit';
@@ -259,6 +276,51 @@ Future<void> main() async {
     await Future<void>.delayed(const Duration(seconds: 6));
     await until(() async => await js('window._prebuildLeft === 0') == true,
         timeout: const Duration(seconds: 180));
+
+    if (Platform.environment['PROBE_REST'] == '1') {
+      Future<void> memory(String name) async => log('$name: '
+          '${await powershell(memoryScript.path, ['-RootPid', '$pid', '-Detail'])}');
+      Future<void> window(int command) => powershell(
+          windowScript.path, ['-TargetPid', '$pid', '-Command', '$command']);
+      final everyone = container.read(allCharactersProvider);
+      for (final id in ['preset_01', 'preset_05', 'preset_07']) {
+        container.read(currentCharacterIdProvider.notifier).state =
+            everyone.firstWhere((c) => c.id == id).id;
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        await until(() async =>
+            await js('!!currentVrm?.expressionManager') == true &&
+            (await json('window.roomStatus()'))['active'] == true);
+        await Future<void>.delayed(const Duration(seconds: 6));
+        await until(() async => await js('window._prebuildLeft === 0') == true,
+            timeout: const Duration(seconds: 180));
+        await memory('$id shown');
+        await shot('rest-$id-before');
+        await window(6);
+        await Future<void>.delayed(const Duration(seconds: 8));
+        await memory('$id just hidden');
+        await until(() async =>
+            (await json('window.renderStats()'))['rested'] == true);
+        await Future<void>.delayed(const Duration(seconds: 12));
+        await memory('$id resting');
+        // How long until she moves again, and the longest pause in the seconds after.
+        await js('window.__back = null; (() => { const keep = window.setRenderActive; '
+            'window.setRenderActive = on => { const from = performance.now(), job = keep(on); '
+            'if (on && !window.__back) { let last = from; window.__back = {ready: null, first: null, gap: 0}; '
+            'job.then(() => { window.__back.ready = Math.round(performance.now() - from); }); '
+            'const drawn = window.renderStats().rendered; const look = () => { const now = performance.now(), s = window.renderStats(); '
+            'if (window.__back.first === null) { if (s.rendered > drawn + 1) { window.__back.first = Math.round(now - from); last = now; } } '
+            'else { window.__back.gap = Math.max(window.__back.gap, Math.round(now - last)); last = now; } '
+            'if (now - from < 4000) requestAnimationFrame(look); }; requestAnimationFrame(look); window.setRenderActive = keep; } return job; }; })()');
+        await window(9);
+        await Future<void>.delayed(const Duration(seconds: 5));
+        await log('$id back: ${await js('JSON.stringify(window.__back)')} ms, '
+            '${await json('window.renderStats()')}, ${await json('window.roomStatus()')}');
+        await shot('rest-$id-after');
+        await memory('$id shown again');
+      }
+      await log('PASS');
+      throw const _Done();
+    }
 
     Future<Load> measure(String name) async {
       await Future<void>.delayed(const Duration(seconds: 3));
@@ -402,6 +464,8 @@ Future<void> main() async {
       }
     }
     await log('PASS');
+  } on _Done {
+    // PROBE_REST stops here.
   } catch (error, stack) {
     exitCode = 1;
     await log('FAIL $error\n$stack');
