@@ -11,7 +11,9 @@
 
 [简体中文](./README.md) | **English**
 
-<img src="docs/images/suwan.jpg" width="820" alt="Su Wan having coffee in her dorm room">
+<a href="https://github.com/chengfang77777-cell/ai-girlfriend/blob/master/docs/demo.mp4"><img src="docs/images/demo.webp" width="820" alt="Demo: chatting, petting the cat, New Year's Eve fireworks, switching characters"></a>
+
+[▶ Watch the full demo (67 seconds, with sound)](https://github.com/chengfang77777-cell/ai-girlfriend/blob/master/docs/demo.mp4)
 
 </div>
 

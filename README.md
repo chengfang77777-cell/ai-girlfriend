@@ -11,7 +11,9 @@
 
 **简体中文** | [English](./README_EN.md)
 
-<img src="docs/images/suwan.jpg" width="820" alt="苏晚在宿舍里喝咖啡">
+<a href="https://github.com/chengfang77777-cell/ai-girlfriend/blob/master/docs/demo.mp4"><img src="docs/images/demo.webp" width="820" alt="实机演示：和她聊天、摸猫、跨年烟花、换角色"></a>
+
+[▶ 看完整实机演示（67 秒，有声音）](https://github.com/chengfang77777-cell/ai-girlfriend/blob/master/docs/demo.mp4)
 
 </div>
 

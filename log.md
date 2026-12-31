@@ -1513,3 +1513,9 @@
 - **署名**：苏晚、拉姆、蕾姆的原模型都是 VRoid Hub 的 Mijuuri 做的，许可要求署名，已写进 README 和 `assets/models/CREDITS.md`。
 - **公开的历史里没有不能分发的模型**：本机原来的提交 `a4bc4f7` 带着四个不能再分发的旧模型，没有推送，留在本机分支 `local-old-models`。`dev_cf` 改从它的上一个提交接着走。**`local-old-models` 不要推送。**
 - **没进仓库的**：`Mma Kick.fbx`（Mixamo 原件，不能单独分发）、`tool/` 里的演示视频。
+
+## 91. 实机演示视频（2026-12-31）
+
+- `docs/demo.mp4`（67 秒，有声音，中英字幕）和 README 里会动的预览图 `docs/images/demo.webp`。画面、回复、语音都是真实应用录的，剪掉了加载和停顿；夏柠、温念两段取自另一遍录制，壁炉声是应用自带的白噪音。
+- **怎么录的**：`tool/record_demo/`。`main.dart` 用空的临时数据启动真实应用，只从设置里带密钥、模型选择和音色，不带聊天、记忆和个人信息；`record.py` 用 ffmpeg 的 `gfxcapture` 只录应用窗口；`app_audio.cpp` 只收指定进程的声音。录完要重新构建正式版（已构建）。
+- **经验**：她的声音由 WebView 的进程播放，按应用进程收不到，要对着 `msedgewebview2.exe` 单独收一路。录制时用的额度不会记进应用的本机记账。
