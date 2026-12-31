@@ -11,9 +11,9 @@
 
 [简体中文](./README.md) | **English**
 
-<a href="https://github.com/chengfang77777-cell/ai-girlfriend/blob/master/docs/demo.mp4"><img src="docs/images/demo.webp" width="820" alt="Demo: chatting, petting the cat, New Year's Eve fireworks, switching characters"></a>
+<a href="https://cdn.jsdelivr.net/gh/chengfang77777-cell/ai-girlfriend@e3b49cf/docs/demo.mp4"><img src="docs/images/demo.webp" width="820" alt="Demo: chatting, petting the cat, New Year's Eve fireworks, switching characters"></a>
 
-[▶ Watch the full demo (67 seconds, with sound)](https://github.com/chengfang77777-cell/ai-girlfriend/blob/master/docs/demo.mp4)
+[▶ Watch the full demo (67 seconds, with sound)](https://cdn.jsdelivr.net/gh/chengfang77777-cell/ai-girlfriend@e3b49cf/docs/demo.mp4) · [Download](https://github.com/chengfang77777-cell/ai-girlfriend/raw/master/docs/demo.mp4)
 
 </div>
 
