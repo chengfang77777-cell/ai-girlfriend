@@ -11,9 +11,9 @@
 
 **简体中文** | [English](./README_EN.md)
 
-<a href="https://fastly.jsdelivr.net/gh/chengfang77777-cell/ai-girlfriend@e3b49cf/docs/demo.mp4"><img src="docs/images/demo.webp" width="820" alt="实机演示：和她聊天、摸猫、跨年烟花、换角色"></a>
+<a href="https://fastly.jsdelivr.net/gh/chengfang77777-cell/ai-girlfriend@e2bf89a/docs/demo.mp4"><img src="docs/images/demo.webp" width="820" alt="实机演示：和她聊天、摸猫、跨年烟花、换角色"></a>
 
-[▶ 看完整实机演示（67 秒，有声音）](https://fastly.jsdelivr.net/gh/chengfang77777-cell/ai-girlfriend@e3b49cf/docs/demo.mp4) · [下载](https://github.com/chengfang77777-cell/ai-girlfriend/raw/master/docs/demo.mp4)
+[▶ 看完整实机演示（67 秒，有声音）](https://fastly.jsdelivr.net/gh/chengfang77777-cell/ai-girlfriend@e2bf89a/docs/demo.mp4) · [下载](https://github.com/chengfang77777-cell/ai-girlfriend/raw/master/docs/demo.mp4)
 
 </div>
 
