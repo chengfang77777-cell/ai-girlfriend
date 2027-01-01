@@ -166,7 +166,7 @@ test('页面接上了：待机小动作走 Presence，碰她时先有表情再�
     _roomActive: false, _studyQuiet: false, highFive: null, _isInConversation: false, _studio: null, _currentAnimName: 'idle.vrma',
     _listening: false, _attentive: false, _thinkingUntil: 0, _lastVariant: null, _idleCycleTimer: null, _mood: 0,
     console: {log() {}}, setTimeout: () => 1, clearTimeout() {}, Math, Date,
-    playAnimation: async name => { played.push(name); return true; }, playIdleAnimation() {},
+    playAnimation: async name => { played.push(name); return true; }, playIdleAnimation() {}, _seated: name => name,
   });
   vm.runInContext(html.slice(html.indexOf('function clearIdleCycleTimer('), html.indexOf('// 动作名 -> 动画文件')), idle);
   vm.runInContext('insertIdleVariant()', idle);

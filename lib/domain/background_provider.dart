@@ -134,7 +134,7 @@ final currentBackgroundProvider = Provider<BackgroundConfig>((ref) {
     return BackgroundConfig(
       id: Rooms.backgroundId,
       name: room.name,
-      description: '她自己的房间，光线跟着时间走',
+      description: '角色专属房间，光线随时间变化',
       gradientColors: light.dark
           ? const [Color(0xFF2A3052), Color(0xFF6B4630)]
           : const [Color(0xFFDDEBF5), Color(0xFFC9A578)],

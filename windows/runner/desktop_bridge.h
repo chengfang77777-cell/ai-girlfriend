@@ -32,7 +32,8 @@
 // code injection, so it stays out of the way of games and anti-cheat software.
 //   * foreground window / idle time / full-screen detection
 //   * screen capture of one monitor, returned as JPEG
-//   * small always-on-top "pet" window mode, show / hide without activation
+//   * small always-on-top "pet" window mode (dragged by hand, any size), show /
+//     hide without activation
 //   * full screen, and closing to the tray instead of quitting
 //   * tray icon with a menu supplied by Dart
 //   * push-to-talk key polling (GetAsyncKeyState, not a keyboard hook)
@@ -56,6 +57,8 @@ class DesktopBridge {
     std::string id;
     std::wstring label;
     bool checked = false;
+    // Items with the same group share one submenu with this title.
+    std::wstring group;
   };
 
   void HandleMethodCall(
@@ -101,8 +104,20 @@ class DesktopBridge {
       flutter::EncodableValue value);
   void DrainAsyncResults();
 
-  void SetPetMode(bool enabled, int width, int height, int x, int y,
-                  bool has_position, bool see_through);
+  // |figure| is where she stands inside the window. All sizes are logical
+  // pixels; calling it again while on only changes the size and keeps her feet
+  // where they are.
+  void SetPetMode(bool enabled, int width, int height, const RECT& figure,
+                  bool see_through);
+  // Puts the pet window so that she stands on |pet_foot_|, all of her on the
+  // screen, and tells Dart which parts of the window are off the screen.
+  void PlacePet(UINT flags);
+  // Dragging follows the real cursor: "start", "move", "end".
+  void DragPet(const std::string& phase);
+  // Back to the lower right corner.
+  void ResetPetPosition();
+  // Logical pixels per centimetre on the monitor the window is on.
+  double PixelsPerCm() const;
   // Removes the window background, so only what is drawn stays on the desktop.
   void SetSeeThrough(bool enabled);
   // Clicks outside these areas (client pixels) go to whatever is behind.
@@ -117,7 +132,13 @@ class DesktopBridge {
   void PollCovered();
 
   void SetTray(bool enabled, const std::wstring& tooltip);
+  void AddTrayIcon();
   void ShowTrayMenu();
+  std::string TrackTrayMenu();
+  static LRESULT CALLBACK TrayWindowProc(HWND hwnd,
+                                         UINT message,
+                                         WPARAM wparam,
+                                         LPARAM lparam);
 
   void SetPushToTalkKey(int virtual_key);
   void PollPushToTalkKey();
@@ -151,6 +172,14 @@ class DesktopBridge {
   LONG_PTR saved_style_ = 0;
   LONG_PTR saved_ex_style_ = 0;
   bool see_through_ = false;
+  // Logical size of the pet window and where she stands in it.
+  SIZE pet_size_{};
+  RECT pet_figure_{};
+  // Between her feet, screen pixels.
+  POINT pet_foot_{};
+  bool pet_foot_known_ = false;
+  bool pet_dragging_ = false;
+  POINT pet_drag_offset_{};
 
   // Full screen.
   bool fullscreen_ = false;
@@ -168,7 +197,11 @@ class DesktopBridge {
   bool pet_hover_ = false;
   std::vector<RECT> hit_regions_;
 
-  // Tray.
+  // Tray. The icon and its menu belong to a small window of their own: a menu
+  // owned by the main window closes whenever that one is hidden or changed.
+  HWND tray_window_ = nullptr;
+  bool menu_open_ = false;
+  bool menu_again_ = false;
   bool tray_added_ = false;
   NOTIFYICONDATAW tray_data_{};
   std::vector<TrayItem> tray_items_;

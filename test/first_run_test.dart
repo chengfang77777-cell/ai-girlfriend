@@ -65,16 +65,16 @@ void main() {
     await mount(tester, const OnboardingPage(), storage: storage);
     await tester.tap(find.text('蕾姆'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('就选蕾姆'));
+    await tester.tap(find.text('选择蕾姆'));
     await tester.pumpAndSettle();
-    expect(find.text('让蕾姆开口说话'), findsOneWidget);
+    expect(find.text('连接语言模型'), findsOneWidget);
     final container =
         ProviderScope.containerOf(tester.element(find.byType(OnboardingPage)));
     expect(container.read(currentCharacterIdProvider), 'preset_07');
-    await tester.tap(find.text('先跳过'));
+    await tester.tap(find.text('跳过'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '阿哲');
-    await tester.tap(find.text('去见蕾姆'));
+    await tester.tap(find.text('开始使用'));
     await tester.pump();
     expect(storage.values[UserProfile.nicknameKey], '阿哲');
     expect(storage.values[AppConstants.onboardedKey], isTrue);
@@ -141,7 +141,7 @@ void main() {
         backups: backups,
         onRetry: () async => retries++));
     await tester.pump();
-    expect(find.text('聊天数据没能打开'), findsOneWidget);
+    expect(find.text('无法打开聊天数据'), findsOneWidget);
     await tester.tap(find.text('重试'));
     await tester.pump();
     expect(retries, 1);

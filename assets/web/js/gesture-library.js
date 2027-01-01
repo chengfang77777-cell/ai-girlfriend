@@ -692,7 +692,7 @@
       if (!def || !src || !vrm?.humanoid) return null;
       const info = analyze(vrm);
       const h = vrm.humanoid;
-      const saved = savePose(vrm);
+      let saved = savePose(vrm);
       const nodes = Object.keys(h.humanBones).map(n => h.getNormalizedBoneNode(n)).filter(Boolean);
       const hips = h.getNormalizedBoneNode('hips');
       const rigRoot = h.normalizedHumanBonesRoot || vrm.scene;
@@ -708,6 +708,8 @@
           channel.port1.onmessage = () => resolve();
           channel.port2.postMessage(0);
         });
+        // 让出的这会儿她可能换了动作：记下现在的姿势，下次让出时放回的就是它，不是一开始那个
+        saved = savePose(vrm);
         sliceStart = performance.now();
       };
       const frames = {L: armFrame(vrm, info, 'L'), R: armFrame(vrm, info, 'R')};
@@ -722,19 +724,26 @@
       const baseMap = idleBase(vrm, baseClip);
       restorePose(baseMap);
       const base = capturePose(nodes, hips);
+      // 站着：腿和脚用她自己的站姿，不用动捕演员岔开腿的站法（opts.planter 见 stand-motion.js）
+      const plant = opts.planter ? opts.planter(vrm) : null;
       const mixer = new THREE.AnimationMixer(vrm.scene);
       mixer.clipAction(src).play();
       const from = Math.max(0, def.from || 0);
       const to = Math.min(def.to ?? src.duration, src.duration - 1e-3);
       const motion = [];
+      let raw = null;
       const lowerBody = new Set(['hips', 'leftUpperLeg', 'rightUpperLeg', 'leftLowerLeg', 'rightLowerLeg', 'leftFoot', 'rightFoot', 'leftToes', 'rightToes']
         .map(n => h.getNormalizedBoneNode(n)).filter(Boolean));
       for (let r = 0; r < (def.repeat || 1); r++) {
         // 接着放下一遍时跳过和上一遍末尾重合的第一帧
         for (let t = from + (r > 0 ? 1 / fps : 0); t <= to + 1e-6; t += 1 / fps) {
           await breathe();
+          // 混合器只写变了的骨骼：先放回上一帧的原样，不然没变的骨骼会把下面改过的再改一遍
+          if (raw) applyPose(nodes, hips, raw);
           mixer.setTime(t);
+          raw = capturePose(nodes, hips);
           if (opts.seat) sitDown(nodes, hips, h.getNormalizedBoneNode('spine'), base, lowerBody);
+          else plant?.();
           motion.push(capturePose(nodes, hips));
         }
       }
@@ -834,7 +843,10 @@
       if (hips) tracks.push(new THREE.VectorKeyframeTrack(hips.name + '.position', times.slice(), hipsValues));
       restorePose(saved);
       vrm.scene.updateMatrixWorld(true);
-      return new THREE.AnimationClip('g:' + name, total, tracks);
+      const clip = new THREE.AnimationClip('g:' + name, total, tracks);
+      // 原片里的时刻加上这个数，就是这个片段里的时刻（击掌要用）
+      clip.userData = {shift: motionStart - from};
+      return clip;
     }
 
     /** 坐着做：髋和腿用坐姿的，上半身照动作来。原来髋带着上半身转过去的角度交给腰，朝向才不变。 */
@@ -1042,7 +1054,9 @@
 
     return {buildMocapClip, analyze, addHandColliders, mocap: M, labels: LABELS,
       // 实验台检查换算用
-      armFrame, armParams, armQuats};
+      armFrame, armParams, armQuats,
+      // stand-motion.js 用的基础件
+      kit: {analyze, armFrame, armParams, armTarget, armPenetration, mixArm, arrive: K.arrive, keepOut, idleBase, nudgeArm, nativePos, nativeQuat, setNativeQuat, savePose, restorePose}};
   }
 
   window.GestureLibrary = {

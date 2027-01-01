@@ -39,17 +39,18 @@ import '../widgets/data_safety_card.dart';
 import '../widgets/data_transfer_card.dart';
 import '../widgets/model_key_card.dart';
 import '../widgets/page_route.dart';
+import '../widgets/press_scale.dart';
 import '../widgets/user_profile_card.dart';
 import 'memory_page.dart';
 import 'timetable_page.dart';
 
 /// 设置的几大类，左侧导航按这个顺序排：和她有关的在前，模型、数据在后。
 enum SettingsSection {
-  you('你和她', '她怎么认识你、记得什么、是什么脾气', Icons.favorite_border_rounded),
-  voice('声音', '她怎么说话，你怎么跟她说话', Icons.graphic_eq_rounded),
-  companion('陪伴', '什么时候看屏幕、什么时候先开口', Icons.auto_awesome_outlined),
-  look('外观', '深浅色和她身后的背景', Icons.palette_outlined),
-  models('模型', '语言、识图、语音各选各的模型、各填各的密钥', Icons.hub_outlined),
+  you('你和她', '个人资料、记忆、性格与作息', Icons.favorite_border_rounded),
+  voice('声音', '音色、朗读与语音输入', Icons.graphic_eq_rounded),
+  companion('陪伴', '屏幕读取、主动搭话与桌面显示', Icons.auto_awesome_outlined),
+  look('外观', '主题与聊天背景', Icons.palette_outlined),
+  models('模型', '语言、识图、语音模型与密钥', Icons.hub_outlined),
   data('数据', '备份、恢复和清除', Icons.shield_outlined);
 
   const SettingsSection(this.title, this.subtitle, this.icon);
@@ -102,7 +103,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     (
       id: 'profile',
       section: SettingsSection.you,
-      title: '你的名字、生日、纪念日',
+      title: '名字、生日、纪念日',
       keywords: '称呼 昵称 叫我 关于你',
       advanced: false
     ),
@@ -116,21 +117,21 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     (
       id: 'moods',
       section: SettingsSection.you,
-      title: '她有自己的心情',
+      title: '心情系统',
       keywords: '生气 情绪 亲密度',
       advanced: false
     ),
     (
       id: 'dailyLife',
       section: SettingsSection.you,
-      title: '她有自己的作息',
+      title: '作息表',
       keywords: '时间表 上课 睡觉',
       advanced: false
     ),
     (
       id: 'touch',
       section: SettingsSection.you,
-      title: '摸头、戳脸时她会回话',
+      title: '触摸时语音回应',
       keywords: '触摸 互动 点击',
       advanced: false
     ),
@@ -144,14 +145,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     (
       id: 'memoryList',
       section: SettingsSection.you,
-      title: '她记得的事',
+      title: '记忆管理',
       keywords: '记忆 日记 计划 修改',
       advanced: false
     ),
     (
       id: 'shareProfile',
       section: SettingsSection.you,
-      title: '基本情况大家都知道',
+      title: '角色间共享基本信息',
       keywords: '共享 共用 角色 喜好 记忆',
       advanced: false
     ),
@@ -200,14 +201,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     (
       id: 'headphones',
       section: SettingsSection.voice,
-      title: '我戴着耳机',
+      title: '耳机模式',
       keywords: '打断 外放 回声',
       advanced: false
     ),
     (
       id: 'thinkingSound',
       section: SettingsSection.voice,
-      title: '想得久时先应一声',
+      title: '等待时先应答',
       keywords: '等待 嗯',
       advanced: false
     ),
@@ -228,7 +229,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     (
       id: 'interval',
       section: SettingsSection.companion,
-      title: '主动开口间隔',
+      title: '主动搭话间隔',
       keywords: '频率 秒 话多',
       advanced: false
     ),
@@ -240,16 +241,23 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       advanced: false
     ),
     (
+      id: 'petSize',
+      section: SettingsSection.companion,
+      title: '桌宠大小',
+      keywords: '缩放 尺寸 厘米 小窗',
+      advanced: false
+    ),
+    (
       id: 'hide',
       section: SettingsSection.companion,
-      title: '打游戏或全屏时藏起来',
+      title: '游戏或全屏时隐藏',
       keywords: '隐藏 全屏',
       advanced: false
     ),
     (
       id: 'closeToTray',
       section: SettingsSection.companion,
-      title: '点叉收进托盘',
+      title: '关闭时最小化到托盘',
       keywords: '关闭 退出 最小化 任务栏 窗口',
       advanced: false
     ),
@@ -277,14 +285,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     (
       id: 'gameName',
       section: SettingsSection.companion,
-      title: '游戏陪伴时喊她名字才回',
+      title: '游戏陪伴需呼叫名字',
       keywords: '队友 开黑',
       advanced: true
     ),
     (
       id: 'directVision',
       section: SettingsSection.companion,
-      title: '游戏、看剧时直接看画面',
+      title: '游戏、看剧时直接识图',
       keywords: '延迟 截图 识图 快',
       advanced: true
     ),
@@ -305,7 +313,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     (
       id: 'workText',
       section: SettingsSection.companion,
-      title: '工作陪伴直接读文字',
+      title: '工作陪伴优先读取文字',
       keywords: 'OCR 剪贴板 原文 识别',
       advanced: true
     ),
@@ -319,7 +327,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     (
       id: 'seen',
       section: SettingsSection.companion,
-      title: '她最近看到的',
+      title: '最近的屏幕记录',
       keywords: '屏幕 记录',
       advanced: true
     ),
@@ -463,7 +471,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Future<String> _testAuto(LlmProvider provider, ModelRole role) async {
     final key =
         ApiKeys(ref.read(storageServiceProvider)).read(role, provider.vendor);
-    if (key.isEmpty) return '还没有填过密钥：先在上面选一个模型填好';
+    if (key.isEmpty) return '尚未填写密钥，请先在上方选择模型并填写';
     return '${provider.name}：${await _testChatModel(provider, key)}';
   }
 
@@ -474,11 +482,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final note = allowance == null
         ? null
         : quota.isFree(quotaId)
-            ? '免费额度估计还剩${quota.remainingText(quotaId)}'
+            ? '免费额度预计剩余${quota.remainingText(quotaId)}'
                 '${allowance.until == null ? '' : '，${allowance.until} 到期'}'
             : allowance.stopsItself
-                ? '免费额度已经用完或到期'
-                : '免费额度快用完或已到期，再用可能扣费';
+                ? '免费额度已用完或到期'
+                : '免费额度即将用完或已到期，继续使用可能产生费用';
     return note == null
         ? option
         : ModelOption(
@@ -492,7 +500,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   /// [chain] 是按顺序会用到的（没填密钥的不在里面）。
   String _autoNote(String nowId,
       List<({String id, String quotaId, String name})> chain) {
-    if (chain.isEmpty) return '还没有填过密钥：先选一个模型填好，再换回自动';
+    if (chain.isEmpty) return '尚未填写密钥，请先选择模型并填写，再切换为自动';
     final quota = ref.read(freeQuotaProvider);
     final at = chain.indexWhere((item) => item.id == nowId);
     final now = chain[at < 0 ? 0 : at];
@@ -505,13 +513,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     // 免费的备用有好几个，只写最先换到的，免得一长串
     final later = [
       ...spare.take(2),
-      if (spare.length > 2) '另外 ${spare.length - 2} 个免费的',
+      if (spare.length > 2) '另外 ${spare.length - 2} 个免费模型',
       for (final item in rest)
         if (!FreeQuota.table.containsKey(item.quotaId)) '${item.name}（收费）',
     ];
-    return '正在用 ${now.name}'
-        '${free ? '，免费额度还剩${quota.remainingText(now.quotaId)}' : '（没有免费的可用了，这个按量收费）'}'
-        '${later.isEmpty ? '' : '\n用完依次换：${later.join(' → ')}'}';
+    return '当前使用 ${now.name}'
+        '${free ? '，免费额度剩余${quota.remainingText(now.quotaId)}' : '（免费额度已用完，按量计费）'}'
+        '${later.isEmpty ? '' : '\n用完后依次切换：${later.join(' → ')}'}';
   }
 
   Future<void> _saveCity() async {
@@ -519,12 +527,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final city = _cityController.text.trim();
     await storage.setSetting(WorldContext.citySettingKey, city);
     if (city.isEmpty) {
-      _notice('已清空城市，不再查天气');
+      _notice('已清空城市，停止获取天气');
       return;
     }
     final summary = await WorldContext.refreshWeather(storage);
     ref.invalidate(roomWeatherProvider);
-    _notice(summary == null ? '城市已保存，天气等联网后再更新' : '已更新：$summary');
+    _notice(summary == null ? '城市已保存，天气将在联网后更新' : '已更新：$summary');
   }
 
   Future<void> _saveDoubaoSlots() async {
@@ -533,7 +541,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _doubaoSlotsController.text = slots.join(', ');
     if (!mounted) return;
     setState(() {});
-    _notice(slots.isEmpty ? '没有填音色槽位：会用豆包现成的音色' : '已保存 ${slots.length} 个音色槽位');
+    _notice(slots.isEmpty ? '未填写音色槽位，将使用豆包预置音色' : '已保存 ${slots.length} 个音色槽位');
   }
 
   /// 语言模型、识图模型、语音模型、语音输入四张卡片。
@@ -565,7 +573,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ModelKeyCard(
             icon: Icons.smart_toy_outlined,
             title: '语言模型',
-            subtitle: '负责和你聊天。角色的性格与互动方式不随模型改变。',
+            subtitle: '用于生成对话。更换模型不影响角色设定。',
             role: ModelRole.chat,
             options: [
               ModelOption.auto(modelNote(chat, LlmProvider.autoChat)),
@@ -601,8 +609,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ModelKeyCard(
             icon: Icons.visibility_outlined,
             title: '识图模型',
-            subtitle: '只在工作、游戏、看剧陪伴时用：截图发给它，由它写成文字记录给语言模型看。'
-                '语言模型自己能看图时，游戏和看剧陪伴会直接看，不经过它。',
+            subtitle: '仅在工作、游戏、看剧陪伴时使用，将截图转为文字供语言模型参考。'
+                '语言模型支持识图时，游戏和看剧陪伴会直接识图，不使用此模型。',
             role: ModelRole.vision,
             options: [
               ModelOption.auto(modelNote(vision, LlmProvider.autoVision)),
@@ -638,7 +646,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ModelKeyCard(
             icon: Icons.graphic_eq_rounded,
             title: '语音模型',
-            subtitle: '负责把她的话念出来。换模型后，可以在「声音」里试听。',
+            subtitle: '用于朗读回复。更换模型后可在「声音」中试听。',
             role: ModelRole.tts,
             options: [
               ModelOption.auto(_autoNote(ttsEngine, [
@@ -690,9 +698,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                            '「音色设计」要占用豆包语音控制台「音色库 - 我的音色」里的槽位，每个角色占一个。'
-                            '填了槽位，她第一次说话时会按人设设计专属音色；没填或不够用时，用豆包现成的音色。'
-                            '密钥要用豆包语音控制台「API 管理」里的，火山方舟的密钥在这里不能用。',
+                            '音色设计需占用豆包语音控制台「音色库 - 我的音色」中的槽位，每个角色一个。'
+                            '填写后，角色首次说话时生成专属音色；未填写或数量不足时使用预置音色。'
+                            '密钥需在豆包语音控制台「API 管理」中创建，火山方舟的密钥不适用。',
                             style: noteStyle),
                       ]),
           )),
@@ -702,7 +710,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ModelKeyCard(
             icon: Icons.keyboard_voice_outlined,
             title: '语音输入',
-            subtitle: '按键说话、开放麦时，把你说的话转成文字。',
+            subtitle: '用于按键说话和开放麦的语音识别。',
             role: ModelRole.asr,
             options: [
               ModelOption.auto(_autoNote(asrEngine, [
@@ -753,7 +761,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final notifier = ref.read(voiceNotifierProvider.notifier);
     final mimo = ref.read(speechEngineProvider) == null;
     if (mimo ? notifier.lipSyncSender == null : !notifier.streamingAvailable) {
-      _notice('播放器还没准备好：回到主页等她出现后再来试听');
+      _notice('播放器尚未就绪，请在主页角色加载完成后再试听');
       return;
     }
     final lines = VoiceProfiles.forCharacter(character).lines;
@@ -786,7 +794,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     try {
       await change();
       if (!mounted) return;
-      _notice('新音色好了，听听看');
+      _notice('新音色已生成');
       _previewIndex = 0;
       await _previewVoice(character);
     } on SpeechException catch (error) {
@@ -831,22 +839,22 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         character != null &&
         QwenRealtimeTts.samplesOf(character) > 0;
     final note = !hasKey
-        ? '在「模型 - 语音模型」里填好密钥后，每个角色会按人设生成专属音色。没填时暂时用 MiMo 语音。'
+        ? '在「模型 - 语音模型」中填写密钥后，将为每个角色生成专属音色。未填写时使用 MiMo 语音。'
         : character == null
-            ? '先在主页选一个角色。'
+            ? '请先在主页选择角色。'
             : samples > 0
-                ? '按她的年龄和身份挑好了 $samples 个声音，点一下就换上，并念一句给你听。都不喜欢的话，可以重新生成一个，要将近一分钟，每次都不太一样。'
+                ? '提供 $samples 个预选音色，点击即可切换并试听。也可以重新生成，约需一分钟，每次结果不同。'
             : cycles
-                ? '用的是为她挑好的 ${QwenRealtimeTts.samplesOf(character)} 个声音，不喜欢可以换下一个，换完一圈会回到原来的。'
+                ? '提供 ${QwenRealtimeTts.samplesOf(character)} 个预选音色，可循环切换。'
             : presetOnly
-                ? '豆包 3.0 只有现成的音色，不能按人设生成。不喜欢这个可以换一个，一共 ${DoubaoTts3.presetVoices.length} 个，换完一圈会回到原来的。'
+                ? '豆包 3.0 仅支持预置音色，共 ${DoubaoTts3.presetVoices.length} 个，可循环切换。'
                 : noSlots
-                ? '还没有填音色槽位，现在用的是豆包现成的音色。在「模型 - 语音模型」里填好槽位后，会按人设为她设计专属音色。'
+                ? '尚未填写音色槽位，当前使用豆包预置音色。在「模型 - 语音模型」中填写槽位后可生成专属音色。'
                 : engine is QwenRealtimeTts && !ready
-                    ? '专属音色要将近一分钟才能做好：她会先用现成的音色说话，做好后自动换上。也可以现在就生成。'
+                    ? '生成专属音色约需一分钟，期间使用预置音色，完成后自动切换。'
                     : ready
-                        ? '已经按人设为她生成了专属音色。同一段描述每次生成的声音都不太一样，不满意可以重新生成，多试几次。'
-                        : '第一次让她说话时会按人设自动生成专属音色，也可以现在就生成。';
+                        ? '已生成专属音色。每次生成的结果不同，可重新生成。'
+                        : '首次朗读时自动生成专属音色，也可以立即生成。';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
@@ -880,7 +888,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     i++)
                   ChoiceChip(
                       key: Key('voice-sample-$i'),
-                      label: Text(i < samples ? '声音 ${i + 1}' : '新做的'),
+                      label: Text(i < samples ? '声音 ${i + 1}' : '新生成'),
                       selected: engine.choiceOf(character) == i,
                       onSelected: _voiceBusy
                           ? null
@@ -893,7 +901,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               FilledButton.tonalIcon(
                   onPressed: _voiceBusy ? null : () => _previewVoice(character),
                   icon: const Icon(Icons.play_arrow_rounded, size: 20),
-                  label: const Text('试听一句')),
+                  label: const Text('试听')),
               if (!noSlots)
                 OutlinedButton.icon(
                     onPressed:
@@ -1041,7 +1049,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         if (hits.isEmpty)
           Padding(
             padding: const EdgeInsets.all(24),
-            child: Text('没有找到和“$query”有关的设置',
+            child: Text('没有与“$query”相关的设置',
                 style: TextStyle(color: AppTheme.textSecondary)),
           )
         else
@@ -1129,9 +1137,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               child: TextField(
                 controller: _cityController,
                 decoration: InputDecoration(
-                  labelText: '所在城市（可以不填）',
+                  labelText: '所在城市（选填）',
                   hintText: '例如：成都',
-                  helperText: '填了她才会聊天气；只把城市名发给天气服务',
+                  helperText: '用于同步当地天气，仅向天气服务发送城市名',
                   prefixIcon: const Icon(Icons.wb_sunny_outlined, size: 19),
                   suffixIcon: IconButton(
                       tooltip: '保存城市',
@@ -1150,8 +1158,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'moods',
               SwitchListTile(
                 secondary: const Icon(Icons.favorite_border_rounded),
-                title: const Text('她有自己的心情'),
-                subtitle: const Text('被你凶了会不高兴一阵、慢慢消气，开心时也会挂在脸上；聊得越多越亲近'),
+                title: const Text('心情系统'),
+                subtitle: const Text('角色的情绪和亲密度会随对话变化，并影响表情和语气'),
                 value: settings.moods,
                 onChanged: (value) => _update(settings.copyWith(moods: value)),
               )),
@@ -1159,8 +1167,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'dailyLife',
               SwitchListTile(
                 secondary: const Icon(Icons.schedule_rounded),
-                title: const Text('她有自己的作息'),
-                subtitle: const Text('几点在上课、上班、吃饭、睡觉都有一张表，她说起自己在做什么时和时间对得上'),
+                title: const Text('作息表'),
+                subtitle: const Text('角色按作息表描述自己正在做的事，与当前时间保持一致'),
                 value: settings.dailyLife,
                 onChanged: (value) =>
                     _update(settings.copyWith(dailyLife: value)),
@@ -1169,9 +1177,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'touch',
               SwitchListTile(
                 secondary: const Icon(Icons.touch_app_outlined),
-                title: const Text('摸头、戳脸时她会回话'),
+                title: const Text('触摸时语音回应'),
                 subtitle: const Text(
-                    '点一下她的头顶或脸：她先有表情和小动作，再按自己的性格回一句（会记进聊天记录）；关掉后只有表情和动作'),
+                    '点击头顶或脸部时，除表情和动作外再回复一句，并记入聊天记录'),
                 value: settings.touchReplies,
                 onChanged: (value) =>
                     _update(settings.copyWith(touchReplies: value)),
@@ -1185,7 +1193,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               SwitchListTile(
                 secondary: const Icon(Icons.auto_stories_outlined),
                 title: const Text('长期记忆'),
-                subtitle: const Text('聊得多了以后，她会把旧对话整理成摘要记住；你问起以前的事，她会去翻聊天记录里的原话。都只存在本机'),
+                subtitle: const Text('将较早的对话整理为摘要，并可检索历史聊天原文。数据仅保存在本机'),
                 value: settings.memory,
                 onChanged: (value) => _update(settings.copyWith(memory: value)),
               )),
@@ -1193,8 +1201,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'memoryList',
               ListTile(
                 leading: const Icon(Icons.menu_book_outlined),
-                title: const Text('她记得的事'),
-                subtitle: const Text('看看她记住了什么：可以改、可以删，也可以手动加一条；你说过要发生的事也在这里'),
+                title: const Text('记忆管理'),
+                subtitle: const Text('查看、编辑、删除或添加记忆与日程'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () =>
                     Navigator.of(context).push(softRoute(const MemoryPage())),
@@ -1203,9 +1211,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'shareProfile',
               SwitchListTile(
                 secondary: const Icon(Icons.groups_outlined),
-                title: const Text('基本情况大家都知道'),
+                title: const Text('角色间共享基本信息'),
                 subtitle: const Text(
-                    '告诉过一个角色的基本情况和喜好（例如不吃香菜），别的角色也知道；聊过什么、你和谁的事还是各记各的'),
+                    '基本信息和喜好在所有角色间共享，聊天内容和关系记忆保持独立'),
                 value: companion.memory.sharing,
                 onChanged: settings.memory
                     ? (value) async {
@@ -1219,7 +1227,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ListTile(
                 leading: const Icon(Icons.calendar_month_outlined),
                 title: const Text('课表和作业'),
-                subtitle: const Text('导入课表、记要交的作业：上课前和截止前她会提醒你，上课时不出声'),
+                subtitle: const Text('导入课表、记录作业，在上课前和截止前提醒，上课时静音'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => Navigator.of(context)
                     .push(softRoute(const TimetablePage())),
@@ -1229,9 +1237,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ListTile(
                 leading:
                     Icon(Icons.psychology_alt_outlined, color: AppTheme.angry),
-                title: Text('清除她对当前角色的长期记忆',
+                title: Text('清除当前角色的长期记忆',
                     style: TextStyle(color: AppTheme.angry)),
-                subtitle: const Text('只清除整理出的摘要、事实和日记，不删除聊天记录'),
+                subtitle: const Text('清除摘要、记忆和日记，保留聊天记录'),
                 onTap: _clearMemory,
               )),
         ])),
@@ -1253,7 +1261,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             'autoPlay',
             SwitchListTile(
               title: const Text('自动朗读'),
-              subtitle: const Text('她回复后直接念出来；关掉就只有文字'),
+              subtitle: const Text('自动朗读回复内容，关闭后仅显示文字'),
               secondary: const Icon(Icons.volume_up_outlined),
               value: ref.watch(autoPlayVoiceProvider),
               onChanged: (value) {
@@ -1266,8 +1274,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'thinkingSound',
               SwitchListTile(
                 secondary: const Icon(Icons.more_horiz_rounded),
-                title: const Text('想得久时先应一声'),
-                subtitle: const Text('回复来得慢时她先“嗯……”一声再接着说（要开着自动朗读、用千问或豆包语音）'),
+                title: const Text('等待时先应答'),
+                subtitle: const Text('回复较慢时先播放简短的语气词。需开启自动朗读，并使用千问或豆包语音'),
                 value: settings.thinkingSound,
                 onChanged: (value) =>
                     _update(settings.copyWith(thinkingSound: value)),
@@ -1301,7 +1309,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: Text(
-                  '预设角色有专属音色，此设置仅对未配置音色的自定义角色生效',
+                  '仅对未配置音色的自定义角色生效',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: colorScheme.onSurfaceVariant,
                       ),
@@ -1335,8 +1343,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ListTile(
                 leading: const Icon(Icons.keyboard_voice_outlined),
                 title: const Text('按键说话'),
-                subtitle: const Text('按住说话、松开发送，在游戏里也能用。'
-                    '左 Ctrl 要单独按住一会儿才算，Ctrl+C 这类快捷键不受影响；打游戏时只认右 Ctrl'),
+                subtitle: const Text('按住说话，松开发送，游戏中同样可用。'
+                    '左 Ctrl 需单独长按才会触发，不影响 Ctrl+C 等快捷键；游戏中仅右 Ctrl 有效'),
                 trailing: DropdownButton<int>(
                   value: CompanionSettings.pushToTalkKeys
                           .containsKey(settings.pushToTalkKey)
@@ -1360,7 +1368,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               SwitchListTile(
                 secondary: const Icon(Icons.hearing_outlined),
                 title: const Text('开放麦'),
-                subtitle: const Text('不用按键，听到你说话就自动识别；周围吵或者外放游戏声时建议关掉'),
+                subtitle: const Text('无需按键，检测到说话后自动识别。环境嘈杂或外放声音时建议关闭'),
                 value: settings.openMic,
                 onChanged: (value) =>
                     _update(settings.copyWith(openMic: value)),
@@ -1369,9 +1377,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'headphones',
               SwitchListTile(
                 secondary: const Icon(Icons.headphones_outlined),
-                title: const Text('我戴着耳机'),
+                title: const Text('耳机模式'),
                 subtitle: const Text(
-                    '打开后她说话时也继续听：你一开口说正事她就停下来听，随口应一声不会打断；外放时请关闭，否则她会听见自己'),
+                    '朗读时继续聆听，可随时打断。使用扬声器外放时请关闭，以免误识别朗读声'),
                 value: settings.headphones,
                 onChanged: (value) =>
                     _update(settings.copyWith(headphones: value)),
@@ -1425,7 +1433,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               title: const Text('今天的模型用量'),
               subtitle: Text('${usage.requests} 次请求，'
                   '输入 ${usage.promptTokens} / 输出 ${usage.completionTokens} Token'
-                  '${free ? '，用的是免费额度' : yuan == null ? '' : '，按 ${provider.vendorName} 标价约 ¥${yuan.toStringAsFixed(3)}（未计缓存折扣）'}'),
+                  '${free ? '，使用免费额度' : yuan == null ? '' : '，按 ${provider.vendorName} 标价约 ¥${yuan.toStringAsFixed(3)}（未计缓存折扣）'}'),
             ),
           )),
     ];
@@ -1444,7 +1452,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             child: ListTile(
               leading: Icon(Icons.delete_sweep_outlined, color: AppTheme.angry),
               title: Text('清除所有聊天记录', style: TextStyle(color: AppTheme.angry)),
-              subtitle: const Text('删除全部角色的对话，清除前会自动备份一份'),
+              subtitle: const Text('删除全部角色的对话，清除前自动备份'),
               onTap: _showClearAllConfirmation,
             ),
           )),
@@ -1456,7 +1464,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               leading: const Icon(Icons.info_outline_rounded),
               title: const Text(
                   '${AppConstants.appName} ${AppConstants.appVersion}'),
-              subtitle: Text('正在用 ${provider.name} 和你聊天'),
+              subtitle: Text('当前语言模型：${provider.name}'),
             ),
           )),
     ];
@@ -1470,7 +1478,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         const Card(
             child: ListTile(
                 leading: Icon(Icons.desktop_windows_outlined),
-                title: Text('这里的功能只有 Windows 桌面版有')))
+                title: Text('仅 Windows 桌面版支持以下功能')))
       ];
     }
     final settings = companion.settings;
@@ -1488,9 +1496,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ListTile(
                 leading: const Icon(Icons.visibility_outlined),
                 title: const Text('看屏幕'),
-                subtitle: Text('只有在主页点了工作、游戏或看剧陪伴之后，才会把缩小后的截图发给识图模型'
-                    '（现在是 ${vision.name}）；普通聊天不看屏幕，退出陪伴就停止。截图只用于当次请求，本机不保存。'
-                    '${visionReady ? '' : '\n识图模型还没有填密钥：要用这几种陪伴，请先在「模型 - 识图模型」里填好。'}'),
+                subtitle: Text('仅在开启工作、游戏或看剧陪伴后，才会将缩小的截图发送给识图模型'
+                    '（当前为 ${vision.name}）。普通聊天不读取屏幕，退出陪伴后立即停止。截图仅用于当次请求，不在本机保存。'
+                    '${visionReady ? '' : '\n识图模型尚未填写密钥，请先在「模型 - 识图模型」中填写。'}'),
                 trailing: Text(
                     companion.watchingScreen
                         ? '${companion.mode.label}中'
@@ -1536,15 +1544,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               SwitchListTile(
                 secondary: const Icon(Icons.chat_bubble_outline_rounded),
                 title: const Text('主动搭话'),
-                subtitle: const Text('你不说话时她会挑时机先开口；开会、陪学专注时不打扰，工作陪伴时很少说话'),
+                subtitle: const Text('在合适的时机主动发起对话。开会和专注陪学时不打扰，工作陪伴时降低频率'),
                 value: settings.proactive,
                 onChanged: (value) =>
                     _update(settings.copyWith(proactive: value)),
               )),
           SwitchListTile(
             secondary: const Icon(Icons.waving_hand_outlined),
-            title: const Text('打开应用时她先打招呼'),
-            subtitle: const Text('按隔了多久、现在几点、上次聊到哪说一句；刚关掉又打开时不重复打招呼'),
+            title: const Text('启动时打招呼'),
+            subtitle: const Text('根据间隔时长、当前时间和上次话题问候，短时间内重新打开时不重复'),
             value: settings.proactive && settings.greetOnOpen,
             onChanged: settings.proactive
                 ? (value) => _update(settings.copyWith(greetOnOpen: value))
@@ -1552,8 +1560,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
           SwitchListTile(
             secondary: const Icon(Icons.wb_twilight_rounded),
-            title: const Text('早安、饭点、晚安'),
-            subtitle: const Text('早上、午饭、晚饭、睡前各说一句，一天一次'),
+            title: const Text('早晚与用餐问候'),
+            subtitle: const Text('早晨、午餐、晚餐和睡前各一次'),
             value: settings.proactive && settings.dailyMoments,
             onChanged: settings.proactive
                 ? (value) => _update(settings.copyWith(dailyMoments: value))
@@ -1562,7 +1570,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ListTile(
             leading: const Icon(Icons.speed_rounded),
             title: const Text('话多程度'),
-            subtitle: const Text('被你晾着不理时，她会自己把间隔拉长'),
+            subtitle: const Text('长时间未回应时自动延长间隔'),
             trailing: SegmentedButton<int>(
               showSelectedIcon: false,
               segments: const [
@@ -1595,27 +1603,28 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               SwitchListTile(
                 secondary: const Icon(Icons.picture_in_picture_alt_outlined),
                 title: const Text('桌宠小窗'),
-                subtitle: const Text('她站到桌面上，一直在最前面；拖到哪下次还在哪，托盘图标也能切换'),
+                subtitle: const Text('角色显示在桌面最前方，可拖动、用滚轮调整大小，右键打开菜单。位置和大小会自动保存'),
                 value: settings.petMode,
                 onChanged: (value) =>
                     _update(settings.copyWith(petMode: value)),
               )),
           SwitchListTile(
             secondary: const Icon(Icons.wallpaper_outlined),
-            title: const Text('桌宠去掉背景'),
-            subtitle: const Text('只留她站在桌面上，鼠标移到她身上才出现按钮和输入框；空的地方点下去是后面的窗口'),
+            title: const Text('桌宠透明背景'),
+            subtitle: const Text('仅显示角色本身，鼠标悬停时显示操作按钮，空白区域不拦截点击'),
             value: settings.petSeeThrough,
             onChanged: settings.petMode
                 ? (value) => _update(settings.copyWith(petSeeThrough: value))
                 : null,
           ),
+          _item('petSize', _petSizeTile(settings, companion)),
           _item(
               'hide',
               SwitchListTile(
                 secondary: const Icon(Icons.sports_esports_outlined),
-                title: const Text('打游戏或全屏时藏起来'),
+                title: const Text('游戏或全屏时隐藏'),
                 subtitle:
-                    const Text('全屏应用在前台、或开着游戏陪伴时，她不出现在屏幕上，只保留声音；关掉后她一直留在屏幕上'),
+                    const Text('前台为全屏应用或开启游戏陪伴时隐藏窗口，仅保留语音'),
                 value: settings.hideInFullscreen,
                 onChanged: (value) =>
                     _update(settings.copyWith(hideInFullscreen: value)),
@@ -1624,8 +1633,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'closeToTray',
               SwitchListTile(
                 secondary: const Icon(Icons.cancel_presentation_outlined),
-                title: const Text('点叉收进托盘'),
-                subtitle: const Text('点右上角的叉，她收进托盘继续陪着；关掉后点叉就直接退出。最小化一直留在任务栏'),
+                title: const Text('关闭时最小化到托盘'),
+                subtitle: const Text('点击关闭按钮时保留在托盘中运行，关闭此项后直接退出'),
                 value: settings.closeToTray,
                 onChanged: (value) =>
                     _update(settings.copyWith(closeToTray: value)),
@@ -1636,9 +1645,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 SwitchListTile(
                   secondary: const Icon(Icons.thunderstorm_outlined),
                   title: const Text('天气声'),
-                  subtitle: Text('在她房间里时，窗外什么天气就轻轻响什么声音，像隔着窗户听：雨声、闷雷、鸟叫、风声。'
-                      '她说话时会变小；放白噪音、看剧、打游戏或窗口收起时不响'
-                      '${WorldContext.configuredCity(ref.read(storageServiceProvider)).isEmpty ? '。在「关于你」里填了城市才会跟着真实天气' : ''}'),
+                  subtitle: Text('在角色房间中播放与窗外天气对应的环境音，如雨声、雷声、鸟鸣和风声。'
+                      '角色说话时自动降低音量；播放白噪音、看剧、游戏或窗口隐藏时停止'
+                      '${WorldContext.configuredCity(ref.read(storageServiceProvider)).isEmpty ? '。填写所在城市后可同步真实天气' : ''}'),
                   value: settings.weatherSound,
                   onChanged: (value) =>
                       _update(settings.copyWith(weatherSound: value)),
@@ -1682,7 +1691,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               SwitchListTile(
                 secondary: const Icon(Icons.pause_circle_outline_rounded),
                 title: const Text('暂停陪伴'),
-                subtitle: const Text('暂时不看屏幕、不主动说话；你找她聊天不受影响，重启后自动恢复'),
+                subtitle: const Text('暂停屏幕读取和主动搭话，不影响正常聊天，重启后自动恢复'),
                 value: settings.paused,
                 onChanged: (value) => _update(settings.copyWith(paused: value)),
               )),
@@ -1708,9 +1717,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'gameName',
               SwitchListTile(
                 secondary: const Icon(Icons.record_voice_over_outlined),
-                title: const Text('游戏陪伴时喊她名字才回'),
+                title: const Text('游戏陪伴需呼叫名字'),
                 subtitle: const Text(
-                    '打游戏时你多半也在跟队友说话：开放麦听到的话要喊了她的名字、或者正接着她刚说的话才发给她；按键说话不受影响'),
+                    '开放麦仅响应包含角色名字或紧接其发言的内容，避免误收与队友的对话。按键说话不受影响'),
                 value: settings.gameNeedsName,
                 onChanged: (value) =>
                     _update(settings.copyWith(gameNeedsName: value)),
@@ -1719,9 +1728,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'directVision',
               SwitchListTile(
                 secondary: const Icon(Icons.bolt_rounded),
-                title: const Text('游戏、看剧时直接看画面'),
+                title: const Text('游戏、看剧时直接识图'),
                 subtitle: const Text(
-                    '语言模型自己能看图时，把画面直接给它看，不先让识图模型转述一遍，回得更快也更准'),
+                    '语言模型支持识图时直接发送画面，响应更快、更准确'),
                 value: settings.directGameVision,
                 onChanged: (value) =>
                     _update(settings.copyWith(directGameVision: value)),
@@ -1731,8 +1740,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               SwitchListTile(
                 secondary: const Icon(Icons.radar_rounded),
                 title: const Text('读取游戏战况'),
-                subtitle: Text('CS2、Dota 2、英雄联盟用游戏官方提供的只读接口，Apex 只看截图里的血量和文字，'
-                    '都不碰游戏内存。\n现在：${companion.gameState.previewLabel}'),
+                subtitle: Text('CS2、Dota 2、英雄联盟使用官方只读接口，Apex 通过截图识别血量和文字，'
+                    '均不读取游戏内存。\n当前状态：${companion.gameState.previewLabel}'),
                 value: settings.gameStateSense,
                 onChanged: (value) =>
                     _update(settings.copyWith(gameStateSense: value)),
@@ -1742,9 +1751,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'workText',
               SwitchListTile(
                 secondary: const Icon(Icons.article_outlined),
-                title: const Text('工作陪伴直接读文字'),
+                title: const Text('工作陪伴优先读取文字'),
                 subtitle: const Text(
-                    '直接读窗口里的文字和剪贴板，比看截图清楚；密码和密钥会自动打码。看图、设计类软件仍然截图'),
+                    '直接读取窗口文字和剪贴板，准确度高于截图。密码和密钥自动隐藏，图像和设计类软件仍使用截图'),
                 value: settings.workNativeText,
                 onChanged: (value) =>
                     _update(settings.copyWith(workNativeText: value)),
@@ -1753,7 +1762,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               'seen',
               ListTile(
                 leading: const Icon(Icons.remove_red_eye_outlined),
-                title: const Text('她最近看到的'),
+                title: const Text('最近的屏幕记录'),
                 subtitle: Text(seen.isEmpty ? '还没有记录' : seen),
               )),
         ])),
@@ -1770,14 +1779,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           style: TextStyle(
                               fontWeight: FontWeight.w600, fontSize: 15)),
                       const SizedBox(height: 4),
-                      Text('填进程名，用逗号隔开，例如 wechat.exe。可以在任务管理器的“详细信息”里看到进程名。',
+                      Text('填写进程名，以逗号分隔，例如 wechat.exe。进程名可在任务管理器的“详细信息”中查看。',
                           style: noteStyle),
                       const SizedBox(height: 16),
                       TextField(
                         controller: _blockedAppsController,
                         decoration: const InputDecoration(
                             labelText: '不看的应用',
-                            helperText: '这些应用在前台时不截图，也不记录窗口标题'),
+                            helperText: '以下应用在前台时不截图，不记录窗口标题'),
                         onSubmitted: (_) => _saveAppLists(),
                       ),
                       const SizedBox(height: 12),
@@ -1785,7 +1794,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         controller: _gameAppsController,
                         decoration: const InputDecoration(
                             labelText: '游戏',
-                            helperText: '全屏游戏会自动识别；窗口化运行的游戏填在这里，她也会藏起来'),
+                            helperText: '全屏游戏自动识别，窗口化运行的游戏请在此填写'),
                         onSubmitted: (_) => _saveAppLists(),
                       ),
                       const SizedBox(height: 12),
@@ -1802,13 +1811,30 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   /// 主动开口的间隔范围。角色自己的话多话少会在这个基础上再调。
+  Widget _petSizeTile(
+      CompanionSettings settings, CompanionController companion) {
+    const low = CompanionSettings.minPetSizeCm,
+        high = CompanionSettings.maxPetSizeCm;
+    return ListTile(
+      leading: const Icon(Icons.photo_size_select_small_rounded),
+      title: Text('桌宠大小：${settings.petSizeCm.toStringAsFixed(1)} 厘米'),
+      subtitle: Slider(
+        value: settings.petSizeCm.clamp(low, high),
+        min: low,
+        max: high,
+        divisions: ((high - low) * 2).round(),
+        onChanged: (value) => companion.resizePet(cm: value),
+      ),
+    );
+  }
+
   Widget _proactiveIntervalTile(CompanionSettings settings) {
     const low = CompanionSettings.minProactiveSeconds;
     const high = CompanionSettings.uiMaxProactiveSeconds;
     final from = settings.proactiveMinSeconds.clamp(low, high);
     final to = settings.proactiveMaxSeconds.clamp(from, high);
     final character = ref.watch(currentCharacterProvider);
-    var note = '聊天、游戏、看剧时在这个范围里找时机开口';
+    var note = '聊天、游戏和看剧时的主动搭话间隔';
     if (character != null) {
       final (a, b) = PresetCharacters.effectiveProactiveRange(character.id,
           settings.proactiveMinSeconds, settings.proactiveMaxSeconds);
@@ -1817,7 +1843,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
     return ListTile(
       leading: const Icon(Icons.timer_outlined),
-      title: Text('主动开口间隔：$from～$to 秒'),
+      title: Text('主动搭话间隔：$from～$to 秒'),
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         RangeSlider(
           values: RangeValues(from.toDouble(), to.toDouble()),
@@ -1862,15 +1888,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final price = vision.yuanPerScreenshot;
     final perHour = price == null ? null : price * 3600 / seconds;
     final cost = ref.watch(freeQuotaProvider).isFree(vision.id)
-        ? '；现在用的是免费额度，不花钱'
+        ? '；当前使用免费额度'
         : perHour == null
         ? ''
         : perHour == 0
             ? '；${vision.name} 免费'
-            : '；画面一直在变时约 ¥${perHour.toStringAsFixed(perHour < 1 ? 2 : 1)}/小时';
+            : '；画面持续变化时约 ¥${perHour.toStringAsFixed(perHour < 1 ? 2 : 1)}/小时';
     return ListTile(
       leading: Icon(icon),
-      title: Text('$label：每 $seconds 秒看一次屏幕'),
+      title: Text('$label：每 $seconds 秒读取一次屏幕'),
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Slider(
           value: index.toDouble(),
@@ -1907,7 +1933,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final name = CharacterNames.nameOf(character);
     final confirmed = await confirmAction(context,
         title: '清除长期记忆',
-        message: '确定让$name忘掉整理出来的长期记忆吗？聊天记录不受影响。',
+        message: '确定清除$name的长期记忆吗？聊天记录不受影响。',
         confirmLabel: '清除',
         danger: true);
     if (!confirmed || !mounted) return;
@@ -1917,7 +1943,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     await ref.read(companionControllerProvider).memory.clear(character.id);
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('$name已经忘掉了那些事')));
+        .showSnackBar(SnackBar(content: Text('已清除$name的长期记忆')));
   }
 
   Widget _sectionHeading(String title, String subtitle) {
@@ -1943,7 +1969,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       button: true,
       selected: selected,
       label: room.name,
-      child: Material(
+      child: PressScale(
+        pressed: .98,
+        child: Material(
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(14),
         clipBehavior: Clip.antiAlias,
@@ -1990,6 +2018,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
         ),
       ),
+      ),
     );
   }
 
@@ -2018,7 +2047,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 const DropdownMenuItem(value: null, child: Text('跟着时间走')),
                 for (final light in RoomLight.values)
                   DropdownMenuItem(
-                      value: light, child: Text('一直是${light.label}')),
+                      value: light, child: Text('固定为${light.label}')),
               ],
               onChanged: (light) => saveRoomLight(ref, light),
             ),
@@ -2029,21 +2058,21 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               isExpanded: true,
               decoration: const InputDecoration(labelText: '窗外天气'),
               items: [
-                const DropdownMenuItem(value: null, child: Text('跟着真实天气')),
+                const DropdownMenuItem(value: null, child: Text('跟随真实天气')),
                 for (final kind in RoomWeather.values)
-                  DropdownMenuItem(value: kind, child: Text('一直是${kind.label}')),
+                  DropdownMenuItem(value: kind, child: Text('固定为${kind.label}')),
               ],
               onChanged: (kind) => saveRoomWeather(ref, kind),
             ),
             const SizedBox(height: 8),
             Text(
-                '天黑了她会点灯，到她睡觉的点就只留一点小灯。'
-                '${WorldContext.configuredCity(ref.read(storageServiceProvider)).isEmpty ? '在「关于你」里填上所在城市，窗外就会跟着真实天气下雨下雪。' : ''}'
-                '过节和你生日那天她会布置房间；房间里的猫、杯子、窗户都可以点。桌宠模式下不显示房间。',
+                '光线随时间变化，夜间自动开灯。'
+                '${WorldContext.configuredCity(ref.read(storageServiceProvider)).isEmpty ? '填写所在城市后，窗外同步真实天气。' : ''}'
+                '节日和生日时自动更换布置，房间内的部分物品可以点击互动。桌宠模式不显示房间。',
                 style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 16),
           ],
-          Text('或者换成平面背景',
+          Text('平面背景',
               style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
           const SizedBox(height: 12),
         ],
@@ -2067,9 +2096,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         const SizedBox(height: 8),
         Text(
             switch (motion) {
-              BackgroundMotion.gentle => '移动鼠标感受柔光，轻点泛起微光。陪学专注时会放缓动态。',
-              BackgroundMotion.still => '保留背景层次，让画面安静下来。',
-              BackgroundMotion.system => '使用系统的减少动画偏好。',
+              BackgroundMotion.gentle => '背景随鼠标产生动态效果，专注陪学时减弱。',
+              BackgroundMotion.still => '背景保持静止。',
+              BackgroundMotion.system => '跟随系统的动画设置。',
             },
             style: Theme.of(context).textTheme.bodySmall),
         const SizedBox(height: 16),
@@ -2153,7 +2182,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Future<void> _showClearAllConfirmation() async {
     final confirmed = await confirmAction(context,
         title: '清除所有聊天记录',
-        message: '会删除和所有角色的对话。清除前自动备份一份，之后可以在上面的备份里换回。',
+        message: '将删除与所有角色的对话。清除前会自动备份，可从备份中恢复。',
         confirmLabel: '全部清除',
         danger: true);
     if (!confirmed || !mounted) return;
@@ -2193,9 +2222,12 @@ class _NavItem extends StatelessWidget {
                     : AppTheme.card,
             borderRadius: BorderRadius.circular(14),
             clipBehavior: Clip.antiAlias,
+            animationDuration: const Duration(milliseconds: 180),
             child: InkWell(
               onTap: onTap,
-              child: Padding(
+              child: PressScale(
+                pressed: .97,
+                child: Padding(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 child: Row(children: [
@@ -2212,6 +2244,7 @@ class _NavItem extends StatelessWidget {
                               selected ? FontWeight.w600 : FontWeight.w500,
                           color: AppTheme.textPrimary)),
                 ]),
+              ),
               ),
             ),
           ),

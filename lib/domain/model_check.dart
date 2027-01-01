@@ -17,7 +17,7 @@ Future<({bool ok, String message})> checkChatModel(
     return (
       ok: true,
       message:
-          reply.isEmpty ? '连上了，但模型没有回话（用时 $seconds 秒）' : '连接正常，用时 $seconds 秒'
+          reply.isEmpty ? '已连接，但模型没有返回内容（用时 $seconds 秒）' : '连接正常，用时 $seconds 秒'
     );
   } catch (error) {
     final text = '$error';
@@ -25,13 +25,13 @@ Future<({bool ok, String message})> checkChatModel(
       if (text.contains(message)) return (ok: false, message: message);
     }
     if (text.contains('401') || text.contains('403') || text.contains('认证失败')) {
-      return (ok: false, message: '密钥不对：${provider.vendorName}拒绝了这把密钥');
+      return (ok: false, message: '密钥无效：${provider.vendorName}拒绝了该密钥');
     }
     if (text.contains('402')) {
-      return (ok: false, message: '密钥没问题，但${provider.vendorName}的账户余额不足');
+      return (ok: false, message: '密钥有效，但${provider.vendorName}账户余额不足');
     }
     if (text.contains('Timeout') || text.contains('Socket')) {
-      return (ok: false, message: '连不上${provider.vendorName}，检查一下网络再试');
+      return (ok: false, message: '无法连接${provider.vendorName}，请检查网络后重试');
     }
     return (
       ok: false,

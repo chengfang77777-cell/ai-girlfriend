@@ -266,7 +266,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
         (!api.provider.allowsEmptyKey && api.apiKey.trim().isEmpty)) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请先在设置中配置对话模型 API Key')),
+        const SnackBar(content: Text('请先在设置中配置语言模型的 API Key')),
       );
       return;
     }
@@ -364,10 +364,10 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(_isEditing ? '继续认识她' : '让想象中的她，来到身边',
+                        Text(_isEditing ? '编辑角色' : '创建角色',
                             style: Theme.of(context).textTheme.headlineMedium),
                         const SizedBox(height: 8),
-                        Text('从样子和性格开始。',
+                        Text('设置外观、性格和说话方式。',
                             style: TextStyle(color: AppTheme.textSecondary)),
                         const SizedBox(height: 24),
                         Card(
@@ -391,7 +391,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                                     children: [
                                   Text(
                                       _nameController.text.isEmpty
-                                          ? '你的专属角色'
+                                          ? '新角色'
                                           : _nameController.text,
                                       style: Theme.of(context)
                                           .textTheme
@@ -399,7 +399,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                                   const SizedBox(height: 4),
                                   Text(
                                       _selectedTraits.isEmpty
-                                          ? '每一点设定，都会让她更独特。'
+                                          ? '以下设定决定她的外观和对话风格。'
                                           : _selectedTraits.join(' · '),
                                       style: TextStyle(
                                           color: AppTheme.textSecondary,
@@ -412,7 +412,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                         Row(children: [
                           Expanded(
                             child: Text(
-                              '她的样子',
+                              '外观',
                               style: Theme.of(context)
                                   .textTheme
                                   .titleMedium
@@ -424,7 +424,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                                 onPressed: _importLocalVrm,
                                 icon: const Icon(Icons.file_upload_outlined,
                                     size: 18),
-                                label: const Text('导入自己的模型（.vrm）')),
+                                label: const Text('导入模型（.vrm）')),
                         ]),
                         const SizedBox(height: 8),
                         LayoutBuilder(builder: (context, constraints) {
@@ -442,7 +442,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                                   {
                                     'file': entry.relativePath,
                                     'name': entry.name,
-                                    'desc': '自己导入的',
+                                    'desc': '已导入',
                                   },
                               ].map((model) {
                                 final selected =
@@ -545,7 +545,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                             controller: _ageController,
                             decoration: const InputDecoration(
                               labelText: '年龄',
-                              hintText: '18 岁以上，不填按 20 岁',
+                              hintText: '需年满 18 岁，默认 20 岁',
                               prefixIcon: Icon(Icons.cake),
                             ),
                             keyboardType: TextInputType.number,
@@ -620,7 +620,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             child: Text(
-                              '可选。留空则由 AI 根据性格标签和聊天记录自然发挥',
+                              '选填。留空时根据性格标签和聊天记录生成',
                               style: Theme.of(context)
                                   .textTheme
                                   .bodySmall
@@ -653,7 +653,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             child: Text(
-                              '使用文本描述来设计专属音色，留空则使用默认音色',
+                              '根据文字描述生成专属音色。留空则使用默认音色',
                               style: Theme.of(context)
                                   .textTheme
                                   .bodySmall
@@ -665,8 +665,8 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                           const SizedBox(height: 32),
                         ]),
                         const SizedBox(height: 24),
-                        _formSection('她的作息（可以不填）', [
-                          Text('按她的性格排一张一天的时间表，她说起自己在做什么时会按这张表来。',
+                        _formSection('作息表（选填）', [
+                          Text('角色会按作息表描述自己正在做的事。',
                               style: TextStyle(
                                   color: AppTheme.textSecondary, fontSize: 13)),
                           const SizedBox(height: 12),
@@ -691,14 +691,14 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                                     : _generateSchedule,
                                 icon: const Icon(Icons.auto_awesome, size: 16),
                                 label: Text(_generatingSchedule
-                                    ? '正在排…'
+                                    ? '正在生成…'
                                     : _customSchedule == null
-                                        ? '让 AI 排一张'
-                                        : '重新排一张')),
+                                        ? '自动生成'
+                                        : '重新生成')),
                           ),
                         ]),
                         const SizedBox(height: 24),
-                        // 微信聊天风格模仿
+                        // 模仿微信聊天风格
                         Card(
                           child: Padding(
                             padding: const EdgeInsets.all(24),
@@ -711,7 +711,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                                         color: colorScheme.primary),
                                     const SizedBox(width: 8),
                                     Text(
-                                      '微信聊天风格模仿',
+                                      '模仿微信聊天风格',
                                       style: Theme.of(context)
                                           .textTheme
                                           .titleMedium
@@ -722,7 +722,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  '可选。粘贴你和对方的微信聊天记录，创建角色后，她在主界面和你聊天时会一直模仿聊天记录中这个人的语气',
+                                  '选填。粘贴微信聊天记录后，角色会模仿对方的语气',
                                   style: Theme.of(context)
                                       .textTheme
                                       .bodySmall
@@ -776,7 +776,7 @@ class _CharacterCreatePageState extends ConsumerState<CharacterCreatePage> {
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 12),
                                   child: Text(
-                                    '留空则按普通方式聊天；填写后她会用聊天记录里「对方微信名」的口吻和你对话',
+                                    '留空则使用默认语气；填写后按聊天记录中「对方微信名」的语气回复',
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodySmall

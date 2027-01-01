@@ -33,7 +33,7 @@ void main() {
     await tester.enterText(find.byKey(const ValueKey('course-start')), '八点');
     await tester.tap(find.byKey(const ValueKey('course-save')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('08:00 这样'), findsOneWidget);
+    expect(find.textContaining('格式为 08:00'), findsOneWidget);
     await tester.enterText(find.byKey(const ValueKey('course-start')), '08:00');
     await tester.enterText(find.byKey(const ValueKey('course-end')), '09:40');
     await tester.tap(find.byKey(const ValueKey('course-save')));
@@ -42,7 +42,7 @@ void main() {
     expect((course.start, course.end), (480, 580));
     await tester.tap(find.byKey(ValueKey('course-${course.id}')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('删掉'));
+    await tester.tap(find.text('删除'));
     await tester.pumpAndSettle();
     expect(service().load().courses, isEmpty);
   });
@@ -55,7 +55,7 @@ void main() {
         '课程名称,星期,开始节数,结束节数,老师,地点,周数\n高等数学,1,3,4,张三,教3,1-16\n大学物理,4,1,2,,,1-15单');
     await tester.tap(find.byKey(const ValueKey('timetable-paste-ok')));
     await tester.pumpAndSettle();
-    expect(find.text('认出 2 节课，核对一下'), findsOneWidget);
+    expect(find.text('识别到 2 节课，请核对'), findsOneWidget);
     final ok = find.byKey(const ValueKey('timetable-import-ok'));
     expect(tester.widget<FilledButton>(ok).onPressed, isNull,
         reason: '没选第几周不能存');

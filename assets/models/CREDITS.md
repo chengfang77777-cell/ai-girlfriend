@@ -11,7 +11,7 @@
 
 2026-12-30 换上。原件和可编辑工程都在 `D:\AIClaude\备份与素材\模型原件\`，图案是自己画的：
 
-- 林小满：在 VRoid Studio 里换成自带的空白款卫衣、百褶裙、运动鞋、短袜，用 `tool/prepare_xiaoman.py` 上色（`xiaoman.vrm`、`xiaoman.vroid`）。
+- 林小满：在 VRoid Studio 里换成自带的空白款卫衣、百褶裙、运动鞋、短袜，加一副自带的眼镜，用 `tool/prepare_xiaoman.py` 上色、把眼镜改成太阳镜推到头顶（`xiaoman_glasses.vrm`、`xiaoman_glasses.vroid`）。
 - 夏柠：样例 O 是孩子的身材，先调成 161 厘米的成年体型和脸型，再换成空白款针织衫、百褶裙、乐福鞋、连裤袜，脸重新捏过（黑发、冷灰青眼），用 `tool/prepare_xianing.py` 上色、加发带（`xianing.vrm`、`xianing.vroid`）。
 - 沈知意：按人设重新设计，深棕长发、奶白短西装、黑高领、包臀裙、黑丝高跟，用 `tool/prepare_zhiyi.py` 上色（`zhiyi.vrm`、`zhiyi.vroid`）。
 - 温念：重新设计，奶茶色齐肩发、猫耳、粉色针织开衫，用 `tool/prepare_wennian.py` 上色（`wennian.vrm`、`wennian.vroid`）。
@@ -22,7 +22,7 @@
 
 | 角色 | 文件 | 原模型 | 我们改了什么 |
 |---|---|---|---|
-| 苏晚 | `senpai.vrm` | [Girl](https://hub.vroid.com/en/characters/4868013692147345810/models/5941853961495190026) | 脸、头发、骨架是原模型的，肤色调白；身体、内搭、短裤、开衫、袜子在 VRoid Studio 里新做，乐福鞋是 VRoid 自带款（`tool/prepare_suwan.py`） |
+| 苏晚 | `senpai.vrm` | [Girl](https://hub.vroid.com/en/characters/4868013692147345810/models/5941853961495190026) | 脸、头发、骨架是原模型的，肤色调白；身体、长大衣、针织内搭、西裤、高跟短靴在 VRoid Studio 里用自带模板新做（`suwan_coat.vroid`），用 `tool/prepare_suwan.py` 接上、上色 |
 | 拉姆 | `ram.vrm` | [Ram / Rem - Ram](https://hub.vroid.com/en/characters/5146862310943805824/models/791936612988176346) | 衣服加了面料质感（`tool/prepare_guests.py`） |
 | 蕾姆 | `rem.vrm` | [Ram / Rem - Rem](https://hub.vroid.com/en/characters/5146862310943805824/models/2201949042460266574) | 同上 |
 

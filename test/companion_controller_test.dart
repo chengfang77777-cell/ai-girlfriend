@@ -307,6 +307,26 @@ void main() {
     expect(bridge.closeToTray, [true, false]);
   });
 
+  test('桌宠大小：托盘菜单选一档就生效，超出范围会收住，停下来才存盘', () async {
+    await create(
+        settings: const CompanionSettings(proactive: false, petMode: true));
+    expect(controller.settings.petSizeCm, CompanionSettings.defaultPetSizeCm);
+    expect(
+        CompanionController.petSizes.values,
+        everyElement(inInclusiveRange(
+            CompanionSettings.minPetSizeCm, CompanionSettings.maxPetSizeCm)));
+    bridge.tray.add('size:9.0');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.settings.petSizeCm, 9);
+    await controller.resizePet(factor: 100);
+    expect(controller.settings.petSizeCm, CompanionSettings.maxPetSizeCm);
+    await controller.resizePet(cm: .1);
+    expect(controller.settings.petSizeCm, CompanionSettings.minPetSizeCm);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(CompanionSettings.load(storage).petSizeCm,
+        CompanionSettings.minPetSizeCm);
+  });
+
   test('窗口被盖住、露出来：只通知界面，不算藏起来', () async {
     await create(settings: const CompanionSettings(proactive: false));
     bridge.covered.add(true);

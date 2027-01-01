@@ -30,6 +30,7 @@ import 'daily_life.dart';
 import 'game_profile.dart';
 import 'history_recall.dart';
 import 'memory_service.dart';
+import 'pet_layout.dart';
 import 'mood_service.dart';
 import 'proactive_policy.dart';
 import 'reminder_service.dart';
@@ -319,12 +320,12 @@ class CompanionController extends ChangeNotifier {
     if (next == _mode) return true;
     if (next.watchesScreen) {
       if (_apiOf() == null) {
-        host?.showCompanionNotice('请先在设置里填好语言模型的 API Key');
+        host?.showCompanionNotice('请先在设置中填写语言模型的 API Key');
         return false;
       }
       if (_visionOf() == null) {
         host?.showCompanionNotice(
-            '${next.label}需要看屏幕：请先在设置的「识图模型」里选一个模型并填好密钥');
+            '${next.label}需要读取屏幕，请先在设置的「识图模型」中选择模型并填写密钥');
         return false;
       }
     }
@@ -720,31 +721,83 @@ class CompanionController extends ChangeNotifier {
   bool get seeThrough =>
       _started && _settings.petMode && _settings.petSeeThrough;
 
-  /// 去掉背景时窗口高一些：她是全身站着的。
-  Future<void> _applyPetMode() => bridge.setPetMode(_settings.petMode,
-      width: 340,
-      height: _settings.petSeeThrough ? 580 : 500,
+  double _pixelsPerCm = 96 / 2.54;
+
+  /// 桌宠小窗此刻怎么摆（大小跟着设置里的厘米数走）
+  PetLayout get petLayout => PetLayout(
+      sizeCm: _settings.petSizeCm,
+      pixelsPerCm: _pixelsPerCm,
       seeThrough: _settings.petSeeThrough);
+
+  Future<void> _applyPetMode() async {
+    if (_settings.petMode) {
+      final measured = await bridge.pixelsPerCm();
+      if (measured != _pixelsPerCm) {
+        _pixelsPerCm = measured;
+        notifyListeners();
+      }
+    }
+    final layout = petLayout;
+    await bridge.setPetMode(_settings.petMode,
+        width: layout.window.width.round(),
+        height: layout.window.height.round(),
+        figure: layout.figure,
+        seeThrough: _settings.petSeeThrough);
+  }
+
+  /// 改桌宠的大小（厘米），[factor] 是在现在的基础上放大几倍。
+  Future<void> resizePet({double? cm, double factor = 1}) {
+    final next = ((cm ?? _settings.petSizeCm) * factor)
+        .clamp(CompanionSettings.minPetSizeCm, CompanionSettings.maxPetSizeCm)
+        .toDouble();
+    if ((next - _settings.petSizeCm).abs() < .01) return Future.value();
+    _settings = _settings.copyWith(petSizeCm: next);
+    notifyListeners();
+    // 滚轮、滑块一口气改很多次：窗口马上跟着变，停下来再写盘、更新菜单
+    _petSizeTimer?.cancel();
+    _petSizeTimer = Timer(const Duration(milliseconds: 400), () {
+      unawaited(_settings.save(storage));
+      if (_started) unawaited(_refreshTray());
+    });
+    return _started ? _applyPetMode() : Future.value();
+  }
+
+  Timer? _petSizeTimer;
+
+  /// 托盘菜单里能直接选的几档
+  static const petSizes = {
+    '小（4 厘米）': 4.0,
+    '标准（6 厘米）': 6.0,
+    '大（9 厘米）': 9.0,
+    '特大（13 厘米）': 13.0,
+  };
 
   Future<void> _refreshTray() => bridge.setTray(
         enabled: true,
         tooltip: _settings.paused
             ? 'AI 女友（陪伴已暂停）'
             : _mode.watchesScreen
-                ? 'AI 女友（${_mode.label}中，正在看屏幕）'
+                ? 'AI 女友（${_mode.label}中，正在读取屏幕）'
                 : 'AI 女友',
         items: [
-          const TrayItem('toggle', '显示 / 隐藏她'),
-          TrayItem('work', '工作陪伴（看屏幕）',
+          const TrayItem('toggle', '显示 / 隐藏窗口'),
+          TrayItem('work', '工作陪伴（读取屏幕）',
               checked: _mode == CompanionMode.work),
           TrayItem(
               'game',
               _settings.hideInFullscreen
-                  ? '游戏陪伴（看屏幕，她会藏起来）'
-                  : '游戏陪伴（看屏幕）',
+                  ? '游戏陪伴（读取屏幕，隐藏窗口）'
+                  : '游戏陪伴（读取屏幕）',
               checked: _mode == CompanionMode.game),
           TrayItem('pet', '桌宠小窗', checked: _settings.petMode),
-          TrayItem('pause', '暂停陪伴（不看屏幕、不主动说话）',
+          if (_settings.petMode) ...[
+            for (final size in petSizes.entries)
+              TrayItem('size:${size.value}', size.key,
+                  group: '桌宠大小',
+                  checked: (_settings.petSizeCm - size.value).abs() < .05),
+            const TrayItem('petHome', '移回右下角'),
+          ],
+          TrayItem('pause', '暂停陪伴',
               checked: _settings.paused),
           const TrayItem('sep', '-'),
           const TrayItem('quit', '退出'),
@@ -773,6 +826,10 @@ class CompanionController extends ChangeNotifier {
             : CompanionMode.game));
       case 'pet':
         unawaited(updateSettings(_settings.copyWith(petMode: !_settings.petMode)));
+      case 'petHome':
+        unawaited(bridge.resetPetPosition());
+      case final size when size.startsWith('size:'):
+        unawaited(resizePet(cm: double.tryParse(size.substring(5))));
       case 'pause':
         unawaited(updateSettings(_settings.copyWith(paused: !_settings.paused)));
       case 'quit':
@@ -999,7 +1056,7 @@ class CompanionController extends ChangeNotifier {
         final gone = await reminders.cancel(args['text'] as String);
         return (
           notice: gone.isEmpty
-              ? '没有找到这条提醒，可以在「她记得的事」里看'
+              ? '没有找到这条提醒，可以在「记忆管理」里看'
               : '已取消提醒：${gone.map((r) => r.text).join('、')}',
           undo: null,
         );
@@ -2186,6 +2243,7 @@ class CompanionController extends ChangeNotifier {
     _timer?.cancel();
     _gameStateTimer?.cancel();
     _overheardTimer?.cancel();
+    _petSizeTimer?.cancel();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }

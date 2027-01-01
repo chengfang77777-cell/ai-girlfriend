@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:typed_data';
-import 'dart:ui' show Rect;
 
 import 'package:ai_girlfriend/data/desktop_bridge.dart';
 import 'package:ai_girlfriend/data/storage_service.dart';
 import 'package:ai_girlfriend/models/character.dart';
 import 'package:ai_girlfriend/models/message.dart';
+import 'package:flutter/painting.dart' show EdgeInsets, Rect, Size;
 
 /// 只实现陪伴功能用到的那部分存储接口。
 class MemoryStorage implements StorageService {
@@ -160,12 +160,30 @@ class FakeBridge extends NoopDesktopBridge {
   Future<void> setPetMode(bool enabled,
           {int width = 340,
           int height = 500,
-          int? x,
-          int? y,
+          Rect? figure,
           bool seeThrough = false}) async {
     petModes.add(enabled);
+    petFigure = figure;
+    petWindow = Size(width.toDouble(), height.toDouble());
     this.seeThrough.add(seeThrough);
   }
+
+  /// 最近一次小窗的大小，和她在里面站的位置
+  Rect? petFigure;
+  Size? petWindow;
+  final drags = <String>[];
+  int menus = 0, homecomings = 0;
+  final placed = StreamController<EdgeInsets>.broadcast();
+  @override
+  Future<void> petDrag(String phase) async => drags.add(phase);
+  @override
+  Future<void> showMenu() async => menus++;
+  @override
+  Future<void> resetPetPosition() async => homecomings++;
+  @override
+  Future<double> pixelsPerCm() async => 50;
+  @override
+  Stream<EdgeInsets> get petPlaced => placed.stream;
 
   @override
   Future<void> setHitRegions(List<Rect> regions) async => hitRegions = regions;

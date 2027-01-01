@@ -216,6 +216,9 @@ class _AvatarDisplayState extends State<AvatarDisplay>
     return false;
   }
 
+  /// 桌宠被拎起来了：这一下不算戳她
+  Future<void> cancelTouch() => _runScript('window.cancelTouch?.();');
+
   Future<void> cancelHighFive() => _runScript('window.cancelHighFive?.();');
 
   Future<void> celebrateStudyCompletion(String? replyId) =>
@@ -639,12 +642,12 @@ class _AvatarDisplayState extends State<AvatarDisplay>
   /// 失败页上的“重新加载”。页面还在就只重新加载模型，页面都没起来就整个重来。
   /// 给你看的说法；原始错误写在 app.log 里。
   String get _friendlyError => _lastError.contains('WebView')
-      ? '显示她要用的 WebView2 组件没有启动起来。重新加载试试，还不行就重启电脑。'
+      ? 'WebView2 组件启动失败。请重新加载，如仍无效请重启电脑。'
       : _lastError.contains('超时')
-          ? '加载花的时间太久了，可能是电脑正忙。'
+          ? '加载超时，电脑可能正忙，请重试。'
           : _lastError.contains('反复崩溃')
-          ? '显卡或内嵌浏览器连着出了几次问题。关掉占显存的程序再重新加载；文字和语音聊天不受影响。'
-          : '她的模型没有加载成功，多半再试一次就好。文字聊天不受影响。';
+          ? '显卡或内嵌浏览器多次出错。请关闭占用显存的程序后重新加载。文字和语音聊天不受影响。'
+          : '模型加载失败，请重试。文字聊天不受影响。';
 
   Future<void> _retryLoad() async {
     if (_pageReady && (_windowsCtrl != null || _mobileCtrl != null)) {
@@ -743,6 +746,7 @@ class _AvatarDisplayState extends State<AvatarDisplay>
         'emotion-driver.js',
         'high-five.js',
         'gesture-library.js',
+        'stand-motion.js',
         'eye-life.js',
         'presence.js',
         'scene-light.js',
@@ -946,6 +950,7 @@ class _AvatarDisplayState extends State<AvatarDisplay>
         });
 
         await _windowsCtrl!.loadUrl('$base/viewer.html?wheelRouting=flutter'
+            '${widget.roomId == null ? '' : '&room=1'}'
             '&background=${Uri.encodeQueryComponent(widget.backgroundId ?? 'dreamy_starry')}'
             '&motion=${Uri.encodeQueryComponent(widget.backgroundMotion)}');
       } else {
@@ -1155,7 +1160,13 @@ class _AvatarDisplayState extends State<AvatarDisplay>
         child: Stack(fit: StackFit.expand, children: [
           // WebView for Windows
           if (Platform.isWindows && _windowsCtrl != null)
-            Webview(_windowsCtrl!),
+            // 桌宠画得很小：按两倍细画再缩，头发丝和描边才不糊
+            Webview(_windowsCtrl!,
+                scaleFactor: widget.petView
+                    ? MediaQuery.devicePixelRatioOf(context) * 2
+                    : null,
+                filterQuality:
+                    widget.petView ? FilterQuality.medium : FilterQuality.none),
           // WebView for mobile
           if (!Platform.isWindows && _mobileCtrl != null)
             WebViewWidget(controller: _mobileCtrl!),
@@ -1192,7 +1203,7 @@ class _AvatarDisplayState extends State<AvatarDisplay>
                           child: CircularProgressIndicator(
                               strokeWidth: 2, color: AppTheme.textSecondary)),
                       const SizedBox(width: 10),
-                      Text('她正在过来…',
+                      Text('正在加载角色…',
                           style: TextStyle(
                               fontSize: 13, color: AppTheme.textPrimary)),
                     ]),
@@ -1208,7 +1219,7 @@ class _AvatarDisplayState extends State<AvatarDisplay>
                 child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Text('她没能过来',
+                Text('加载失败',
                     style: TextStyle(
                         color: AppTheme.textPrimary,
                         fontSize: 18,

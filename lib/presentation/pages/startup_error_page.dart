@@ -59,15 +59,15 @@ class _StartupErrorAppState extends State<StartupErrorApp> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Builder(
-                            builder: (context) => Text('聊天数据没能打开',
+                            builder: (context) => Text('无法打开聊天数据',
                                 style:
                                     Theme.of(context).textTheme.headlineSmall)),
                         const SizedBox(height: 10),
                         Text(
                             _locked
-                                ? '可能是应用已经开着一个了（看看任务栏右下角的托盘图标），关掉它再重试。你的数据没有被改动。'
-                                : '数据文件认不出来，可能是换过电脑或 Windows 账户，也可能是文件坏了。文件原样留着，没有被改动。'
-                                    '可以先重试；还是不行的话，换回最近的备份，或者从头开始。',
+                                ? '应用可能已在运行，请检查任务栏托盘图标，退出后重试。数据未被改动。'
+                                : '无法识别数据文件。可能更换过电脑或 Windows 账户，或文件已损坏。原文件未被改动。'
+                                    '请先重试。如仍无法打开，可以恢复最近的备份，或重新开始。',
                             style: TextStyle(
                                 height: 1.7, color: AppTheme.textSecondary)),
                         const SizedBox(height: 22),
@@ -95,7 +95,7 @@ class _StartupErrorAppState extends State<StartupErrorApp> {
                                           await widget.backups.setAside();
                                           await widget.onRetry();
                                         }),
-                                child: const Text('从头开始（旧文件移到一边，不删）')),
+                                child: const Text('重新开始（保留旧文件）')),
                         ]),
                       ]),
                 ),

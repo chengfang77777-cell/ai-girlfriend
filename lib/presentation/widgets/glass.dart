@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../../core/theme.dart';
+import 'press_scale.dart';
 
 /// 玻璃质感的统一参数（参照 iOS 的材质：背景模糊 + 提高饱和度 + 半透明白 +
 /// 边缘高光）。颜色全部是中性的，页面上的色彩来自后面透出来的内容。
@@ -245,17 +246,36 @@ class GlassIconButton extends StatelessWidget {
         color ?? AppTheme.textPrimary.withOpacity(enabled ? .86 : .3);
     return Tooltip(
       message: tooltip,
-      child: Material(
-        color: active ? Glass.fill : Colors.transparent,
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onPressed,
-          hoverColor: Glass.fill,
-          child: SizedBox(
-            width: size,
-            height: size,
-            child: Icon(icon, size: size * .5, color: foreground),
+      child: PressScale(
+        enabled: enabled,
+        pressed: .86,
+        child: Material(
+          color: active ? Glass.fill : Colors.transparent,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          animationDuration: const Duration(milliseconds: 180),
+          child: InkWell(
+            onTap: onPressed,
+            hoverColor: Glass.fill,
+            hoverDuration: const Duration(milliseconds: 120),
+            child: SizedBox(
+              width: size,
+              height: size,
+              // 图标换了（开 / 关、播放 / 停）时缩着换过去
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 200),
+                transitionBuilder: (child, animation) => ScaleTransition(
+                    scale: Tween<double>(begin: .6, end: 1)
+                        .chain(CurveTween(curve: Curves.easeOutBack))
+                        .animate(animation),
+                    child: FadeTransition(
+                        opacity: animation
+                            .drive(CurveTween(curve: const Interval(0, .6))),
+                        child: child)),
+                child: Icon(icon,
+                    key: ValueKey(icon), size: size * .5, color: foreground),
+              ),
+            ),
           ),
         ),
       ),
@@ -278,8 +298,8 @@ class GlassSegment<T> {
   final String? tooltip;
 }
 
-/// 胶囊形分段选择：选中的一格是白色滑块。[compact] 时只显示图标。
-class GlassSegmented<T> extends StatelessWidget {
+/// 胶囊形分段选择：选中的一格是白色滑块，换选项时滑过去。[compact] 时只显示图标。
+class GlassSegmented<T> extends StatefulWidget {
   const GlassSegmented({
     super.key,
     required this.segments,
@@ -298,7 +318,30 @@ class GlassSegmented<T> extends StatelessWidget {
   final Color? accent;
 
   @override
+  State<GlassSegmented<T>> createState() => _GlassSegmentedState<T>();
+}
+
+class _GlassSegmentedState<T> extends State<GlassSegmented<T>> {
+  final _row = GlobalKey();
+  final _keys = <T, GlobalKey>{};
+
+  /// 滑块该在的位置；第一次排版之前不知道，先不画
+  Rect? _thumb;
+
+  /// 每一格宽窄不一，排完版才知道滑块停在哪、多宽
+  void _measure() {
+    if (!mounted) return;
+    final row = _row.currentContext?.findRenderObject();
+    final cell = _keys[widget.selected]?.currentContext?.findRenderObject();
+    if (row is! RenderBox || cell is! RenderBox || !cell.hasSize) return;
+    final rect = cell.localToGlobal(Offset.zero, ancestor: row) & cell.size;
+    if (rect != _thumb) setState(() => _thumb = rect);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    final thumb = _thumb;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: Glass.fill,
@@ -306,15 +349,37 @@ class GlassSegmented<T> extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.all(3),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          for (final segment in segments)
-            _SegmentButton<T>(
-              segment: segment,
-              selected: segment.value == selected,
-              compact: compact,
-              accent: accent,
-              onTap: () => onSelected(segment.value),
+        child: Stack(children: [
+          if (thumb != null)
+            AnimatedPositioned.fromRect(
+              rect: thumb,
+              duration: const Duration(milliseconds: 360),
+              curve: Curves.easeInOutCubicEmphasized,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Glass.thumb,
+                  borderRadius: BorderRadius.circular(17),
+                  boxShadow: const [
+                    BoxShadow(
+                        color: Color(0x1F000000),
+                        blurRadius: 8,
+                        offset: Offset(0, 3)),
+                    BoxShadow(color: Color(0x0A000000), blurRadius: 1),
+                  ],
+                ),
+              ),
             ),
+          Row(key: _row, mainAxisSize: MainAxisSize.min, children: [
+            for (final segment in widget.segments)
+              _SegmentButton<T>(
+                key: _keys.putIfAbsent(segment.value, GlobalKey.new),
+                segment: segment,
+                selected: segment.value == widget.selected,
+                compact: widget.compact,
+                accent: widget.accent,
+                onTap: () => widget.onSelected(segment.value),
+              ),
+          ]),
         ]),
       ),
     );
@@ -323,6 +388,7 @@ class GlassSegmented<T> extends StatelessWidget {
 
 class _SegmentButton<T> extends StatelessWidget {
   const _SegmentButton({
+    super.key,
     required this.segment,
     required this.selected,
     required this.compact,
@@ -347,45 +413,37 @@ class _SegmentButton<T> extends StatelessWidget {
         button: true,
         selected: selected,
         label: segment.label,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          decoration: BoxDecoration(
-            color: selected ? Glass.thumb : Colors.transparent,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
             borderRadius: BorderRadius.circular(17),
-            boxShadow: selected
-                ? const [
-                    BoxShadow(
-                        color: Color(0x1F000000),
-                        blurRadius: 8,
-                        offset: Offset(0, 3)),
-                    BoxShadow(color: Color(0x0A000000), blurRadius: 1),
-                  ]
-                : null,
-          ),
-          child: Material(
-            type: MaterialType.transparency,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(17),
-              onTap: onTap,
+            onTap: onTap,
+            child: PressScale(
+              pressed: .94,
               child: Padding(
                 padding: EdgeInsets.symmetric(
                     horizontal: compact ? 10 : 13, vertical: 7),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(segment.icon, size: 16, color: foreground),
-                  if (!compact) ...[
-                    const SizedBox(width: 6),
-                    ExcludeSemantics(
-                      child: Text(segment.label,
-                          style: TextStyle(
-                              fontSize: 13,
-                              height: 1.2,
-                              fontWeight:
-                                  selected ? FontWeight.w600 : FontWeight.w400,
-                              color: foreground)),
-                    ),
-                  ],
-                ]),
+                child: TweenAnimationBuilder<Color?>(
+                  duration: const Duration(milliseconds: 220),
+                  tween: ColorTween(end: foreground),
+                  builder: (context, color, _) =>
+                      Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(segment.icon, size: 16, color: color),
+                    if (!compact) ...[
+                      const SizedBox(width: 6),
+                      ExcludeSemantics(
+                        child: Text(segment.label,
+                            style: TextStyle(
+                                fontSize: 13,
+                                height: 1.2,
+                                fontWeight: selected
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: color)),
+                      ),
+                    ],
+                  ]),
+                ),
               ),
             ),
           ),
@@ -416,7 +474,10 @@ class GlassPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GlassSurface(
+    return PressScale(
+      enabled: onTap != null,
+      pressed: .96,
+      child: GlassSurface(
       radius: 18,
       color: color ?? Glass.bar,
       shadow: false,
@@ -445,6 +506,7 @@ class GlassPill extends StatelessWidget {
             if (trailing != null) ...[const SizedBox(width: 8), trailing!],
           ]),
         ),
+      ),
       ),
     );
   }

@@ -79,13 +79,13 @@ void main() {
     expect(bridge.petModes, [true]);
     expect(find.byTooltip('回到大窗口'), findsOneWidget);
     expect(find.byTooltip('语音输入'), findsOneWidget);
-    expect(find.byTooltip('藏起来（点托盘图标叫她回来）'), findsOneWidget);
+    expect(find.byTooltip('隐藏（点击托盘图标恢复）'), findsOneWidget);
     expect(find.text(testCharacter.name), findsOneWidget);
     expect(find.text('工作陪伴'), findsNothing, reason: '小窗里不放大窗口的导航');
     expect(find.byType(TextField), findsOneWidget);
 
     // 点“藏起来”：窗口隐藏
-    await tester.tap(find.byTooltip('藏起来（点托盘图标叫她回来）'));
+    await tester.tap(find.byTooltip('隐藏（点击托盘图标恢复）'));
     await tester.pump();
     expect(bridge.visibility, [false]);
     expect(controller.windowHidden, isTrue);
@@ -123,20 +123,56 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byTooltip('回到大窗口'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing, reason: '点了「输入文字」才有输入框');
+    expect(bridge.hitRegions, hasLength(2), reason: '露出来的按钮也能点');
+    final bar = bridge.hitRegions.last;
+    await tester.tap(find.byTooltip('输入文字'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(TextField), findsOneWidget);
-    expect(bridge.hitRegions, hasLength(3), reason: '露出来的按钮、输入框也能点');
+    expect(bridge.hitRegions.last.height, greaterThan(bar.height),
+        reason: '输入框那一块也能点');
+    expect(tester.takeException(), isNull);
 
     // 打了一半字时不收
     await tester.enterText(find.byType(TextField), '等等');
     bridge.hover.add(false);
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 7));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(TextField), findsOneWidget);
     await tester.enterText(find.byType(TextField), '');
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 7));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(TextField), findsNothing);
     expect(bridge.hitRegions, hasLength(1));
+    await unmount(tester);
+  });
+
+  testWidgets('切到桌宠再切回来，番茄钟照走，头顶看得到剩余时间', (tester) async {
+    final controller =
+        await mount(tester, const HomePage(), const Size(1280, 720));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('陪学'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('开始陪学'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    tester.view.physicalSize = const Size(340, 580);
+    await controller
+        .updateSettings(controller.settings.copyWith(petMode: true));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    final clock = find.textContaining(RegExp(r'^\d+:\d\d$'));
+    expect(clock, findsOneWidget);
+    tester.view.physicalSize = const Size(1280, 720);
+    await controller
+        .updateSettings(controller.settings.copyWith(petMode: false));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    expect(find.text('暂停'), findsOneWidget, reason: '还在计时');
     await unmount(tester);
   });
 
@@ -183,6 +219,7 @@ void main() {
       await tester.tap(button);
       await tester.pump();
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(CompanionSettings.load(storage).weatherSound, isFalse);
       expect(find.byIcon(Icons.volume_off_rounded), findsOneWidget);
       expect(find.byTooltip('打开环境音'), findsOneWidget);
@@ -191,6 +228,7 @@ void main() {
       await tester.tap(button);
       await tester.pump();
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(controller.settings.weatherSound, isTrue);
       expect(controller.settings.weatherVolume,
           CompanionSettings.defaultWeatherVolume, reason: '打开就要听得见');
@@ -275,26 +313,26 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(tester.takeException(), isNull);
     expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
-    expect(find.text('没有在看屏幕'), findsOneWidget);
-    expect(find.text('此刻，陪着你'), findsOneWidget);
+    expect(find.text('未读取屏幕'), findsOneWidget);
+    expect(find.text('在线'), findsOneWidget);
 
     await tester.tap(find.text('游戏陪伴'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(controller.mode, CompanionMode.chat);
     expect(find.textContaining('API Key'), findsOneWidget);
-    expect(find.text('没有在看屏幕'), findsOneWidget);
+    expect(find.text('未读取屏幕'), findsOneWidget);
     expect(bridge.captures, 0);
     expect(bridge.visibility, isEmpty);
 
     // 收起聊天面板只留输入框，再展开
-    await tester.tap(find.byTooltip('收起聊天，只看她'));
+    await tester.tap(find.byTooltip('收起聊天'));
     await tester.pump();
-    expect(find.text('慢慢说，我在听'), findsNothing);
+    expect(find.text('聊天记录'), findsNothing);
     expect(find.byType(TextField), findsOneWidget);
     await tester.tap(find.byTooltip('展开聊天记录'));
     await tester.pump();
-    expect(find.text('慢慢说，我在听'), findsOneWidget);
+    expect(find.text('聊天记录'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await controller
@@ -331,12 +369,12 @@ void main() {
       expect(find.textContaining('工作陪伴'), findsWidgets);
 
       // 截图间隔可以自己调：工作陪伴默认 60 秒，游戏陪伴默认 20 秒
-      expect(find.text('工作陪伴：每 60 秒看一次屏幕'), findsOneWidget);
-      expect(find.text('游戏陪伴：每 20 秒看一次屏幕'), findsOneWidget);
+      expect(find.text('工作陪伴：每 60 秒读取一次屏幕'), findsOneWidget);
+      expect(find.text('游戏陪伴：每 20 秒读取一次屏幕'), findsOneWidget);
       await controller
           .updateSettings(controller.settings.copyWith(gameShotSeconds: 5));
       await tester.pumpAndSettle();
-      expect(find.text('游戏陪伴：每 5 秒看一次屏幕'), findsOneWidget);
+      expect(find.text('游戏陪伴：每 5 秒读取一次屏幕'), findsOneWidget);
       expect(CompanionSettings.load(storage).gameShotSeconds, 5);
 
       await unmount(tester);
@@ -354,7 +392,7 @@ void main() {
       await mount(tester, const SettingsPage(initial: SettingsSection.voice),
           Size(width, 900));
       await tester.pumpAndSettle();
-      expect(find.text('试听一句'), findsNothing);
+      expect(find.text('试听'), findsNothing);
       expect(tester.takeException(), isNull);
       await unmount(tester);
     });

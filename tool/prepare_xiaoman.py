@@ -1,6 +1,6 @@
-"""把 VRoid 里导出的林小满（官方样例 AvatarSample_A 换成自带空白款卫衣、百褶裙、运动鞋、短袜）上色，做成应用里用的模型。
+"""把 VRoid 里导出的林小满（官方样例 AvatarSample_A 换成自带空白款卫衣、百褶裙、运动鞋、短袜，加一副自带的眼镜）上色，做成应用里用的模型。
 
-    python tool/prepare_xiaoman.py <VRoid 导出的 xiaoman.vrm> assets/models/genki.vrm [头像.png]
+    python tool/prepare_xiaoman.py <VRoid 导出的 xiaoman_glasses.vrm> assets/models/genki.vrm [头像.png]
 
 样例 A 的条款允许修改和免费再分发，不能把模型文件收费卖，也不能标成 CC0：
 https://vroid.pixiv.help/hc/en-us/articles/4402394424089
@@ -8,6 +8,7 @@ https://vroid.pixiv.help/hc/en-us/articles/4402394424089
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).parent))
-from vroid_dress import Model, canvas, chart, cuff, dye, enrich, fabric, finish, folds, repaint, sheen, weave  # noqa: E402
+from vroid_dress import Model, canvas, chart, cuff, dye, enrich, fabric, finish, folds, outline, parts, repaint, sheen, weave  # noqa: E402
 
 CREAM, CORAL, NAVY = (255, 248, 238), (242, 112, 94), (54, 68, 114)
 WHITE, YELLOW = (255, 255, 255), (255, 200, 92)
@@ -125,6 +126,56 @@ def socks(blank: Image.Image) -> Image.Image:
     return Image.fromarray(a)
 
 
+GLASSES, FRAME = ("Accessory_GlassesHiFrame", "Accessory_GlassesHiLens"), (228, 74, 62)
+PUSH, SIZE, REST = 40, 1.10, -.084  # 往上推多少度，放大多少，镜片下沿停在头顶前后哪个位置
+
+
+def sunglasses(model: Model) -> None:
+    """太阳镜：把戴在眼睛上的眼镜推到头顶，镜片下沿搁在头发上，镜腿往后插进头发"""
+    gltf = model.gltf
+    lens = chart(model, GLASSES[1], 512)  # 镜片上每个点戴在眼睛前时的位置，渐变和反光照着画
+    x, y = np.abs(np.nan_to_num(lens[..., 0])), np.nan_to_num(lens[..., 1], nan=1.41)
+    t = np.clip((y - 1.379) / .058, 0, 1)[..., None]
+    glass = np.array((214, 122, 92)) * (1 - t) + np.array((52, 38, 62)) * t
+    side = np.nan_to_num(lens[..., 0]) - np.sign(np.nan_to_num(lens[..., 0])) * .041
+    for at, wide, k in ((-.006, .0042, .42), (.004, .0016, .30)):  # 两道斜着的反光
+        glass += (255 - glass) * (k * np.clip((wide - np.abs(side - at - (y - 1.41) * .55)) / .0008, 0, 1))[..., None]
+    items = gltf["extensions"]["VRM"]["materialProperties"]
+    frame, clear = (model.material(k) for k in GLASSES)
+    # 镜片下面是头发，透明没有意义，画成不透明的
+    keep = {k: items[clear][k] for k in ("name", "textureProperties")}
+    items[clear] = json.loads(json.dumps(items[frame])) | keep
+    gltf["materials"][clear] |= {"alphaMode": "OPAQUE"}
+    repaint(model, {GLASSES[0]: lambda old: Image.new("RGBA", (64, 64), FRAME + (255,)),
+                    GLASSES[1]: lambda old: Image.fromarray(glass.clip(0, 255).astype("uint8"))})
+
+    fabric(model, GLASSES[1], None, sheen((255, 236, 226), (-.35, .5, .5, .35, .16)))  # 自带的反光转到某个角度会亮成一片青色
+
+    hair = np.concatenate([model.rows(p["attributes"]["POSITION"])[np.unique(model.rows(p["indices"]))]
+                           for m in gltf["meshes"] if m["name"].startswith("Hair") for p in m["primitives"]])
+    hair = hair[hair[:, 1] > 1.42]
+    a = np.radians(PUSH)
+    turn = np.array([[1, 0, 0], [0, np.cos(a), np.sin(a)], [0, -np.sin(a), np.cos(a)]])  # 人朝 -Z，前面抬高
+    data = []
+    for name in GLASSES:
+        part = parts(model, name)[0]
+        used = np.unique(model.rows(part["indices"]))
+        data.append((part, used, model.rows(part["attributes"]["POSITION"]), model.rows(part["attributes"]["NORMAL"])))
+    center = np.array((0, 1.41, -.08))
+    moved = [((place[used] - center) * SIZE) @ turn for _, used, place, _ in data]
+    front = np.concatenate([m[np.abs(place[used, 2] + .08) < .014] for m, (_, used, place, _) in zip(moved, data)])
+    back = REST - front[:, 2].min()
+    rise = -9.
+    for q in front:
+        near = hair[(np.abs(hair[:, 0] - q[0]) < .006) & (np.abs(hair[:, 2] - q[2] - back) < .006)]
+        if len(near):
+            rise = max(rise, near[:, 1].max() - q[1])
+    for m, (part, used, place, normal) in zip(moved, data):
+        place[used] = m + (0, rise - .002, back)
+        normal[used] = normal[used] @ turn
+        gltf["accessors"][part["attributes"]["POSITION"]] |= {"min": place.min(0).tolist(), "max": place.max(0).tolist()}
+
+
 def main() -> None:
     model = Model(Path(sys.argv[1]))
     cuff(model, "N00_005_01_Tops", .026, .034, .075, .040)
@@ -134,6 +185,8 @@ def main() -> None:
            tint=.02, fold=.06, soft=.55, shade=(.83, .77, .80))
     enrich(model, "N00_001_03_Bottoms", weave(1024, "twill"), tint=.05, soft=.6, shade=(.74, .70, .80))
     fabric(model, "N00_004_01_Shoes", None, sheen((255, 252, 246), (-.35, .6, .2, .16, .35), (.5, .35, .12, .3, .12)), soft=.6)
+    sunglasses(model)
+    outline(model, GLASSES[0], .04, (.36, .10, .10))
     finish(model, "林小满（AvatarSample_A 改）", Path(sys.argv[2]), Path(sys.argv[3]) if len(sys.argv) > 3 else None)
 
 

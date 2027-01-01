@@ -4,9 +4,12 @@
   else root.HighFive=api;
 })(typeof window!=='undefined'?window:globalThis,function(){
   'use strict';
-  const START=.95,HOLD=1.8,END=4.6666665,BLEND=.30,RELEASE=.9,WAIT=6,HIT=.15;
+  const RAISE=.95,PAUSE=1.8,END=4.6666665,BLEND=.30,RELEASE=.9,WAIT=6,HIT=.15;
   const ease=x=>{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x);};
-  function createTimeline({now,onState=()=>{},endTime=END}){
+  function createTimeline({now,onState=()=>{},endTime=END,shift=0,start}){
+    // shift：挥手片段如果是重新接过过渡的，抬手、停住的时刻往后挪这么多
+    // start：从挥手片段的哪一刻开始抬手（手刚离开待机位置那一刻，抬得才不急）
+    const START=start??RAISE+shift,HOLD=PAUSE+shift;
     let state='idle',since=0,reverseFrom=null,reverseWeight=1;
     function enter(next,time){state=next;since=time;onState(next);}
     function tick(){
@@ -81,7 +84,7 @@
       const hand=vrm.humanoid.getNormalizedBoneNode('rightHand');if(!hand)return null;
       const sampler=createPoseSampler(THREE,vrm,clip);if(!sampler.valid)return null;
       rig={vrm,clip,hand,middle:vrm.humanoid.getNormalizedBoneNode('rightMiddleProximal'),sampler};
-      timeline=createTimeline({now:()=>performance.now()/1000,onState:stateChanged,endTime:clip.duration});
+      timeline=createTimeline({now:()=>performance.now()/1000,onState:stateChanged,endTime:clip.duration,shift:clip.userData?.shift||0,start:clip.userData?.start});
       return rig;
     }
     function project(){

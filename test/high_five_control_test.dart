@@ -37,7 +37,7 @@ void main() {
       return result.future;
     });
 
-    await tester.tap(find.text('击个掌'));
+    await tester.tap(find.text('击掌'));
     await tester.pump();
     expect(find.text('抬手中…'), findsOneWidget);
     await tester.tap(find.text('抬手中…'));
@@ -52,7 +52,7 @@ void main() {
       starts++;
       return true;
     });
-    await tester.tap(find.text('击个掌'));
+    await tester.tap(find.text('击掌'));
     expect(starts, 0);
   });
 
@@ -79,7 +79,7 @@ void main() {
   for (final state in ['hit', 'returning']) {
     testWidgets('$state offers no repeated start or cancel', (tester) async {
       await mount(tester, state: state);
-      expect(find.text('击个掌'), findsNothing);
+      expect(find.text('击掌'), findsNothing);
       expect(find.text('取消'), findsNothing);
     });
   }
@@ -87,10 +87,10 @@ void main() {
   testWidgets('rejected request tells the user the character is not ready',
       (tester) async {
     await mount(tester, onStart: () async => false);
-    await tester.tap(find.text('击个掌'));
+    await tester.tap(find.text('击掌'));
     await tester.pump();
-    expect(find.text('她现在腾不出手，等一下再试'), findsOneWidget);
-    expect(find.text('击个掌'), findsOneWidget);
+    expect(find.text('当前无法击掌，请稍后再试'), findsOneWidget);
+    expect(find.text('击掌'), findsOneWidget);
   });
 
   testWidgets('mouse activation preserves an already focused input',
@@ -103,8 +103,8 @@ void main() {
     expect(focus.hasFocus, isTrue);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
-    await mouse.moveTo(tester.getCenter(find.text('击个掌')));
-    await mouse.down(tester.getCenter(find.text('击个掌')));
+    await mouse.moveTo(tester.getCenter(find.text('击掌')));
+    await mouse.down(tester.getCenter(find.text('击掌')));
     await mouse.up();
     await tester.pump();
     expect(focus.hasFocus, isTrue);

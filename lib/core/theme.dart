@@ -80,6 +80,28 @@ class AppTheme {
           color: color,
           height: height);
 
+  /// 按钮按下去时，两头圆的胶囊（[rest]）收成圆角方块，松手再变回来：
+  /// Material 3 新版按钮的手感。形状、底色、水波都由系统按钮自己过渡。
+  static ButtonStyle _lively(ButtonStyle style, OutlinedBorder rest,
+          {double corner = 12, double pressed = .95}) =>
+      style.copyWith(
+        animationDuration: const Duration(milliseconds: 180),
+        shape: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.pressed)
+                ? RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(corner))
+                : rest),
+        foregroundBuilder: (context, states, child) => AnimatedScale(
+          scale: states.contains(WidgetState.pressed) ? pressed : 1,
+          duration: Duration(
+              milliseconds: states.contains(WidgetState.pressed) ? 90 : 320),
+          curve: states.contains(WidgetState.pressed)
+              ? Curves.easeOut
+              : Curves.easeOutBack,
+          child: child,
+        ),
+      );
+
   /// 测试和旧代码里用的名字；和 [current] 是同一套。
   static ThemeData get lightTheme => current;
 
@@ -89,6 +111,10 @@ class AppTheme {
       useMaterial3: true,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFallback,
+      splashFactory: InkSparkle.splashFactory,
+      splashColor: _pick(0x1F1C1C1E, 0x29FFFFFF),
+      highlightColor: Colors.transparent,
+      hoverColor: _pick(0x0D1C1C1E, 0x14FFFFFF),
       brightness: _dark ? Brightness.dark : Brightness.light,
       colorScheme: (_dark
               ? const ColorScheme.dark()
@@ -145,43 +171,51 @@ class AppTheme {
         elevation: 8,
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: primaryColor,
-          foregroundColor: textOnPrimary,
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-          shape: const StadiumBorder(),
-          textStyle: _text(14, FontWeight.w600),
-          elevation: 0,
-          shadowColor: shadow,
-        ),
+        style: _lively(
+            ElevatedButton.styleFrom(
+              backgroundColor: primaryColor,
+              foregroundColor: textOnPrimary,
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              textStyle: _text(14, FontWeight.w600),
+              elevation: 0,
+              shadowColor: shadow,
+            ),
+            const StadiumBorder()),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          foregroundColor: primaryColor,
-          side: BorderSide(color: _pick(0x333C3C43, 0x3DFFFFFF)),
-          textStyle: _text(14, FontWeight.w600),
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
-          shape: const StadiumBorder(),
-        ),
+        style: _lively(
+            OutlinedButton.styleFrom(
+              foregroundColor: primaryColor,
+              side: BorderSide(color: _pick(0x333C3C43, 0x3DFFFFFF)),
+              textStyle: _text(14, FontWeight.w600),
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+            ),
+            const StadiumBorder()),
       ),
       filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
-          shape: const StadiumBorder(),
-          textStyle: _text(14, FontWeight.w600),
-        ),
+        style: _lively(
+            FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+              textStyle: _text(14, FontWeight.w600),
+            ),
+            const StadiumBorder()),
       ),
+      iconButtonTheme: IconButtonThemeData(
+          style: _lively(const ButtonStyle(), const CircleBorder(),
+              corner: 11, pressed: .86)),
       iconTheme: IconThemeData(color: _pick(0xFF3A3A3C, 0xFFD8D8DE), size: 22),
       listTileTheme: ListTileThemeData(
         contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 4),
         iconColor: primaryColor,
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          foregroundColor: primaryColor,
-          textStyle: _text(14, FontWeight.w600),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        ),
+        style: _lively(
+            TextButton.styleFrom(
+              foregroundColor: primaryColor,
+              textStyle: _text(14, FontWeight.w600),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            ),
+            const StadiumBorder()),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,

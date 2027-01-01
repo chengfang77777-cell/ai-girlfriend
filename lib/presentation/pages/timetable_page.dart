@@ -49,7 +49,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
     if (clipboard) {
       bytes = await bridge.readClipboardImage(maxWidth: 2560, quality: 92);
       if (bytes == null) {
-        _notice('剪贴板里没有图片，先用 Win+Shift+S 截一张课表');
+        _notice('剪贴板中没有图片，请先用 Win+Shift+S 截取课表');
         return;
       }
     } else {
@@ -61,7 +61,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
       try {
         bytes = await File(path).readAsBytes();
       } catch (_) {
-        _notice('这个文件打不开');
+        _notice('无法打开该文件');
         return;
       }
     }
@@ -81,16 +81,16 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
       final bytes = await File(path).readAsBytes();
       text = utf8.decode(bytes, allowMalformed: true);
     } catch (_) {
-      _notice('这个文件打不开');
+      _notice('无法打开该文件');
       return;
     }
     if (path.toLowerCase().endsWith('.ics') &&
         TimetableImport.parseLocal(text) == null) {
-      _notice('这个日历文件里没有读出课来，换成截图试试');
+      _notice('未能从日历文件中读取到课程，请改用截图识别');
       return;
     }
     if (text.contains('\uFFFD')) {
-      _notice('文件不是 UTF-8 编码：用 Excel 打开后全选复制，再点「粘贴文字」');
+      _notice('文件不是 UTF-8 编码。请用 Excel 打开并全选复制，再使用「粘贴文字」');
       return;
     }
     await _fromText(text);
@@ -112,7 +112,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
             minLines: 8,
             maxLines: 14,
             decoration: const InputDecoration(
-                hintText: '从教务系统或 Excel 里全选复制，粘贴到这里；自己打字写也行，'
+                hintText: '从教务系统或 Excel 复制后粘贴，也可以手动输入，'
                     '例如：周一 1-2节 高等数学 教3-201 1-16周'),
           ),
         ),
@@ -153,7 +153,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
   Future<void> _askModel(DeepSeekApi? api, String role,
       Future<String> Function(DeepSeekApi api) ask) async {
     if (api == null) {
-      _notice('还没有可用的$role，先在「设置 - 模型」里填好密钥');
+      _notice('没有可用的$role，请先在「设置 - 模型」中填写密钥');
       return;
     }
     setState(() => _reading = true);
@@ -162,14 +162,14 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
           await ask(api).timeout(const Duration(seconds: 90)));
       if (!mounted) return;
       if (courses.isEmpty) {
-        _notice('没认出课来。换一张清楚、完整的截图，或者用「粘贴文字」');
+        _notice('未识别到课程。请更换清晰完整的截图，或使用「粘贴文字」');
         return;
       }
       setState(() => _reading = false);
       await _confirm((courses: courses, firstMonday: null));
     } catch (error) {
       debugPrint('[Timetable] read failed: $error');
-      _notice('没认成功，过一会儿再试');
+      _notice('识别失败，请稍后重试');
     } finally {
       if (mounted) setState(() => _reading = false);
     }
@@ -202,7 +202,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
         builder: (ctx, setLocal) => AlertDialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text('认出 ${courses.length} 节课，核对一下'),
+          title: Text('识别到 ${courses.length} 节课，请核对'),
           content: SizedBox(
             width: 560,
             height: 420,
@@ -212,14 +212,14 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                   key: const ValueKey('timetable-import-week'),
                   value: week,
                   decoration: const InputDecoration(
-                      labelText: '现在是第几周', helperText: '用来算单双周和哪几周有课'),
+                      labelText: '当前周次', helperText: '用于计算单双周和上课周次'),
                   items: _weekItems,
                   onChanged: (value) => setLocal(() => week = value),
                 ),
                 const SizedBox(height: 12),
               ],
               if (untimed > 0) ...[
-                Text('有 $untimed 节课的节次超出了作息表，存好后去「每节几点上课」里补上',
+                Text('有 $untimed 节课的节次超出作息表，保存后请在「上课时间」中补充',
                     style: TextStyle(color: AppTheme.angry, fontSize: 13)),
                 const SizedBox(height: 8),
               ],
@@ -239,17 +239,17 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
           actions: [
             TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('不要')),
+                child: const Text('删除')),
             if (!table.isEmpty)
               TextButton(
                   onPressed: () => Navigator.of(ctx).pop('add'),
-                  child: const Text('加到现有课表')),
+                  child: const Text('合并到现有课表')),
             FilledButton(
                 key: const ValueKey('timetable-import-ok'),
                 onPressed: !dated && week == null
                     ? null
                     : () => Navigator.of(ctx).pop('replace'),
-                child: Text(table.isEmpty ? '存下来' : '换掉现有课表')),
+                child: Text(table.isEmpty ? '保存' : '替换现有课表')),
           ],
         ),
       ),
@@ -277,7 +277,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
               ? null
               : Timetable.mondayFor(week!, now),
     ));
-    _notice('课表已存好，她下一句话就知道了');
+    _notice('课表已保存');
   }
 
   static String _describe(Course course, Timetable table,
@@ -287,7 +287,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
       if (weekday) TimetableService.weekdayText(course.weekday),
       if (course.from > 0) '第${course.from}-${course.to}节',
       time == null
-          ? '时间没写'
+          ? '未填写时间'
           : '${Timetable.clock(time.$1)}-${Timetable.clock(time.$2)}',
       if (course.room.isNotEmpty) course.room,
       Timetable.weeksText(course.weeks),
@@ -318,7 +318,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
         builder: (ctx, setLocal) => AlertDialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text(course == null ? '加一节课' : '修改这节课'),
+          title: Text(course == null ? '添加课程' : '编辑课程'),
           content: SizedBox(
             width: 420,
             child: SingleChildScrollView(
@@ -348,24 +348,24 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                           key: const ValueKey('course-start'),
                           controller: start,
                           decoration: const InputDecoration(
-                              labelText: '几点上课', hintText: '08:00'))),
+                              labelText: '上课时间', hintText: '08:00'))),
                   const SizedBox(width: 12),
                   Expanded(
                       child: TextField(
                           key: const ValueKey('course-end'),
                           controller: end,
                           decoration: const InputDecoration(
-                              labelText: '几点下课', hintText: '09:40'))),
+                              labelText: '下课时间', hintText: '09:40'))),
                 ]),
                 const SizedBox(height: 12),
                 TextField(
                     controller: room,
-                    decoration: const InputDecoration(labelText: '教室（可以不填）')),
+                    decoration: const InputDecoration(labelText: '教室（选填）')),
                 const SizedBox(height: 12),
                 TextField(
                     controller: weeks,
                     decoration: const InputDecoration(
-                        labelText: '哪几周（不填就是每周）',
+                        labelText: '周次（留空为每周）',
                         hintText: '例如 1-16、1-15单、2,4,6')),
               ]),
             ),
@@ -376,7 +376,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                   onPressed: () => Navigator.of(ctx).pop('delete'),
                   style: TextButton.styleFrom(
                       foregroundColor: Theme.of(ctx).colorScheme.error),
-                  child: const Text('删掉')),
+                  child: const Text('删除')),
             TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: const Text('取消')),
@@ -387,13 +387,13 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                   final to = Timetable.minutesOf(end.text);
                   final weekSet = Timetable.parseWeeks(weeks.text);
                   final wrong = name.text.trim().isEmpty
-                      ? '写一下是什么课'
+                      ? '请输入课程名'
                       : from == null || to == null || to <= from
-                          ? '上下课时间写成 08:00 这样'
+                          ? '上下课时间格式为 08:00'
                           : weeks.text.trim().isNotEmpty &&
                                   weekSet.isEmpty &&
                                   weeks.text.trim() != '每周'
-                              ? '周数写成 1-16 这样'
+                              ? '周次格式为 1-16'
                               : null;
                   if (wrong != null) {
                     setLocal(() => problem = wrong);
@@ -448,7 +448,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
         builder: (ctx, setLocal) => AlertDialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Text('每节几点上课'),
+          title: const Text('上课时间'),
           content: SizedBox(
             width: 360,
             child: TextField(
@@ -457,8 +457,8 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
               minLines: 10,
               maxLines: 14,
               decoration: InputDecoration(
-                  helperText: '一行一节，从第 1 节开始，写成 08:00-08:45',
-                  errorText: wrong ? '有一行写得不对：要有上下课两个时间，并且按先后排' : null),
+                  helperText: '每行一节，从第 1 节开始，格式为 08:00-08:45',
+                  errorText: wrong ? '格式有误：每行需包含上下课时间，并按先后排列' : null),
             ),
           ),
           actions: [
@@ -486,7 +486,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
   Future<void> _clear() async {
     final ok = await confirmAction(context,
         title: '清空课表',
-        message: '确定把课表里的课全部删掉吗？作业不受影响。',
+        message: '确定删除课表中的全部课程吗？作业不受影响。',
         confirmLabel: '清空',
         danger: true);
     if (ok) await _save(_service.load().copyWith(courses: const []));
@@ -505,7 +505,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
         builder: (ctx, setLocal) => AlertDialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Text('加一项作业'),
+          title: const Text('添加作业'),
           content: SizedBox(
             width: 420,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -515,7 +515,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                   autofocus: true,
                   maxLength: 60,
                   decoration: InputDecoration(
-                      labelText: '哪门课的什么',
+                      labelText: '作业内容',
                       hintText: '例如：高数第五章习题',
                       errorText: problem)),
               Row(children: [
@@ -539,7 +539,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                     child: TextField(
                         controller: time,
                         decoration:
-                            const InputDecoration(labelText: '几点截止'))),
+                            const InputDecoration(labelText: '截止时间'))),
               ]),
             ]),
           ),
@@ -556,11 +556,11 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                       : DateTime(day.year, day.month, day.day, minutes ~/ 60,
                           minutes % 60);
                   final wrong = text.text.trim().isEmpty
-                      ? '写一下是什么作业'
+                      ? '请输入作业内容'
                       : at == null
-                          ? '时间写成 23:59 这样'
+                          ? '时间格式为 23:59'
                           : !at.isAfter(DateTime.now())
-                              ? '这个时间已经过了'
+                              ? '该时间已过'
                               : null;
                   if (wrong != null) {
                     setLocal(() => problem = wrong);
@@ -660,11 +660,11 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                           Text(
                               [
                                 time == null
-                                    ? '第${course.from}-${course.to}节（时间没写）'
+                                    ? '第${course.from}-${course.to}节（未填写时间）'
                                     : '${Timetable.clock(time.$1)}-${Timetable.clock(time.$2)}',
                                 if (course.room.isNotEmpty) course.room,
                                 Timetable.weeksText(course.weeks),
-                                if (!on) '这周没有',
+                                if (!on) '本周不上',
                               ].join('\n'),
                               style: TextStyle(
                                   fontSize: 11.5,
@@ -694,21 +694,21 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 980),
           child: ListView(padding: const EdgeInsets.all(24), children: [
-            Text('只存在这台电脑上，每个角色都知道。上课前、截止前她会出声提醒；应用没开着时不会响。',
+            Text('仅保存在本机，所有角色共享。上课前和作业截止前会语音提醒，应用需保持运行。',
                 style: TextStyle(color: AppTheme.textSecondary)),
             const SizedBox(height: 24),
 
-            _heading('作业', '前一天晚上 8 点和截止前 2 小时各提醒一次；聊天里跟她说“高数作业周五交”也会记下',
+            _heading('作业', '截止前一天 20:00 和截止前 2 小时各提醒一次。也可以在聊天中说“高数作业周五交”来添加',
                 actions: [
                   FilledButton.tonalIcon(
                       key: const ValueKey('homework-add'),
                       onPressed: _addHomework,
                       icon: const Icon(Icons.add_rounded, size: 18),
-                      label: const Text('加一项')),
+                      label: const Text('添加')),
                 ]),
             Card(
               child: homework.isEmpty
-                  ? const ListTile(title: Text('没有要交的作业'))
+                  ? const ListTile(title: Text('暂无作业'))
                   : Column(children: [
                       for (final work in homework)
                         CheckboxListTile(
@@ -732,7 +732,7 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                             if (mounted) setState(() {});
                           },
                           secondary: IconButton(
-                            tooltip: '删掉这项作业',
+                            tooltip: '删除作业',
                             icon: const Icon(Icons.close_rounded, size: 18),
                             onPressed: () async {
                               await _service.removeHomework(work.id);
@@ -747,8 +747,8 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
             _heading(
                 '课表',
                 week == null
-                    ? '点一节课可以改'
-                    : '现在是第 $week 周，颜色淡的这周没有；点一节课可以改'),
+                    ? '点击课程可编辑'
+                    : '当前为第 $week 周，浅色课程本周不上；点击课程可编辑'),
             Wrap(spacing: 8, runSpacing: 8, children: [
               FilledButton.tonalIcon(
                   key: const ValueKey('timetable-image'),
@@ -756,13 +756,13 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                       ? null
                       : () => _fromImage(clipboard: false),
                   icon: const Icon(Icons.image_search_rounded, size: 18),
-                  label: const Text('选截图识别')),
+                  label: const Text('识别截图')),
               FilledButton.tonalIcon(
                   onPressed: _reading || !canSave
                       ? null
                       : () => _fromImage(clipboard: true),
                   icon: const Icon(Icons.content_paste_rounded, size: 18),
-                  label: const Text('识别剪贴板里的截图')),
+                  label: const Text('识别剪贴板截图')),
               FilledButton.tonalIcon(
                   key: const ValueKey('timetable-text'),
                   onPressed: _reading ? null : _paste,
@@ -771,23 +771,23 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
               FilledButton.tonalIcon(
                   onPressed: _reading || !canSave ? null : _fromFile,
                   icon: const Icon(Icons.upload_file_rounded, size: 18),
-                  label: const Text('选文件（.ics / .csv）')),
+                  label: const Text('选择文件（.ics / .csv）')),
               OutlinedButton.icon(
                   key: const ValueKey('course-add'),
                   onPressed: () => _editCourse(),
                   icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('加一节课')),
+                  label: const Text('添加课程')),
               if (!table.isEmpty)
                 TextButton(onPressed: _clear, child: const Text('清空课表')),
             ]),
             const SizedBox(height: 6),
-            Text('截图、粘贴的文字会发给你在用的识图 / 语言模型来认；.ics 和带表头的 .csv 直接在本机读。',
+            Text('截图和粘贴的文字会发送给当前的识图 / 语言模型；.ics 和带表头的 .csv 在本机解析。',
                 style: TextStyle(fontSize: 12.5, color: AppTheme.textSecondary)),
             const SizedBox(height: 12),
             if (_reading) ...[
               const LinearProgressIndicator(),
               const SizedBox(height: 6),
-              Text('正在认，课多的时候要半分钟左右…',
+              Text('正在识别，课程较多时约需半分钟…',
                   style:
                       TextStyle(fontSize: 12.5, color: AppTheme.textSecondary)),
               const SizedBox(height: 12),
@@ -795,8 +795,8 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
             Card(
               child: table.isEmpty
                   ? const ListTile(
-                      title: Text('还没有课'),
-                      subtitle: Text('从教务系统截一张完整的课表，点「选截图识别」最省事'))
+                      title: Text('暂无课程'),
+                      subtitle: Text('建议从教务系统截取完整课表，使用「识别截图」导入'))
                   : Padding(
                       padding: const EdgeInsets.all(8),
                       child: LayoutBuilder(builder: (context, box) {
@@ -819,19 +819,19 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
             ),
             const SizedBox(height: 24),
 
-            _heading('怎么算、怎么提醒', '改了马上生效'),
+            _heading('周次与提醒', '修改后立即生效'),
             Card(
               child: Column(children: [
                 ListTile(
                   leading: const Icon(Icons.date_range_rounded),
-                  title: const Text('现在是第几周'),
+                  title: const Text('当前周次'),
                   subtitle: Text(week == null
-                      ? '没填时每门课都当成这周有'
+                      ? '未设置时，所有课程均视为本周上课'
                       : '第一周从 ${table.firstMonday!.month}月${table.firstMonday!.day}日 开始'),
                   trailing: DropdownButton<int>(
                     key: const ValueKey('timetable-week'),
                     value: week != null && week <= _maxWeek ? week : null,
-                    hint: const Text('没填'),
+                    hint: const Text('未设置'),
                     items: _weekItems,
                     onChanged: (value) {
                       if (value != null) {
@@ -843,9 +843,9 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                 ),
                 ListTile(
                   leading: const Icon(Icons.schedule_rounded),
-                  title: const Text('每节几点上课'),
+                  title: const Text('上课时间'),
                   subtitle: Text('第 1 节 ${Timetable.clock(table.sections.first.$1)}'
-                      '，一共 ${table.sections.length} 节；和你们学校不一样就改一下'),
+                      '，共 ${table.sections.length} 节，可按学校作息修改'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: _editSections,
                 ),
@@ -872,8 +872,8 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
                 ),
                 SwitchListTile(
                   secondary: const Icon(Icons.volume_off_outlined),
-                  title: const Text('上课时她不主动说话'),
-                  subtitle: const Text('你跟她说话她照常回；你自己设的到点提醒也照常响'),
+                  title: const Text('上课时不主动搭话'),
+                  subtitle: const Text('仍可正常对话，自定义提醒不受影响'),
                   value: table.quietInClass,
                   onChanged: (value) =>
                       _save(table.copyWith(quietInClass: value)),

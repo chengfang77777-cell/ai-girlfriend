@@ -105,7 +105,7 @@ void main() {
       await mount(tester,
           initial: SettingsSection.voice,
           character: testCharacter.copyWith(voiceDescription: '温柔'));
-      expect(find.text('试听一句'), findsOneWidget);
+      expect(find.text('试听'), findsOneWidget);
       expect(find.text(label), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -118,10 +118,10 @@ void main() {
     await mount(tester,
         initial: SettingsSection.voice,
         character: PresetCharacters.getPresets().first);
-    for (final label in ['声音 1', '声音 2', '声音 3', '试听一句', '重新生成音色']) {
+    for (final label in ['声音 1', '声音 2', '声音 3', '试听', '重新生成音色']) {
       expect(find.text(label), findsOneWidget);
     }
-    expect(find.text('新做的'), findsNothing);
+    expect(find.text('新生成'), findsNothing);
     expect(
         tester
             .widget<ChoiceChip>(find.byKey(const Key('voice-sample-0')))
@@ -137,14 +137,14 @@ void main() {
     expect(find.text('深色模式'), findsOneWidget);
     await tester.enterText(search(), '不存在的设置');
     await tester.pumpAndSettle();
-    expect(find.textContaining('没有找到'), findsOneWidget);
+    expect(find.textContaining('没有与'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));
 
     await mount(tester, companion: false);
     await tester.enterText(search(), '开放麦');
     await tester.pumpAndSettle();
-    expect(find.textContaining('没有找到'), findsOneWidget);
+    expect(find.textContaining('没有与'), findsOneWidget);
   });
 
   testWidgets('不常用的收在「更多选项」里', (tester) async {

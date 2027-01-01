@@ -156,11 +156,13 @@ class _MeteredBridge extends NoopDesktopBridge {
   Future<void> setPetMode(bool enabled,
           {int width = 340,
           int height = 500,
-          int? x,
-          int? y,
+          Rect? figure,
           bool seeThrough = false}) =>
       inner.setPetMode(enabled,
-          width: width, height: height, x: x, y: y, seeThrough: seeThrough);
+          width: width,
+          height: height,
+          figure: figure,
+          seeThrough: seeThrough);
   @override
   Future<void> setHitRegions(List<Rect> regions) =>
       inner.setHitRegions(regions);
@@ -170,8 +172,6 @@ class _MeteredBridge extends NoopDesktopBridge {
   Future<void> setWindowVisible(bool visible) => inner.setWindowVisible(visible);
   @override
   Future<WindowRect?> windowRect() => inner.windowRect();
-  @override
-  Future<void> startDrag() => inner.startDrag();
   @override
   Future<void> setTray(
           {required bool enabled,

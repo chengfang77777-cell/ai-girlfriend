@@ -12,6 +12,7 @@ import '../../domain/model_check.dart';
 import '../../models/character.dart';
 import '../../models/character_names.dart';
 import '../widgets/character_portrait.dart';
+import '../widgets/press_scale.dart';
 import 'home_page.dart';
 
 /// 第一次打开时的三步：选她、填密钥、告诉她怎么叫你。每一步都可以跳过，
@@ -139,14 +140,14 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
                             : () => _step == 2
                                 ? _finish()
                                 : setState(() => _step++),
-                        child: const Text('先跳过')),
+                        child: const Text('跳过')),
                   const SizedBox(width: 8),
                   FilledButton(
                       onPressed: _testing ? null : _next,
                       child: Text(switch (_step) {
-                        0 => '就选$herName',
+                        0 => '选择$herName',
                         1 => _testing ? '正在连接…' : '连接并继续',
-                        _ => '去见$herName',
+                        _ => '开始使用',
                       })),
                 ]),
               ]),
@@ -172,7 +173,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
 
   Widget _chooseStep(List<Character> characters, Character? chosen) =>
       Column(mainAxisSize: MainAxisSize.min, children: [
-        _heading('想让谁来陪你？', '之后随时可以换，也可以自己创造一个。'),
+        _heading('选择角色', '之后可以随时更换，也可以创建自己的角色。'),
         Wrap(
           alignment: WrapAlignment.center,
           spacing: 14,
@@ -191,7 +192,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
   Widget _keyStep(String herName) => ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          _heading('让$herName开口说话', '她靠语言模型和你聊天，需要一把你自己的密钥。\n密钥加密后只存在这台电脑上。'),
+          _heading('连接语言模型', '对话由语言模型生成，需要使用你自己的 API Key。\n密钥加密保存在本机。'),
           DropdownButtonFormField<String>(
             value: _provider.id,
             isExpanded: true,
@@ -230,7 +231,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
             height: 24,
             child: Text(
                 _result?.message ??
-                    '在${_provider.vendorName}的开放平台里创建一把 API Key，粘贴到这里。',
+                    '在${_provider.vendorName}开放平台创建 API Key，并粘贴到此处。',
                 style: TextStyle(
                     fontSize: 13,
                     color: _result?.ok == false
@@ -247,7 +248,7 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
             CharacterPortrait.of(chosen, size: 132),
             const SizedBox(height: 22),
           ],
-          _heading('$herName该怎么叫你？', '不填也行，她会按自己的习惯来。'),
+          _heading('你的称呼', '选填。留空时使用角色默认的称呼。'),
           TextField(
             controller: _nameController,
             autofocus: true,
@@ -278,7 +279,9 @@ class _PersonChoice extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(24),
         onTap: onTap,
-        child: Padding(
+        child: PressScale(
+          pressed: .95,
+          child: Padding(
           padding: const EdgeInsets.all(8),
           child: SizedBox(
             width: 108,
@@ -303,6 +306,7 @@ class _PersonChoice extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall),
             ]),
+          ),
           ),
         ),
       ),

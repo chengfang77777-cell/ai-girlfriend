@@ -36,15 +36,15 @@ class _DataSafetyCardState extends ConsumerState<DataSafetyCard> {
         ProviderScope.containerOf(context, listen: false), BackupReason.manual);
     if (!mounted) return;
     setState(() => _busy = false);
-    _notice(done == null ? '备份没有成功：看看磁盘是不是满了' : '备份好了');
+    _notice(done == null ? '备份失败，请检查磁盘空间' : '备份完成');
   }
 
   Future<void> _restore(BackupService service, BackupInfo backup) async {
     final confirmed = await confirmAction(context,
-        title: '换回这份备份',
-        message: '聊天记录、角色、记忆和设置都会回到 ${_time(backup.time)} 的样子。\n'
-            '现在的数据会先备份一份，换错了还能换回来。应用会自动重新打开。',
-        confirmLabel: '换回并重新打开');
+        title: '恢复此备份',
+        message: '聊天记录、角色、记忆和设置将恢复到 ${_time(backup.time)}。\n'
+            '当前数据会先自动备份。恢复后应用将自动重启。',
+        confirmLabel: '恢复并重启');
     if (!confirmed || !mounted) return;
     setState(() => _busy = true);
     try {
@@ -53,7 +53,7 @@ class _DataSafetyCardState extends ConsumerState<DataSafetyCard> {
     } catch (error, stack) {
       AppLog.error('恢复备份', error, stack);
       if (mounted) setState(() => _busy = false);
-      _notice('没能自动重新打开：请手动退出再打开一次，备份会在打开时换上');
+      _notice('自动重启失败，请手动退出并重新打开，备份将在启动时恢复');
     }
   }
 
@@ -78,8 +78,8 @@ class _DataSafetyCardState extends ConsumerState<DataSafetyCard> {
         ListTile(
           leading: const Icon(Icons.shield_outlined),
           title: const Text('自动备份'),
-          subtitle: Text('每天第一次打开时备份一份，留最近 ${BackupService.keepDaily} 天；'
-              '清除聊天前也会先备份。都只存在这台电脑上。'),
+          subtitle: Text('每天首次启动时自动备份，保留最近 ${BackupService.keepDaily} 天。'
+              '清除聊天记录前也会备份。备份仅保存在本机。'),
           trailing: FilledButton.tonal(
               onPressed: _busy ? null : _backup,
               child: Text(_busy ? '请稍等…' : '现在备份')),
@@ -87,7 +87,7 @@ class _DataSafetyCardState extends ConsumerState<DataSafetyCard> {
         if (all.isEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(56, 0, 20, 16),
-            child: Text('还没有备份',
+            child: Text('暂无备份',
                 style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
           ),
         for (final backup in visible)
@@ -101,7 +101,7 @@ class _DataSafetyCardState extends ConsumerState<DataSafetyCard> {
                           fontSize: 13.5, color: AppTheme.textPrimary))),
               TextButton(
                   onPressed: _busy ? null : () => _restore(service, backup),
-                  child: const Text('换回')),
+                  child: const Text('恢复')),
             ]),
           ),
         Padding(

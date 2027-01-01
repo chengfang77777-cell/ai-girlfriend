@@ -26,7 +26,7 @@ class CharacterListPage extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('她们'),
+        title: const Text('角色'),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 20),
@@ -48,7 +48,7 @@ class CharacterListPage extends ConsumerWidget {
             children: [
               // 自己创造的排在前面：它们才是你特意花过心思的
               if (custom.isNotEmpty) ...[
-                _sectionTitle(context, '你创造的', custom.length),
+                _sectionTitle(context, '自定义角色', custom.length),
                 const SizedBox(height: 14),
                 _characterGrid(context, ref, custom, currentId),
                 const SizedBox(height: 32),
@@ -147,7 +147,7 @@ class CharacterListPage extends ConsumerWidget {
     final confirmed = await confirmAction(context,
         title: '删除角色',
         message:
-            '确定要删除「${character.name}」吗？和她的聊天记录也会一起删除。\n删除前会自动备份一份，可以在「设置 - 数据」里恢复。',
+            '确定要删除「${character.name}」吗？聊天记录会一并删除。\n删除前会自动备份，可在「设置 - 数据」中恢复。',
         confirmLabel: '删除',
         danger: true);
     if (!confirmed) return;

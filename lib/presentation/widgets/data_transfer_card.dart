@@ -43,7 +43,7 @@ class _DataTransferCardState extends ConsumerState<DataTransferCard> {
       _notice(error.message);
     } catch (error, stack) {
       AppLog.error(what, error, stack);
-      _notice('$what没有成功');
+      _notice('$what失败');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -93,13 +93,13 @@ class _DataTransferCardState extends ConsumerState<DataTransferCard> {
           const Text('导出和导入',
               style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
           const SizedBox(height: 6),
-          Text('换电脑时用。上面的备份只有这台电脑的这个 Windows 账户打得开；这里导出的是没有加密的文件，请自己收好。',
+          Text('用于更换电脑。上方的备份仅限当前电脑的当前 Windows 账户使用；此处导出的文件未加密，请妥善保管。',
               style: TextStyle(
                   color: AppTheme.textSecondary, fontSize: 13, height: 1.6)),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('连同密钥一起导出'),
-            subtitle: const Text('密钥会以明文写进文件，默认不带'),
+            title: const Text('包含 API 密钥'),
+            subtitle: const Text('密钥将以明文写入文件，默认不包含'),
             value: _withKeys,
             onChanged: (value) => setState(() => _withKeys = value),
           ),

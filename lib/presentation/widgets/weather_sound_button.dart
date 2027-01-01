@@ -93,7 +93,7 @@ class _WeatherSoundButtonState extends State<WeatherSoundButton> {
                 data: TooltipTheme.of(context).copyWith(verticalOffset: 76),
                 child: GlassIconButton(
               key: const Key('weather-sound-toggle'),
-              tooltip: widget.enabled ? '关掉环境音' : '打开环境音',
+              tooltip: widget.enabled ? '关闭环境音' : '打开环境音',
               icon: _shown == 0
                   ? Icons.volume_off_rounded
                   : _shown < .35

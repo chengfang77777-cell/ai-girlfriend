@@ -9,8 +9,8 @@ import '../../domain/companion/mood_service.dart';
 import '../../domain/companion/reminder_service.dart';
 import '../../models/character_names.dart';
 
-/// 她记得的事：摘要、关于你的事实（按分类、带记下的时间）、你说过要发生的事、她的日记。
-/// 都可以看；事实和摘要可以改、可以删，也可以手动加一条。
+/// 长期记忆：摘要、关于你的事实（按分类、带记下的时间）、日程、日记。
+/// 都可以看；事实和摘要可以改、可以删，也可以手动添加。
 class MemoryPage extends ConsumerStatefulWidget {
   const MemoryPage({super.key});
 
@@ -42,7 +42,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  /// 加一条或改一条事实。[fact] 为 null 是新加。
+  /// 添加或改一条事实。[fact] 为 null 是新加。
   Future<void> _editFact(String characterId, [MemoryFact? fact]) async {
     final controller = TextEditingController(text: fact?.text ?? '');
     var category = fact?.category ?? MemoryCategories.other;
@@ -52,7 +52,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
         builder: (ctx, setLocal) => AlertDialog(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text(fact == null ? '让她记住一件事' : '修改这件事'),
+          title: Text(fact == null ? '添加记忆' : '编辑记忆'),
           content: SizedBox(
             width: 420,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -64,7 +64,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                 maxLines: 2,
                 minLines: 1,
                 decoration: const InputDecoration(
-                    labelText: '关于你的一件事', hintText: '例如：不吃香菜'),
+                    labelText: '内容', hintText: '例如：不吃香菜'),
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
@@ -87,7 +87,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                   onPressed: () => Navigator.of(ctx).pop('delete'),
                   style: TextButton.styleFrom(
                       foregroundColor: Theme.of(ctx).colorScheme.error),
-                  child: const Text('让她忘掉')),
+                  child: const Text('删除')),
             TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: const Text('取消')),
@@ -104,7 +104,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
     if (result == 'delete' && fact != null) {
       await _memory.deleteFact(characterId, fact.id);
-      _notice('已经让她忘掉这件事');
+      _notice('已删除该条记忆');
     } else if (result == 'save' && text.isNotEmpty) {
       if (fact == null) {
         await _memory.remember(characterId, text, category: category);
@@ -134,7 +134,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
             minLines: 4,
             maxLength: 400,
             decoration: const InputDecoration(
-                helperText: '她对你们关系和你近况的概括；下次整理记忆时会在这个基础上更新',
+                helperText: '对双方关系和你近况的概括，下次整理记忆时在此基础上更新',
                 helperMaxLines: 2),
           ),
         ),
@@ -161,8 +161,8 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('清除长期记忆'),
-        content: Text('确定让"$name"忘掉这里的全部内容吗？聊天记录不受影响。\n'
-            '别的角色也记着的基本情况和喜好，她仍然知道。'),
+        content: Text('确定清除$name的全部长期记忆吗？聊天记录不受影响。\n'
+            '其他角色共享的基本信息和喜好仍会保留。'),
         actions: [
           TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
@@ -177,7 +177,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     if (confirmed != true) return;
     await _memory.clear(characterId);
     if (mounted) setState(() {});
-    _notice('已清除"$name"的长期记忆');
+    _notice('已清除$name的长期记忆');
   }
 
   Widget _heading(String title, String subtitle, {Widget? trailing}) {
@@ -211,8 +211,8 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     final colorScheme = Theme.of(context).colorScheme;
     if (character == null) {
       return Scaffold(
-          appBar: AppBar(title: const Text('她记得的事'), centerTitle: false),
-          body: const Center(child: Text('先选一个角色')));
+          appBar: AppBar(title: const Text('长期记忆'), centerTitle: false),
+          body: const Center(child: Text('请先选择角色')));
     }
     final memory = _memory.load(character.id);
     final reminders = ref.read(companionControllerProvider).reminders.all();
@@ -222,7 +222,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('${CharacterNames.nameOf(character)}记得的事'),
+        title: Text('${CharacterNames.nameOf(character)}的记忆'),
         centerTitle: false,
       ),
       body: Align(
@@ -230,7 +230,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
           child: ListView(padding: const EdgeInsets.all(24), children: [
-            Text('这些只存在这台电脑上。每个角色各记各的，只有你的基本情况和喜好大家都知道。',
+            Text('记忆仅保存在本机，各角色相互独立；基本信息和喜好可在角色间共享。',
                 style: TextStyle(color: AppTheme.textSecondary)),
             const SizedBox(height: 24),
 
@@ -257,7 +257,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                         title: Text('现在：${MoodService.moodLabel(feeling)}'
                             '${feeling.cause.isEmpty ? '' : '（${_fromYourSide(feeling.cause)}）'}'),
                         subtitle: Text('亲密度：${MoodService.closenessLabel(feeling.closeness)}'
-                            ' · ${feeling.closeness.round()}/100（每天聊天、说好话、摸摸头会慢慢涨）'),
+                            ' · ${feeling.closeness.round()}/100（聊天和互动可提升）'),
                         trailing: Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 4),
@@ -290,8 +290,8 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                             const SizedBox(height: 6),
                             Text(
                               milestone.level >= 5
-                                  ? '已达成最高羁绊 · ${milestone.perk}'
-                                  : '当前里程碑：${milestone.perk}',
+                                  ? '已达到最高等级 · ${milestone.perk}'
+                                  : '当前等级：${milestone.perk}',
                               style: TextStyle(
                                   fontSize: 12, color: AppTheme.textSecondary),
                             ),
@@ -337,17 +337,17 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
               const SizedBox(height: 24),
             ],
 
-            _heading('关于你', '聊天里整理出来的，和你亲口让她记的；点一条可以改',
+            _heading('关于你', '来自聊天整理和手动添加，点击可编辑',
                 trailing: FilledButton.tonalIcon(
                     key: const ValueKey('memory-add'),
                     onPressed: () => _editFact(character.id),
                     icon: const Icon(Icons.add_rounded, size: 18),
-                    label: const Text('加一条'))),
+                    label: const Text('添加'))),
             Card(
               child: memory.facts.isEmpty
                   ? const ListTile(
-                      title: Text('还没有'),
-                      subtitle: Text('聊得多了她会自己整理；也可以在聊天里说“记住……”，或者点右上角加一条'))
+                      title: Text('暂无内容'),
+                      subtitle: Text('对话积累后会自动整理。也可以在聊天中说“记住……”，或点击右上角添加'))
                   : Column(children: [
                       for (final category in MemoryCategories.all)
                         if (memory.facts
@@ -372,7 +372,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                               subtitle: Text([
                                 if (fact.createdMs > 0)
                                   '${_dateOf(fact.createdMs)}记下',
-                                fact.pinned ? '你让她记的' : '她自己整理的',
+                                fact.pinned ? '手动添加' : '自动整理',
                               ].join(' · ')),
                               trailing: Icon(Icons.edit_outlined,
                                   size: 18, color: AppTheme.textSecondary),
@@ -385,7 +385,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
             const SizedBox(height: 24),
 
             if (shared.isNotEmpty) ...[
-              _heading('她也知道的', '你告诉别的角色的基本情况和喜好；可以改、可以删，不想共用就去设置里关掉'),
+              _heading('共享信息', '来自其他角色的基本信息和喜好，可编辑或删除；可在设置中关闭共享'),
               Card(
                 child: Column(children: [
                   for (final item in shared)
@@ -397,7 +397,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                       subtitle: Text([
                         if (item.fact.createdMs > 0)
                           '${_dateOf(item.fact.createdMs)}记下',
-                        '${_nameOf(item.from)}记着的',
+                        '来自${_nameOf(item.from)}',
                       ].join(' · ')),
                       trailing: Icon(Icons.edit_outlined,
                           size: 18, color: AppTheme.textSecondary),
@@ -408,12 +408,12 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
               const SizedBox(height: 24),
             ],
 
-            _heading('到点叫你', '到时间她会出声叫你；哪个角色在就由哪个来叫'),
+            _heading('提醒', '到时间由当前角色语音提醒'),
             Card(
               child: reminders.isEmpty
                   ? const ListTile(
-                      title: Text('还没有'),
-                      subtitle: Text('跟她说“九点半提醒我吃药”“十分钟后叫我关火”就会记在这里'))
+                      title: Text('暂无内容'),
+                      subtitle: Text('在聊天中说“九点半提醒我吃药”“十分钟后叫我关火”即可添加'))
                   : Column(children: [
                       for (final reminder in reminders)
                         ListTile(
@@ -440,12 +440,12 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
             ),
             const SizedBox(height: 24),
 
-            _heading('你说过要发生的事', '快到时她会关心一句，过去之后会问你结果'),
+            _heading('日程', '临近时提前问候，结束后询问结果'),
             Card(
               child: memory.events.isEmpty
                   ? const ListTile(
-                      title: Text('还没有'),
-                      subtitle: Text('聊天里提到“周五面试”“下周出差”这类事，她会记在这里'))
+                      title: Text('暂无内容'),
+                      subtitle: Text('聊天中提到的“周五面试”“下周出差”等安排会记录在此'))
                   : Column(children: [
                       for (final event in memory.events)
                         ListTile(
@@ -457,12 +457,12 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                           subtitle: Text([
                             MemoryService.whenText(event, now),
                             if (event.askedMs > 0)
-                              '问过结果了'
+                              '已询问结果'
                             else if (event.cheeredMs > 0)
-                              '提前关心过了',
+                              '已提前问候',
                           ].join(' · ')),
                           trailing: IconButton(
-                            tooltip: '不用她记这件事了',
+                            tooltip: '删除此日程',
                             icon: const Icon(Icons.close_rounded, size: 18),
                             onPressed: () async {
                               await _memory.deleteEvent(character.id, event.id);
@@ -474,7 +474,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
             ),
             const SizedBox(height: 24),
 
-            _heading('摘要', '她对你们的关系和你近况的概括',
+            _heading('摘要', '对双方关系和你近况的概括',
                 trailing: memory.summary.isEmpty
                     ? null
                     : TextButton(
@@ -488,7 +488,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
                     width: double.infinity,
                     child: Text(
                         memory.summary.isEmpty
-                            ? '还没有。聊够二十多句之后她会整理第一次。'
+                            ? '暂无内容。累计约二十条对话后首次生成。'
                             : memory.summary,
                         style: TextStyle(
                             height: 1.7,
@@ -499,7 +499,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
             ),
             const SizedBox(height: 24),
 
-            _heading('她的日记', '每次整理记忆时写一句，点日历查看那天的心情记录'),
+            _heading('日记', '整理记忆时自动生成，点击日期查看当天的心情'),
             _buildDiaryCalendarCard(
                 days: days,
                 diary: memory.diary,
@@ -510,9 +510,9 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
               child: ListTile(
                 leading: Icon(Icons.psychology_alt_outlined,
                     color: colorScheme.error),
-                title: Text('清除她对当前角色的长期记忆',
+                title: Text('清除当前角色的长期记忆',
                     style: TextStyle(color: colorScheme.error)),
-                subtitle: const Text('摘要、事实、要发生的事和日记都清掉，不删除聊天记录'),
+                subtitle: const Text('清除摘要、记忆、日程和日记，保留聊天记录'),
                 onTap: memory.isEmpty
                     ? null
                     : () => _clearAll(character.id, character.name),
@@ -646,7 +646,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
             if (activeDay == null)
               Padding(
                 padding: EdgeInsets.symmetric(vertical: 6),
-                child: Text('还没有日记记录',
+                child: Text('暂无日记',
                     style: TextStyle(color: AppTheme.textSecondary)),
               )
             else ...[

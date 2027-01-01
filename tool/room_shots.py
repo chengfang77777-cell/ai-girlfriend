@@ -32,7 +32,7 @@ with sync_playwright() as p:
     pg.on('pageerror', lambda e: errs.append(str(e))); pg.on('console', lambda m: errs.append(m.text) if m.type in ('error', 'warning') and 'GL Driver' not in m.text else None)
     pg.add_init_script("window.events=[];window.chrome=window.chrome||{};window.chrome.webview={postMessage:m=>window.events.push(m)}")
     pg.goto(base + '/viewer.html'); pg.wait_for_function("typeof window.loadModel==='function'")
-    pg.evaluate("([b,m,r,u])=>{window._vrmBaseUrl=b; if(r)window.setRoom(r,m); window.loadModel(b+'/'+u+'.vrm');}", [base, A.mode, A.room, A.model]); pg.wait_for_function("window.events.includes('vrm_loaded')||window.events.some(e=>e.startsWith('vrm_error'))", timeout=60000)
+    pg.evaluate("([b,m,r,u])=>{window._vrmBaseUrl=b; window._characterName={senpai:'温柔学姐',genki:'活泼青梅',tsundere:'傲娇同桌',oneesan:'知性御姐',iyashi:'治愈邻家',ram:'拉姆',rem:'蕾姆'}[u]; if(r)window.setRoom(r,m); window.loadModel(b+'/'+u+'.vrm');}", [base, A.mode, A.room, A.model]); pg.wait_for_function("window.events.includes('vrm_loaded')||window.events.some(e=>e.startsWith('vrm_error'))", timeout=60000)
     print('EVENTS', pg.evaluate('window.events'), pg.evaluate('window.roomStatus()'))
     if A.js: pg.evaluate(A.js)
     def snap(label):
@@ -49,7 +49,7 @@ with sync_playwright() as p:
             for v in x[5:].split(','): pg.evaluate("v=>window.setCameraPreset(v)", v); pg.wait_for_timeout(900); snap(v)
             continue
         n, a, e, k = x.rsplit(':', 3); a, e, k = float(a), float(e), int(k); cam()
-        ok = pg.evaluate("n=>window.debugPose(n,0)", n if n.startswith('g:') else n + '.vrma')
+        ok = pg.evaluate("n=>window.debugPose(n,0)", n if n[1:2] == ':' else n + '.vrma')
         if ok is not True: print('POSE', n, ok)
         pg.evaluate("t=>window.debugPose(null,t)", a); pg.wait_for_timeout(700)          # 等手里的东西从上一个位置过渡完
         for i in range(k):

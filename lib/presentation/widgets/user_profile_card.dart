@@ -79,7 +79,7 @@ class _UserProfileCardState extends ConsumerState<UserProfileCard> {
     final future = draft.anniversary?.isAfter(DateTime.now()) ?? false;
     if (future) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('在一起的日子不能是将来的日期'),
+          content: Text('纪念日不能晚于今天'),
           behavior: SnackBarBehavior.floating));
       return;
     }
@@ -89,7 +89,7 @@ class _UserProfileCardState extends ConsumerState<UserProfileCard> {
     // 今天正好是生日、纪念日的话，房间马上布置起来
     ref.invalidate(roomFestivalProvider);
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('已保存，她下一句话就知道了'),
+        content: Text('已保存'),
         behavior: SnackBarBehavior.floating));
   }
 
@@ -142,14 +142,14 @@ class _UserProfileCardState extends ConsumerState<UserProfileCard> {
             Icon(Icons.person_outline_rounded, color: colorScheme.primary),
             const SizedBox(width: 8),
             Expanded(
-                child: Text('让她认识你',
+                child: Text('个人资料',
                     style: Theme.of(context)
                         .textTheme
                         .titleMedium
                         ?.copyWith(fontWeight: FontWeight.w600))),
           ]),
           const SizedBox(height: 4),
-          Text('都可以不填。填了以后她叫得出你的名字，记得你的生日和你们在一起多久了。只存在这台电脑上。',
+          Text('选填。用于称呼、生日和纪念日提醒，仅保存在本机。',
               style: noteStyle),
           const SizedBox(height: 16),
           LayoutBuilder(builder: (context, constraints) {
@@ -160,7 +160,7 @@ class _UserProfileCardState extends ConsumerState<UserProfileCard> {
               maxLength: UserProfile.maxNameLength,
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                  labelText: '你的名字', hintText: '她会这样称呼你', counterText: ''),
+                  labelText: '你的名字', hintText: '角色会使用这个称呼', counterText: ''),
             );
             final nickname = TextField(
               key: const Key('profile-nickname'),
@@ -168,8 +168,8 @@ class _UserProfileCardState extends ConsumerState<UserProfileCard> {
               maxLength: UserProfile.maxNameLength,
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                  labelText: '想让她怎么叫你',
-                  hintText: '不填就按她自己的习惯，比如学姐叫你“学弟”',
+                  labelText: '对你的称呼',
+                  hintText: '留空时使用角色默认的称呼，例如“学弟”',
                   counterText: ''),
             );
             return wide
@@ -218,7 +218,7 @@ class _UserProfileCardState extends ConsumerState<UserProfileCard> {
                     onChanged: (day) => _birthdayDay = day)),
           ]),
           const SizedBox(height: 18),
-          Text('你们在一起的那一天',
+          Text('纪念日',
               style: TextStyle(fontSize: 13, color: AppTheme.textSecondary)),
           const SizedBox(height: 8),
           Row(children: [
@@ -264,9 +264,9 @@ class _UserProfileCardState extends ConsumerState<UserProfileCard> {
             Expanded(
                 child: Text(
                     _changed
-                        ? '有改动，点「保存」后生效'
+                        ? '修改后需保存才能生效'
                         : _saved.isEmpty
-                            ? '还没有填'
+                            ? '未填写'
                             : summary.isEmpty
                                 ? '已保存'
                                 : '已保存 · $summary',

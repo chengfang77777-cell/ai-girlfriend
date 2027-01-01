@@ -100,7 +100,7 @@ void _installErrorWidget() {
   ErrorWidget.builder = (details) => Center(
         child: Padding(
           padding: const EdgeInsets.all(12),
-          child: Text('这里出了点问题，重新打开这个页面试试',
+          child: Text('页面显示异常，请重新打开',
               textAlign: TextAlign.center,
               textDirection: TextDirection.ltr,
               style: TextStyle(

@@ -326,7 +326,7 @@ void main() {
           engine: engine(
               '{"event":"audio","audio":"AAAA"}\n{"event":"final"}\n', 200));
       expect(good.ok, isTrue);
-      expect(good.message, contains('开始出声'));
+      expect(good.message, contains('开始播放'));
       final bad = await checkTts(TtsEngines.doubao3, 'k', storage,
           engine: engine('{}', 403));
       expect(bad.ok, isFalse);

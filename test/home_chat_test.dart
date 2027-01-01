@@ -170,7 +170,7 @@ void main() {
       'name': 'switch_mode',
       'args': {'mode': 'study'}
     };
-    await send(tester, '陪我学习');
+    await send(tester, '专注陪学');
     await settle(tester);
     expect(find.byType(StudyPanel), findsOneWidget,
         reason: '原来回复还没收尾，切换被挡掉了');

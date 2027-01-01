@@ -164,7 +164,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     await waitForLoad(tester);
-    await tester.tap(find.byTooltip('收起音乐，继续陪学'));
+    await tester.tap(find.byTooltip('收起音乐'));
     await tester.pump();
     expect(find.byTooltip('展开音乐'), findsOneWidget);
     expect(calls.where((c) => c.method == 'dispose'), isEmpty);

@@ -9,6 +9,10 @@ body>canvas:not(#bg-canvas){position:relative;z-index:1}
 </style>
 </head><body>
 <canvas id="bg-canvas" aria-hidden="true"></canvas>
+<script>
+// 一会儿要直接进她的房间：2D 背景先不露面，免得刚打开时闪一张静态壁纸。房间开不起来才放它出来
+if (new URLSearchParams(location.search).has('room')) document.getElementById('bg-canvas').style.visibility = 'hidden';
+</script>
 <script type="importmap">
 {"imports":{"three":"/js/three.module.js","three/addons/loaders/GLTFLoader.js":"/js/GLTFLoader.js","three/addons/controls/OrbitControls.js":"/js/OrbitControls.js"}}
 </script>
@@ -21,6 +25,7 @@ body>canvas:not(#bg-canvas){position:relative;z-index:1}
 <script src="js/room-scene.js"></script>
 <script src="js/high-five.js"></script>
 <script src="js/gesture-library.js"></script>
+<script src="js/stand-motion.js"></script>
 <script src="js/companion-background.js"></script>
 <script src="js/ambient-noise.js"></script>
 <script type="module">
@@ -32,6 +37,8 @@ import {VRMAnimationLoaderPlugin, createVRMAnimationClip} from '/js/three-vrm-an
 
 // 身体动作库（js/gesture-library.js）：动作名加 'g:' 前缀，真人动作按当前模型的身材修正成动画片段
 const gestureLib = window.GestureLibrary ? window.GestureLibrary.create(THREE) : null;
+// 站着时的待机、小动作、道谢（js/stand-motion.js）：动作名加 's:' 前缀，按当前模型的身材算出来
+const standMotion = gestureLib && window.StandMotion ? window.StandMotion.create(THREE, gestureLib.kit) : null;
 
 // ===== VRMA Animation System =====
 let _animationMixer = null;
@@ -57,8 +64,8 @@ let _lastVariant = null;      // 上一次插入的待机变体，避免连续�
 
 // Animation definitions
 const ANIMATIONS = {
-  greeting: 'Standing Greeting.vrma',
-  idle: 'idle.vrma',  // 主待机动作
+  greeting: standMotion ? 's:greeting' : 'g:greeting',
+  idle: standMotion ? 's:idle' : 'idle.vrma',  // 主待机动作
   // 变体待机动作；打哈欠用 gesture-library.js 处理过的版本（截掉前面的东张西望、手不插进腿里）
   idleVariants: ['g:yawn', 'happy idle.vrma', 'Head Shake idle.vrma'],
   happy: ['happy idle.vrma'],  // 开心只用happy idle
@@ -118,7 +125,18 @@ async function _loadClipNow(animName) {
   if (_clipCache[animName]) return _clipCache[animName];
   const targetVrm = currentVrm;
   let clip;
-  if (animName.startsWith('g:')) {
+  if (animName.startsWith('s:')) {
+    if (!standMotion) return null;
+    if (_roomActive) {
+      const seated = await loadClip(ANIMATIONS.idle);
+      if (!seated || currentVrm !== targetVrm || animName !== 's:thanks') return null;
+      return _clipCache[animName] = standMotion.buildSeatedThanks(targetVrm, seated);
+    }
+    const loose = await loadAnimation((window._vrmBaseUrl || '') + '/animations/idle.vrma');
+    if (currentVrm !== targetVrm) return null;
+    clip = await standMotion.buildClip(targetVrm, animName.slice(2), {style: window._characterName, fingers: loose && createVRMAnimationClip(loose, targetVrm), yieldEvery: 12});
+    if (!clip || currentVrm !== targetVrm) return null;
+  } else if (animName.startsWith('g:')) {
     // 动作库里的动作：以待机动作 0 秒的姿势为基准，自带所有骨骼的轨道，下面的补轨道不会再补什么
     const idleClip = await loadClip(ANIMATIONS.idle);
     if (!idleClip || !gestureLib || currentVrm !== targetVrm) return null;
@@ -131,7 +149,7 @@ async function _loadClipNow(animName) {
       const vrmAnim = await loadAnimation(baseUrl + '/animations/' + window.GestureLibrary.fileOf(gestureName));
       if (!vrmAnim || currentVrm !== targetVrm) return null;
       clip = await gestureLib.buildMocapClip(targetVrm, gestureName, createVRMAnimationClip(vrmAnim, targetVrm), idleClip,
-        {yieldEvery: 12, seat: _roomActive ? {desk: roomScene.info.desk} : null});
+        {yieldEvery: 12, seat: _roomActive ? {desk: roomScene.info.desk} : null, planter: standMotion?.planter});
       if (currentVrm !== targetVrm) return null;
     } catch (e) {
       console.error('[Gesture] build failed:', animName, e);
@@ -223,7 +241,7 @@ let _prebuildToken = 0;
 function schedulePrebuild() {
   const token = ++_prebuildToken;
   const vrm = currentVrm;
-  const queue = [...new Set(Object.values(ACTION_MAP).map(e => _seated(e.anim)).filter(a => a.startsWith('g:')))];
+  const queue = [...new Set(Object.values(ACTION_MAP).map(e => _seated(e.anim)).filter(a => /^[gs]:/.test(a)))];
   // 还剩几个没生成（实机探针等它归零再量帧率，免得把预生成占的时间算进去）
   window._prebuildLeft = queue.length;
   const step = () => {
@@ -425,7 +443,9 @@ async function insertIdleVariant() {
   _lastVariant = pick;
   console.log('[VRMA] Inserting idle variant:', pick);
   // 播一次变体待机，结束后自动回到主待机（并重新计时）
-  await playAnimation(pick, false, () => {
+  const here = _seated(pick);
+  // 站着“左右看看”和“双手叠在身前站一会儿”轮着来
+  await playAnimation(here === 's:look' && Math.random() < .5 ? 's:rest' : here, false, () => {
     playIdleAnimation();
   }, true);
 }
@@ -454,14 +474,23 @@ const SEATED_ACTIONS = {
   'g:yawn': 'sit_yawn.vrma', 'g:think': 'sit_think.vrma',
   'happy idle.vrma': 'sit_happy.vrma', 'sad idle.vrma': 'sit_sad.vrma', 'g:angry': 'sit_angry.vrma', 'g:shrug': 'sit_shrug.vrma',
   'g:clap': 'sit_clap.vrma', 'g:clapping': 'sit_clap.vrma', 'g:wave_bye': 'sit_wave.vrma', 'g:greeting': 'sit_wave.vrma', 'g:agree': 'g:nod',
+  // 原来的道谢是手按胸口，手会陷进衣服里
+  'g:thankful': 's:thanks',
 };
 
 // 按“动作名”触发身体动画（合理、不过度）：
 // - action 命中 ACTION_MAP 且有动画文件 -> 播放该动作，播完回到待机
 // - 未命中（talk / 未知）-> 不打断，保持待机与口型（避免每句话都“演”一下，太浮夸）
 // 面部表情由 Emotion（setExpression）驱动，这里只负责身体动作
+// 站着时所有动作都换成按她身材算的同名动作（动捕是男演员录的，甩胳膊、扭身子，套在她身上很怪）
+const STANDING_ACTIONS = {'happy idle.vrma': 's:happy', 'sad idle.vrma': 's:sad', 'Head Shake idle.vrma': 's:look'};
 function _seated(anim) {
+  if (!_roomActive && standMotion) {
+    if (STANDING_ACTIONS[anim]) return STANDING_ACTIONS[anim];
+    if (anim.startsWith('g:') && window.StandMotion.has(anim.slice(2))) return 's:' + anim.slice(2);
+  }
   const seated = _roomActive && SEATED_ACTIONS[anim];
+  if (seated && seated.startsWith('s:') && !standMotion) return anim;
   return seated && (!seated.startsWith('sit_') || roomScene.has(seated)) ? seated : anim;
 }
 function _canDoHere(clip) {
@@ -849,11 +878,14 @@ function _enterRoom(on) {
   return _roomMove = _moveRoom(on);
 }
 // 从一间房直接换到另一间（换了角色）：中间一直暗着，新房间好了再亮，不闪一下 2D 背景
-let _roomVeil = false;
+let _roomVeil = new URLSearchParams(location.search).has('room');
+if (_roomVeil) renderer.domElement.style.opacity = '0';
 function _unveilRoom() {
   if (!_roomVeil) return;
   _roomVeil = false;
   document.getElementById('bg-canvas').style.visibility = _roomActive || _petView ? 'hidden' : '';
+  // 刚打开、她还没到：先别亮出空房间，等她进场时一起淡入
+  if (!currentVrm) return;
   const style = renderer.domElement.style;
   style.transition = 'opacity .7s ease'; style.opacity = '1';
 }
@@ -1064,6 +1096,11 @@ function _roomGaze(dt) {
   _roomGazeWeight += (want - _roomGazeWeight) * Math.min(1, dt * 6);
   if (g && _roomGazeWeight > .001) lookTarget.position.lerp(_gazePoint.set(g.x, g.y, g.z), g.w * _roomGazeWeight);
   return {smile: roomScene.smile(_currentAnimName, at), closed: roomScene.eyesClosed(_currentAnimName, at), mouth: roomScene.mouth(_currentAnimName, at)};
+}
+// 站着做动作时的脸：打哈欠张嘴闭眼、笑的时候眯起眼……
+function _standFace() {
+  const face = _currentAnimName?.startsWith('s:') && window.StandMotion.face(_currentAnimName.slice(2), _currentAction?.time || 0);
+  return {smile: face?.smile || 0, closed: Math.max(0, face?.closed || 0), mouth: {open: face?.open || 0, purse: face?.purse || 0}};
 }
 // 告诉应用画面里她真的在哪间房、什么光线、手上在做什么：她说话时要知道自己身边有什么（见 room_sense.dart）
 let _roomTold = '';
@@ -1899,6 +1936,69 @@ function _applyTalkMotion(dt, eyes, pose) {
   }
 }
 
+// BEGIN COAT_ARMS
+// 站着的动作是照着紧身的身形做的：穿长外套时，垂在身侧的手会没进衣摆里。
+// 按衣摆在手那个高度有多宽，把整条胳膊往外撑开刚好够的角度；上衣没盖过胯的角色不受影响
+const _coat = {sizes: new WeakMap(), applied: [], on: 1}, COAT_STEP = .05;
+function measureCoat(vrm) {
+  const rows = [], bind = new THREE.Matrix4(), hips = new THREE.Vector3();
+  vrm.scene.traverse(o => {
+    if (!o.isSkinnedMesh || !/Tops.*CLOTH/i.test([].concat(o.material)[0]?.name || '')) return;
+    const hip = o.skeleton.bones.findIndex(b => /Hips$/.test(b.name)); if (hip < 0) return;
+    hips.setFromMatrixPosition(bind.copy(o.skeleton.boneInverses[hip]).invert());
+    const {position, skinIndex, skinWeight} = o.geometry.attributes, arm = o.skeleton.bones.map(b => /(UpperArm|LowerArm|Hand)$/.test(b.name));
+    for (let i = 0; i < position.count; i++) {
+      const row = Math.floor((hips.y - position.getY(i)) / COAT_STEP) + 1;
+      if (row < 0 || [0, 1, 2, 3].some(k => arm[skinIndex.getComponent(i, k)] && skinWeight.getComponent(i, k) > .1)) continue;
+      const size = rows[row] ||= [0, 0];
+      size[0] = Math.max(size[0], Math.abs(position.getX(i) - hips.x)); size[1] = Math.max(size[1], Math.abs(position.getZ(i) - hips.z));
+    }
+  });
+  if (rows.length < 8) return null;        // 盖过胯不到三十厘米的不算长外套（女仆装的裙摆是 27 厘米）
+  for (let i = 0; i < rows.length; i++) rows[i] ||= rows[i - 1] || [0, 0];
+  return rows;
+}
+const _coatV = Array.from({length: 8}, () => new THREE.Vector3()), _coatQ = [new THREE.Quaternion(), new THREE.Quaternion()];
+function _undoCoatArms() {
+  for (const [node, before, after] of _coat.applied) if (node.quaternion.equals(after)) node.quaternion.copy(before);
+  _coat.applied.length = 0;
+}
+function _applyCoatArms() {
+  if (_roomActive || !currentVrm?.humanoid) return;
+  // 's:' 开头的站姿动作算的时候已经让开了衣服，再推会把叠在身前的手推散；换动作时慢慢放开、慢慢接上
+  _coat.on += ((_currentAnimName?.startsWith('s:') ? 0 : 1) - _coat.on) * .12;
+  if (_coat.on < .01) return;
+  if (!_coat.sizes.has(currentVrm)) _coat.sizes.set(currentVrm, measureCoat(currentVrm));
+  const rows = _coat.sizes.get(currentVrm); if (!rows) return;
+  const bone = n => currentVrm.humanoid.getNormalizedBoneNode(n), [hips, side, front, shoulder, hand, down, out, axis] = _coatV, smooth = x => (x = Math.max(0, Math.min(1, x))) * x * (3 - 2 * x);
+  bone('hips').getWorldPosition(hips);
+  bone('leftUpperLeg').getWorldPosition(side).sub(bone('rightUpperLeg').getWorldPosition(front)); side.y = 0; side.normalize();
+  front.set(side.z, 0, -side.x); down.set(0, -1, 0);
+  for (const [name, sign] of [['left', 1], ['right', -1]]) {
+    const upper = bone(name + 'UpperArm'); if (!upper) continue;
+    out.copy(side).multiplyScalar(sign); upper.getWorldPosition(shoulder);
+    let turn = 0;
+    for (const [part, room] of [['Hand', .045], ['MiddleProximal', .035], ['MiddleDistal', .025], ['IndexDistal', .025]]) {
+      const node = bone(name + part); if (!node) continue;
+      node.getWorldPosition(hand);
+      const low = hips.y - hand.y, at = Math.max(0, Math.min(rows.length - 1.001, low / COAT_STEP + .5)), i = Math.floor(at), mix = k => rows[i][k] + ((rows[i + 1] || rows[i])[k] - rows[i][k]) * (at - i) + room;
+      const x = hand.clone().sub(hips), depth = x.dot(front) / mix(1);
+      if (depth * depth >= 1) continue;
+      const need = mix(0) * Math.sqrt(1 - depth * depth), reach = shoulder.clone().sub(hips).dot(out), now = x.dot(out);
+      if (now >= need) continue;
+      const drop = shoulder.y - hand.y, arm = Math.hypot(now - reach, drop);
+      turn = Math.max(turn, (Math.asin(Math.min(1, (need - reach) / arm)) - Math.atan2(now - reach, drop)) * smooth((low + .06) / .08));
+    }
+    if (!(turn > .002)) continue;
+    const before = upper.quaternion.clone(), [parent, spin] = _coatQ;
+    upper.parent.getWorldQuaternion(parent);
+    axis.crossVectors(down, out).applyQuaternion(spin.copy(parent).invert());
+    upper.quaternion.premultiply(spin.setFromAxisAngle(axis, Math.min(turn, .5) * _coat.on));
+    _coat.applied.push([upper, before, upper.quaternion.clone()]);
+  }
+}
+// END COAT_ARMS
+
 // ===== 姿态、摸头戳脸（js/presence.js） =====
 const posture = window.Presence.createPosture();
 const rubDetector = window.Presence.createRubDetector();
@@ -1975,6 +2075,8 @@ function _hoverThing(event, onFace) {
     else if (where.kind) touchHer(where.kind, where.side);
   }, {passive: true});
   window.addEventListener('pointercancel', () => { press = null; }, {passive: true});
+  // 桌宠被拎着走：窗口跟着鼠标，页面看来鼠标没动，松手时别当成戳了她一下
+  window.cancelTouch = () => { press = null; };
 }
 
 // ===== 脸红 =====
@@ -2154,7 +2256,7 @@ function animate(now){
     // 看不见她：只让动作、口型、表情的进度照常走（动作播完要回待机，声音播完要松开嘴）
     _renderStats.hiddenSteps++;
     if (currentVrm) {
-      highFive?.restore();
+      _undoCoatArms(); highFive?.restore();
       _undoTalkMotion();
       _updateFades(dt);
       if (_animationMixer) _animationMixer.update(dt);
@@ -2184,7 +2286,7 @@ function animate(now){
   if (!window._petFrame && !_roomActive) window.companionBackground?.frame(performance.now());
 
   if(currentVrm){
-    highFive?.restore();
+    _undoCoatArms(); highFive?.restore();
     // 眼神：眨眼、视线落点、头跟过去多少
     if (window._isLipSyncPlaying || now > _thinkingUntil) _thinkingUntil = 0;
     const eyes = eyeLife.update(dt, {
@@ -2208,7 +2310,7 @@ function animate(now){
     lookTarget.position.copy(camera.position)
       .addScaledVector(_camRight, Math.tan(eyes.x) * distance)
       .addScaledVector(_camUp, Math.tan(eyes.y) * distance);
-    const doing = _roomActive ? _roomGaze(dt) : null;
+    const doing = _roomActive ? _roomGaze(dt) : _standFace();
     if(currentVrm.lookAt)currentVrm.lookAt.target=lookTarget;
 
     // 被摸头时舒服地眯起眼
@@ -2224,6 +2326,7 @@ function animate(now){
     }
     highFive?.update();
     _applyTalkMotion(dt, eyes, pose);
+    _applyCoatArms();
 
     // Facial mood follows animation tracks; blink and mouth keep separate ownership.
     emotionDriver.update(currentVrm.expressionManager, dt, window._isLipSyncPlaying);
@@ -2263,6 +2366,7 @@ window.setStageInset=px=>{_stageInset=Math.max(0,Number(px)||0);applyStageInset(
 window.addEventListener('resize',()=>{
   camera.aspect=window.innerWidth/window.innerHeight;
   applyStageInset();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio,_petView?3:2));
   renderer.setSize(window.innerWidth,window.innerHeight);
   _refitRoom();
 });
@@ -2461,11 +2565,11 @@ function _framePet() {
   if (!head) return;
   // 头骨在下巴的高度，头顶、发饰大约再高出 18%
   const height = head.getWorldPosition(_petPoint).y * 1.18;
-  const distance = height * 1.1 / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
-  controls.minDistance = distance * 0.7;
-  controls.maxDistance = distance * 1.3;
-  controls.target.set(0, height * 0.49, 0);
-  camera.position.set(0, height * 0.56, distance);
+  // 画面高是她的 1.42 倍（举手、伸懒腰画得下），脚底下留 0.06：和 pet_layout.dart 对应
+  const distance = height * 1.42 / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+  controls.target.set(0, height * 0.65, 0);
+  camera.position.set(0, height * 0.7, distance);
+  controls.minDistance = controls.maxDistance = camera.position.distanceTo(controls.target);
   controls.update();
 }
 
@@ -2488,7 +2592,7 @@ function _reportPetBox() {
   const tall = (top - bottom) / 2 * h, pad = tall * 0.07;
   const x = (left + 1) / 2 * w - pad, y = (1 - top) / 2 * h - tall * 0.17;
   const box = [x, y, (right - left) / 2 * w + pad * 2, tall * 1.2]
-    .map(v => Math.round(v / 6) * 6).join(',');
+    .map(v => Math.round(v / 3) * 3).join(',');
   if (box !== _petBoxText) { _petBoxText = box; sendToFlutter('petbox:' + box); }
 }
 
@@ -2499,14 +2603,19 @@ window.setPetView = on => {
       position: camera.position.clone(), target: controls.target.clone(),
       min: controls.minDistance, max: controls.maxDistance,
     };
+    // 拖动是把她拎走、滚轮是改大小，都由外面的窗口管，镜头不动
+    controls.enabled = false;
+    window._cameraAnim = null;
     canvas.style.visibility = 'hidden';
     _petBoxText = '';
     _framePet();
     window._petFrame = _reportPetBox;
     // 桌宠只有她自己、站着：从房间里出来，站好以后再按站着的身高取景
-    if (_roomActive) void _enterRoom(false).then(() => { if (_petView) _framePet(); });
+    // 正走在进房间的半路上（刚切回大窗口又切过来）也要叫住
+    if (_roomActive || _roomGoal) void _enterRoom(false).then(() => { if (_petView) _framePet(); });
   } else if (_petView) {
     canvas.style.visibility = '';
+    controls.enabled = true;
     controls.minDistance = _petView.min; controls.maxDistance = _petView.max;
     controls.target.copy(_petView.target); camera.position.copy(_petView.position);
     controls.update();

@@ -52,6 +52,7 @@ import '../widgets/confirm_dialog.dart';
 import '../widgets/high_five_control.dart';
 import '../widgets/mic_button.dart';
 import '../widgets/page_route.dart';
+import '../widgets/pet_window.dart';
 import '../widgets/study_panel.dart';
 import '../widgets/study_music_panel.dart';
 import 'character_list_page.dart';
@@ -104,6 +105,13 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
   /// 按钮和输入框露出来了没有：鼠标在她身上、或者正在打字时露出来
   bool _petControls = false;
   Timer? _petControlsTimer;
+
+  /// 小窗里开着输入框或大小滑块
+  bool _petPanel = false;
+
+  /// 小窗四边伸到屏幕外的部分
+  EdgeInsets _petHidden = EdgeInsets.zero;
+  StreamSubscription<EdgeInsets>? _petPlacedSub;
   StreamSubscription<bool>? _petHoverSub;
   List<Rect> _sentRegions = const [];
 
@@ -473,6 +481,10 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
   bool _capturingPhoto = false;
   bool _subpageOpen = false;
 
+  /// 子页已经完全盖住主页。转场的时候主页还看得见，不能提前停画面：
+  /// 她会突然定住，看着像卡了一下。
+  bool _covered = false;
+
   Future<void> _openSubpage(Widget page) async {
     if (_subpageOpen) return;
     // 出门前停在最新一条，回来还停在最新一条（这期间她可能又说了话）
@@ -481,12 +493,21 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                 _scrollController.position.pixels <
             240;
     setState(() => _subpageOpen = true);
+    final route = SoftPageRoute<void>(page);
+    void onStatus(AnimationStatus status) {
+      final covered = status == AnimationStatus.completed;
+      if (mounted && covered != _covered) setState(() => _covered = covered);
+    }
+
     try {
-      await Navigator.of(context).push(softRoute<void>(page));
+      final closed = Navigator.of(context).push(route);
+      route.animation?.addStatusListener(onStatus);
+      await closed;
     } finally {
       if (mounted) {
         setState(() {
           _subpageOpen = false;
+          _covered = false;
           if (atLatest) {
             _didInitialScroll = false;
             _scrollRetries = 0;
@@ -527,16 +548,16 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     switch (target) {
       case CompanionMode.game:
         showCompanionNotice(!_companion.settings.hideInFullscreen
-            ? '游戏陪伴开始了：我会看着游戏画面陪你。你关了“打游戏或全屏时藏起来”，所以我一直留在屏幕上。按住$talkKey跟我说话。'
+            ? '已开启游戏陪伴，窗口会保留在屏幕上。按住$talkKey说话。'
             : ref.read(autoPlayVoiceProvider)
-                ? '游戏陪伴开始了：3 秒后我会藏起来，只用声音陪你。按住$talkKey跟我说话，点托盘图标叫我回来。'
-                : '游戏陪伴开始了，但自动朗读是关着的——藏起来之后你会听不到我，请先在设置里打开。');
+                ? '已开启游戏陪伴。窗口将在 3 秒后隐藏，仅保留语音。按住$talkKey说话，点击托盘图标可恢复窗口。'
+                : '已开启游戏陪伴，但自动朗读处于关闭状态，窗口隐藏后将没有声音。请在设置中打开自动朗读。');
       case CompanionMode.work:
-        showCompanionNotice('工作陪伴开始了：我会隔一会儿看一眼屏幕，安静地陪着你。');
+        showCompanionNotice('已开启工作陪伴，将按设定的间隔读取屏幕。');
       case CompanionMode.watch:
-        showCompanionNotice('看剧陪伴开始了：我会隔一会儿看一眼画面，轻声陪你一起看。');
+        showCompanionNotice('已开启看剧陪伴，将按设定的间隔读取画面。');
       case CompanionMode.chat:
-        showCompanionNotice('已经不看屏幕了。');
+        showCompanionNotice('已停止读取屏幕。');
     }
   }
 
@@ -690,7 +711,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     final profile = UserProfile.load(ref.read(storageServiceProvider));
     final now = DateTime.now();
     if (profile.hasBirthday && profile.daysToBirthday(now) == 0) {
-      return '今天是你的生日，生日快乐！快和她分享这份喜悦吧。';
+      return '今天是你的生日，生日快乐！';
     }
     final days = profile.daysTogether(now);
     final ann = profile.anniversary;
@@ -698,7 +719,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
         days > 0 &&
         (days % 100 == 0 ||
             (ann != null && ann.month == now.month && ann.day == now.day))) {
-      return '今天是你们相伴的第 $days 天，纪念日快乐！';
+      return '今天是你们在一起的第 $days 天，纪念日快乐！';
     }
     return null;
   }
@@ -713,6 +734,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
   }
 
   final _studyLink = StudyPanelLink();
+  final _studyPanelKey = GlobalKey();
 
   /// 陪学时她要回话了：边写边念。
   SpeechFeed? _beginStudySpeech() {
@@ -817,6 +839,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     _voiceNotifier = ref.read(voiceNotifierProvider.notifier);
     _inputController.addListener(_onDraftChanged);
     _petHoverSub = _companion.bridge.petHover.listen(_onPetHover);
+    _petPlacedSub = _companion.bridge.petPlaced.listen(_onPetPlaced);
     _ambientController.addListener(_syncWeatherSound);
     _lifecycle = AppLifecycleListener(onStateChange: (state) {
       _onScreen = state == AppLifecycleState.resumed ||
@@ -829,7 +852,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
         ref.read(restoredBackupProvider.notifier).state = null;
         final t = restored.time;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('已经换回 ${t.month} 月 ${t.day} 日 '
+            content: Text('已恢复 ${t.month} 月 ${t.day} 日 '
                 '${t.hour}:${t.minute.toString().padLeft(2, '0')} 的备份')));
       }
       final speech = ref.read(speechEngineProvider);
@@ -888,6 +911,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     _inputController.removeListener(_onDraftChanged);
     _inputController.dispose();
     _petHoverSub?.cancel();
+    _petPlacedSub?.cancel();
     _petControlsTimer?.cancel();
     _inputFocus.dispose();
     _searchFocus.dispose();
@@ -1117,7 +1141,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
       final providerName = ref.read(llmProviderProvider).name;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-            content: Text('还没有填 $providerName 的密钥，她没法回话'),
+            content: Text('尚未填写 $providerName 的密钥，无法生成回复'),
             action: SnackBarAction(
                 label: '去填写',
                 onPressed: () => _openSettings(SettingsSection.models))),
@@ -1402,7 +1426,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
         } else if (err.contains('认证') || err.contains('401')) {
           tip = 'API Key 无效或已过期，请在设置中检查';
         } else if (e is ApiRequestException && e.statusCode != null) {
-          tip = '模型服务拒绝了这次请求（${e.statusCode}），请在设置里检查模型和账户余额';
+          tip = '模型服务拒绝了本次请求（${e.statusCode}），请在设置中检查模型和账户余额';
         } else if (err.contains('超时') || err.contains('Timeout')) {
           tip = '请求超时，请检查网络后重试';
         } else if (err.contains('客户端') || err.contains('Client')) {
@@ -1451,8 +1475,8 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     final name = CharacterNames.nameOf(character);
     final confirmed = await confirmAction(context,
         title: '清除聊天记录',
-        message: '确定要清除和$name的全部聊天记录吗？别的角色不受影响。\n'
-            '清除前会自动备份一份，可以在「设置 - 数据」里恢复。',
+        message: '确定要清除和$name的全部聊天记录吗？其他角色不受影响。\n'
+            '清除前会自动备份，可在「设置 - 数据」中恢复。',
         confirmLabel: '清除',
         danger: true);
     if (!confirmed || !mounted) return;
@@ -1772,33 +1796,34 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
       return;
     }
     // 移开以后过一会儿才收：从她身上移到输入框的路上不会闪掉
-    _petControlsTimer = Timer(const Duration(milliseconds: 900), () {
+    _petControlsTimer =
+        Timer(Duration(milliseconds: _petPanel ? 6000 : 900), () {
       if (!mounted || !_petControls) return;
       if (_inputController.text.isNotEmpty) return _onPetHover(false);
-      setState(() => _petControls = false);
+      setState(() {
+        _petControls = false;
+        _petPanel = false;
+      });
     });
   }
 
   /// 告诉系统小窗里哪些地方能点：她身上，和露出来的按钮、输入框。
-  void _sendHitRegions(bool seeThrough, Size window) {
-    final regions = !seeThrough
-        ? const <Rect>[]
-        : [
-            // 页面还没报她在哪之前，先当她站在中间
-            _petBox.isEmpty
-                ? Rect.fromCenter(
-                    center: window.center(Offset.zero),
-                    width: 120,
-                    height: window.height)
-                : _petBox,
-            if (_petControls) ...[
-              Rect.fromLTWH(0, 0, window.width, 54),
-              Rect.fromLTWH(0, window.height - 80, window.width, 80),
-            ],
-          ];
+  void _sendHitRegions(List<Rect> regions) {
     if (listEquals(regions, _sentRegions)) return;
     _sentRegions = regions;
     unawaited(_companion.bridge.setHitRegions(regions));
+  }
+
+  void _onPetPlaced(EdgeInsets hidden) {
+    if (mounted && hidden != _petHidden) setState(() => _petHidden = hidden);
+  }
+
+  void _dragPet(String phase) {
+    if (phase == 'start') {
+      final dynamic avatar = _avatarKey.currentState;
+      if (avatar != null) unawaited(avatar.cancelTouch() as Future<void>);
+    }
+    unawaited(_companion.bridge.petDrag(phase));
   }
 
   Widget _buildPetWindow({
@@ -1808,29 +1833,90 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     required String? status,
     required VoiceInputState voiceState,
     required bool seeThrough,
+    required Widget? study,
   }) {
-    final controls = !seeThrough || _petControls;
-    // 露出来、收起来都淡一下；收起来以后从树上拿掉，不接点击、也不占重画
-    Widget fade(Widget child) => AnimatedSwitcher(
-        duration: const Duration(milliseconds: 160),
-        child: controls ? child : const SizedBox.shrink());
     final recording = voiceState == VoiceInputState.recording;
     // 你正在说话、正在识别时显示这边的状态；其余时候优先显示她的话
     // （原来开着开放麦时，气泡里一直是“开放麦已打开”，看不到她说了什么）
     final userSpeaking =
         recording || voiceState == VoiceInputState.transcribing;
+    String? saying(String live) {
+      final words = live.trim().isNotEmpty ? live.trim() : _petBubble;
+      return userSpeaking ? status : words ?? status;
+    }
+
+    final clock = ValueListenableBuilder<String?>(
+        valueListenable: _studyLink.clock,
+        builder: (context, left, _) => left == null
+            ? const SizedBox.shrink()
+            : PetBubble(text: left, icon: Icons.timer_outlined));
+    final chat = ChatInput(
+        controller: _inputController,
+        onSend: _sendMessage,
+        isLoading: isSending);
+    // 陪学的面板在小窗里不显示，但计时照走、到点照样开口
+    final studying = study == null
+        ? const SizedBox.shrink()
+        : Offstage(child: TickerMode(enabled: false, child: study));
+    if (seeThrough) {
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        // 输入法、键盘不会来挤这扇小窗
+        resizeToAvoidBottomInset: false,
+        body: Stack(children: [
+          Positioned.fill(child: studying),
+          Positioned.fill(
+            child: PetWindow(
+              layout: _companion.petLayout,
+              hidden: _petHidden,
+              petBox: _petBox,
+              controls: _petControls,
+              avatar: avatar,
+              bubble: ValueListenableBuilder<String>(
+                  valueListenable: _liveReply,
+                  builder: (context, live, _) {
+                    final text = saying(live);
+                    return text == null
+                        ? const SizedBox.shrink()
+                        : PetBubble(text: text);
+                  }),
+              clock: study == null ? null : clock,
+              chat: chat,
+              recording: recording,
+              sizeCm: _companion.settings.petSizeCm,
+              onRegions: _sendHitRegions,
+              onDrag: _dragPet,
+              onMenu: () => unawaited(_companion.bridge.showMenu()),
+              onResize: ({double? cm, double factor = 1}) =>
+                  unawaited(_companion.resizePet(cm: cm, factor: factor)),
+              onBig: () => _companion.updateSettings(
+                  _companion.settings.copyWith(petMode: false)),
+              onHide: _companion.toggleWindow,
+              onPanel: (open) => _petPanel = open,
+              onMic: character == null ? null : _companion.toggleMic,
+            ),
+          ),
+        ]),
+      );
+    }
+    _sendHitRegions(const []);
     return Scaffold(
-      backgroundColor: seeThrough ? Colors.transparent : AppTheme.bgLight,
+      backgroundColor: AppTheme.bgLight,
       body: Stack(children: [
+        Positioned.fill(child: studying),
         Positioned.fill(child: avatar),
         Positioned(
             top: 0,
             left: 0,
             right: 0,
-            child: fade(GestureDetector(
+            child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              // 按住顶栏拖动整个小窗
-              onPanStart: (_) => _companion.bridge.startDrag(),
+              // 按住顶栏拖动整个小窗，右键出菜单
+              onPanStart: (_) => _dragPet('start'),
+              onPanUpdate: (_) => _dragPet('move'),
+              onPanEnd: (_) => _dragPet('end'),
+              onPanCancel: () => _dragPet('end'),
+              onSecondaryTapUp: (_) => unawaited(_companion.bridge.showMenu()),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
                 child: GlassSurface(
@@ -1870,24 +1956,25 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                               _companion.settings.copyWith(petMode: false))),
                       _PetButton(
                           icon: Icons.visibility_off_outlined,
-                          tooltip: '藏起来（点托盘图标叫她回来）',
+                          tooltip: '隐藏（点击托盘图标恢复）',
                           onTap: _companion.toggleWindow),
                     ]),
                   ),
                 ),
               ),
-            ))),
+            )),
         Positioned(
             left: 8,
             right: 8,
             bottom: 8,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
+              if (study != null)
+                Padding(
+                    padding: const EdgeInsets.only(bottom: 8), child: clock),
               ValueListenableBuilder<String>(
                   valueListenable: _liveReply,
                   builder: (context, live, _) {
-                    final words =
-                        live.trim().isNotEmpty ? live.trim() : _petBubble;
-                    final bubble = userSpeaking ? status : words ?? status;
+                    final bubble = saying(live);
                     if (bubble == null) return const SizedBox.shrink();
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -1907,13 +1994,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                                       color: AppTheme.textPrimary)))),
                     );
                   }),
-              fade(GlassSurface(
-                  radius: 24,
-                  shadow: false,
-                  child: ChatInput(
-                      controller: _inputController,
-                      onSend: _sendMessage,
-                      isLoading: isSending))),
+              GlassSurface(radius: 24, shadow: false, child: chat),
             ])),
       ]),
     );
@@ -1928,9 +2009,12 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
       ++_liveToken;
       _liveReply.value = '';
       _reactionId = null;
-      _studyMode = false;
-      _musicOpen = false;
-      _studyQuiet = false;
+      // 陪学不跟着换人停：计时、目标都留着，换她接着陪
+      if (next == null) {
+        _studyMode = false;
+        _musicOpen = false;
+        _studyQuiet = false;
+      }
       _triggerAction('talk', 'neutral');
       ref.read(voiceNotifierProvider.notifier).stop();
       _stopAvatarAudio();
@@ -2003,9 +2087,11 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
 
     final activeScroll =
         _studyMode ? _studyScrollController : _scrollController;
-    final panel = _studyMode && character != null
-        ? StudyPanel(
-            key: ValueKey('study:${character.id}'),
+    final studyPanel = !_studyMode || character == null
+        ? null
+        : StudyPanel(
+            // 换角色、切成小窗时还是同一个面板，计时不断
+            key: _studyPanelKey,
             scrollController: _studyScrollController,
             onClose: _toggleStudy,
             onQuietChanged: _setStudyQuiet,
@@ -2024,11 +2110,11 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
             }),
             musicOpen: _musicOpen,
             mic: mic,
-          )
-        : GlassSurface(
+          );
+    final panel = studyPanel ??
+        GlassSurface(
             radius: 26,
             color: panelColor,
-            blur: !_subpageOpen,
             child: Column(children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(22, 18, 10, 10),
@@ -2037,11 +2123,11 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                       child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                        Text('慢慢说，我在听',
+                        Text('聊天记录',
                             style: Theme.of(context).textTheme.titleLarge),
                         const SizedBox(height: 4),
                         Text(
-                            '和${character == null ? '她' : CharacterNames.nameOf(character)}的日常',
+                            '与${character == null ? '她' : CharacterNames.nameOf(character)}的对话',
                             style: Theme.of(context).textTheme.bodySmall),
                       ])),
                   GlassIconButton(
@@ -2065,7 +2151,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                       onClear: _showClearChatConfirmation),
                   GlassIconButton(
                       onPressed: () => setState(() => _chatCollapsed = true),
-                      tooltip: '收起聊天，只看她',
+                      tooltip: '收起聊天',
                       size: 36,
                       icon: Icons.keyboard_arrow_down_rounded),
                 ]),
@@ -2110,16 +2196,16 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                                         const SizedBox(height: 18),
                                         Text(
                                             character == null
-                                                ? '选一个想见的人'
-                                                : '今天过得怎么样？',
+                                                ? '选择角色'
+                                                : '开始对话',
                                             style: Theme.of(context)
                                                 .textTheme
                                                 .titleMedium),
                                         const SizedBox(height: 8),
                                         Text(
                                             character == null
-                                                ? '从右上角进入角色列表。'
-                                                : '开心的小事，或者说不出口的烦恼，\n都可以在这里聊一聊。',
+                                                ? '点击右上角打开角色列表。'
+                                                : '输入文字，或使用语音输入。',
                                             textAlign: TextAlign.center,
                                             style: Theme.of(context)
                                                 .textTheme
@@ -2202,7 +2288,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     // 她这阵子的心情（脸上的底色、待机小动作）：按 0.05 取整，心情慢慢回落时不用每次都通知页面
     final feeling = character == null ? null : companion.moodOf(character.id);
     final seeThrough = petMode && companion.seeThrough;
-    _sendHitRegions(seeThrough, screenSize);
+    if (!petMode) _sendHitRegions(const []);
     final avatar = AvatarDisplay(
       key: _avatarKey,
       petView: seeThrough,
@@ -2210,8 +2296,8 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
         if (box != _petBox) setState(() => _petBox = box);
       },
       stageInset: !petMode && wideScreen && chatOpen ? sidebarWidth + 16 : 0,
-      // 离开或打开全屏子页时暂停 WebView 动画与 BG 循环，把 GPU/UI 帧率留给路由转场
-      windowHidden: _subpageOpen || (companion.started && companion.windowHidden),
+      // 子页盖住以后看不见她了，暂停 WebView 的动画
+      windowHidden: _covered || (companion.started && companion.windowHidden),
       windowCovered: companion.started && companion.windowCovered,
       lowPower: companion.yieldToGame,
       // 你正在对她说话时她侧耳听；你在打字时她看着你
@@ -2255,15 +2341,15 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     );
     final voiceHint = switch (voiceState) {
       VoiceInputState.recording => companion.voice.partialText.isEmpty
-          ? '正在听你说…'
-          : '正在听你说：${_tailOf(companion.voice.partialText)}',
-      VoiceInputState.transcribing => '正在识别你说的话…',
+          ? '正在聆听…'
+          : '正在聆听：${_tailOf(companion.voice.partialText)}',
+      VoiceInputState.transcribing => '正在识别…',
       VoiceInputState.listening => companion.voice.recentOverheard != null
-          ? '没叫${character == null ? '她' : CharacterNames.nameOf(character)}，当作在跟别人说'
+          ? '未叫到${character == null ? '她' : CharacterNames.nameOf(character)}的名字，已忽略'
           : companion.mode == CompanionMode.game &&
                   companion.settings.gameNeedsName
-              ? '开放麦已打开 · 喊${character == null ? '她' : CharacterNames.nameOf(character)}的名字她才回'
-              : '开放麦已打开 · 直接说话就行',
+              ? '开放麦已打开 · 说话时请带上${character == null ? '她' : CharacterNames.nameOf(character)}的名字'
+              : '开放麦已打开 · 可直接说话',
       VoiceInputState.off => null,
     };
 
@@ -2275,6 +2361,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
         status: voiceStatus ?? voiceHint,
         voiceState: voiceState,
         seeThrough: seeThrough,
+        study: studyPanel,
       );
     }
 
@@ -2292,25 +2379,25 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
           value: _HomeMode.chat,
           label: '聊天',
           icon: Icons.chat_bubble_outline_rounded,
-          tooltip: '聊天：不看屏幕'),
+          tooltip: '聊天：不读取屏幕'),
       if (companion.started) ...[
         const GlassSegment(
             value: _HomeMode.work,
             label: '工作陪伴',
             icon: Icons.laptop_mac_rounded,
-            tooltip: '工作陪伴：她看着屏幕安静地陪你，很少说话'),
+            tooltip: '工作陪伴：读取屏幕内容，减少主动发言'),
         GlassSegment(
             value: _HomeMode.game,
             label: '游戏陪伴',
             icon: Icons.sports_esports_outlined,
             tooltip: companion.settings.hideInFullscreen
-                ? '游戏陪伴：她看着游戏画面，藏起来只用声音陪你'
-                : '游戏陪伴：她看着游戏画面陪你（不藏起来）'),
+                ? '游戏陪伴：读取游戏画面，窗口隐藏，仅保留语音'
+                : '游戏陪伴：读取游戏画面，窗口保留'),
         const GlassSegment(
             value: _HomeMode.watch,
             label: '看剧',
             icon: Icons.movie_outlined,
-            tooltip: '看剧陪伴：她陪你一起看视频，偶尔轻声吐槽剧情'),
+            tooltip: '看剧陪伴：读取播放画面，交流剧情'),
       ],
       if (character != null)
         const GlassSegment(
@@ -2333,7 +2420,6 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     final topBar = GlassSurface(
       radius: 28,
       color: barColor,
-      blur: !_subpageOpen,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       child: Row(children: [
         if (character == null)
@@ -2354,7 +2440,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                 children: [
               Text(
                   character == null
-                      ? '遇见，让日常柔软一点'
+                      ? '未选择角色'
                       : CharacterNames.nameOf(character),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -2365,12 +2451,12 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                       color: AppTheme.textPrimary)),
               Text(
                   _studyMode
-                      ? '一起专注，也允许偶尔歇一歇'
+                      ? '专注陪学'
                       : watching
                           ? '${companion.mode.label}中'
                           : companion.started && companion.settings.paused
                               ? '陪伴已暂停'
-                              : '此刻，陪着你',
+                              : '在线',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -2473,8 +2559,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                       child: GlassSurface(
                           radius: 22,
                           color: barColor,
-                          blur: !_subpageOpen,
-                          shadow: false,
+                                        shadow: false,
                           child: scrollableModeSwitch))),
             Positioned(
                 left: 16,
@@ -2492,8 +2577,8 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                                 : Icons.visibility_off_outlined,
                             dot: watching ? AppTheme.accentRose : null,
                             text: watching
-                                ? '正在看屏幕 · ${companion.mode.label}'
-                                : '没有在看屏幕',
+                                ? '正在读取屏幕 · ${companion.mode.label}'
+                                : '未读取屏幕',
                             trailing: watching
                                 ? Text('结束',
                                     style: TextStyle(
@@ -2516,7 +2601,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                           text: voiceStatus ??
                               voiceHint ??
                               (_studyMode
-                                  ? '你的陪学搭子'
+                                  ? '专注陪学'
                                   : Platform.isWindows
                                       ? '左右拖动 · Ctrl + 滚轮缩放'
                                       : '单指左右拖动 · 双指缩放')),
@@ -2756,7 +2841,7 @@ class _ChatMenu extends StatelessWidget {
             PopupMenuItem(
                 value: onRegenerate,
                 enabled: canRegenerate,
-                child: const Text('让她重说一句（Ctrl + R）')),
+                child: const Text('重新生成回复（Ctrl + R）')),
             PopupMenuItem(value: onShortcuts, child: const Text('快捷键')),
             const PopupMenuDivider(),
             PopupMenuItem(
@@ -2775,13 +2860,13 @@ class _ShortcutsDialog extends StatelessWidget {
 
   static const _items = [
     ('Ctrl + F', '查找聊天记录'),
-    ('Ctrl + R', '让她重说一句'),
+    ('Ctrl + R', '重新生成回复'),
     ('Ctrl + M', '开始 / 结束语音输入'),
     ('Ctrl + J', '收起 / 展开聊天'),
     ('Ctrl + K', '切换角色'),
     ('Ctrl + 逗号', '设置'),
     ('F11', '全屏 / 退出全屏'),
-    ('Esc', '关闭查找、让她停下、退出全屏'),
+    ('Esc', '关闭查找、停止朗读、退出全屏'),
   ];
 
   @override

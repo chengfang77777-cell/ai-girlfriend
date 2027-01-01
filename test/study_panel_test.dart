@@ -27,6 +27,8 @@ class MemoryStorage implements StorageService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+final _characterNow = StateProvider<Character?>((ref) => character);
+
 const character = Character(
     id: 'study',
     name: '小夏',
@@ -69,7 +71,8 @@ void main() {
     await tester.pumpWidget(ProviderScope(
         overrides: [
           storageServiceProvider.overrideWithValue(storage),
-          currentCharacterProvider.overrideWithValue(character),
+          currentCharacterProvider
+              .overrideWith((ref) => ref.watch(_characterNow)),
           llmApiProvider.overrideWithValue(api),
         ],
         child: MaterialApp(
@@ -97,6 +100,24 @@ void main() {
         )))));
     await tester.pump();
   }
+
+  testWidgets('换角色：计时、目标都接着，不重置', (tester) async {
+    await mount(tester);
+    await tester.enterText(find.byKey(const Key('study-goal')), '背单词');
+    await tester.tap(find.text('开始陪学'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    final container =
+        ProviderScope.containerOf(tester.element(find.byType(StudyPanel)));
+    container.read(_characterNow.notifier).state =
+        character.copyWith(id: 'other', name: '小冬');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    expect(find.text('暂停'), findsOneWidget, reason: '还在计时');
+    expect(find.textContaining('背单词'), findsWidgets);
+    expect(quiet.last, isTrue);
+  });
 
   testWidgets('study reply retains its content action in conversation history',
       (tester) async {
@@ -136,7 +157,7 @@ void main() {
     expect(jsonDecode(history['content'])['action'], 'thankful');
     expect(actions, ['thankful', 'thankful']);
     expect(quiet.last, isTrue);
-    expect(storage.values['study_session:study']['phase'], 'focusing');
+    expect(storage.values['study_session']['phase'], 'focusing');
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -189,9 +210,9 @@ void main() {
     expect(find.text('这题好难'), findsOneWidget);
     expect(find.text('第2句'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('想休息一下'));
+    await tester.ensureVisible(find.text('休息'));
     await tester.pump();
-    await tester.tap(find.text('想休息一下'));
+    await tester.tap(find.text('休息'));
     await settle();
     expect(find.text('第3句'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
@@ -207,7 +228,7 @@ void main() {
     await tester.tap(find.text('开始陪学'));
     await tester.pumpAndSettle();
     expect(spoken, isEmpty, reason: '开始时没话就安静');
-    await tester.tap(find.text('想休息一下'));
+    await tester.tap(find.text('休息'));
     await tester.pumpAndSettle();
     expect(find.textContaining('先歇一会儿'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
@@ -227,7 +248,7 @@ void main() {
     await tester.pump();
     expect(quiet.last, isFalse);
     expect(find.text('我有点累'), findsOneWidget);
-    expect(storage.values['study_session:study'], isNotNull);
+    expect(storage.values['study_session'], isNotNull);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -269,7 +290,7 @@ void main() {
     await mount(tester, api: api);
     await tester.tap(find.text('开始陪学'));
     await tester.pump();
-    await tester.tap(find.text('我学不下去了'));
+    await tester.tap(find.text('学不下去了'));
     await tester.pump();
     await tester.tap(find.text('暂停'));
     await tester.pump();
@@ -285,7 +306,7 @@ void main() {
 
   testWidgets('a restored short countdown praises locally exactly once',
       (tester) async {
-    storage.values['study_session:study'] = {
+    storage.values['study_session'] = {
       'durationMilliseconds': 1,
       'elapsedMilliseconds': 0,
       'goal': '读书',
@@ -326,10 +347,10 @@ void main() {
             find.byKey(const Key('study-draft')), '有点无聊，陪我说一句');
         await tester.tap(find.byTooltip('发送'));
       } else {
-        await tester.tap(find.text('我学不下去了'));
+        await tester.tap(find.text('学不下去了'));
       }
       await tester.pump();
-      expect(storage.values['study_session:study']['phase'], 'focusing');
+      expect(storage.values['study_session']['phase'], 'focusing');
       expect(find.text('暂停'), findsOneWidget);
       expect(quiet, [true], reason: 'A message must not toggle quiet mode.');
       expect(callbackOrder.where((event) => event == 'message-start'),
@@ -348,7 +369,7 @@ void main() {
       await tester.ensureVisible(find.text('暂停'));
       await tester.tap(find.text('暂停'));
       await tester.pump();
-      expect(storage.values['study_session:study']['phase'], 'paused');
+      expect(storage.values['study_session']['phase'], 'paused');
       expect(quiet.last, isFalse);
       await tester.pumpWidget(const SizedBox());
     });
@@ -357,7 +378,7 @@ void main() {
   testWidgets(
       'expiry while chat is pending celebrates once and ignores late reply',
       (tester) async {
-    storage.values['study_session:study'] = {
+    storage.values['study_session'] = {
       'durationMilliseconds': 1,
       'elapsedMilliseconds': 0,
       'goal': '读书',
@@ -399,12 +420,12 @@ void main() {
     await tester.tap(find.byTooltip('收起陪学'));
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
-    expect(storage.values['study_session:study'], isNull);
+    expect(storage.values['study_session'], isEmpty);
   });
 
   testWidgets('pausing at the deadline leaves celebration as the last callback',
       (tester) async {
-    storage.values['study_session:study'] = {
+    storage.values['study_session'] = {
       'durationMilliseconds': 1,
       'elapsedMilliseconds': 0,
       'goal': '读书',

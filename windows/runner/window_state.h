@@ -7,6 +7,8 @@
 // %LOCALAPPDATA%\ai_girlfriend\window.ini (physical pixels).
 namespace window_state {
 
+// The pet is remembered by the point she stands on, so that it stays right
+// when her size changes.
 struct Placement {
   RECT rect{};
   bool maximized = false;
@@ -15,10 +17,10 @@ struct Placement {
 // Both return false when nothing usable was saved, for example because the
 // monitor the window was on is no longer connected.
 bool LoadMain(Placement* placement);
-bool LoadPet(POINT* position, int width, int height);
+bool LoadPet(POINT* foot);
 
 void SaveMain(const Placement& placement);
-void SavePet(POINT position);
+void SavePet(POINT foot);
 
 // Posted by a second start of the app: "come to the front, you are already
 // running".

@@ -124,7 +124,7 @@ test('页面接上了：进房间换坐姿动作、不画 2D 背景；桌宠和�
   assert.match(html, /<script src="js\/room-scene\.js"><\/script>/);
   assert.match(html, /const SEATED = \{idle: 'sit_idle\.vrma', greeting: 'sit_wave\.vrma'\}/);
   assert.match(html, /!window\._petFrame && !_roomActive\) window\.companionBackground\?\.frame/);
-  assert.match(html, /if \(_roomActive\) void _enterRoom\(false\)\.then\(\(\) => \{ if \(_petView\) _framePet\(\); \}\)/);
+  assert.match(html, /if \(_roomActive \|\| _roomGoal\) void _enterRoom\(false\)\.then\(\(\) => \{ if \(_petView\) _framePet\(\); \}\)/);
   assert.match(html, /if \(roomScene\?\.ready\) void _enterRoom\(true\)/);
   assert.match(html, /groundShadow\.visible = !_roomActive/);
   // 模型要等房间好了再进场，不然会先站着打招呼、再突然坐下
@@ -184,6 +184,29 @@ test('快速进进出出：最后停在最后一次要求的样子，加载到�
     assert.equal(page.state()[0], false);
     assert.ok(page.sent.some(m => m.startsWith('room_error:')));
   } finally { console.error = quiet; }
+});
+
+test('桌宠和大窗口来回快切：最后是桌宠就一定没有房间，最后是大窗口就一定回到房间', async () => {
+  const cut = (from, to) => { const i = html.indexOf(from), j = html.indexOf(to, i); assert.ok(i > 0 && j > i, from); return html.slice(i, j); };
+  const code = cut('let _roomGoal = false', '// 从一间房直接换到另一间') + cut('window.setPetView = on', '// Send ready message');
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const make = () => new Function('wait', `
+    const v = {clone: () => v, copy() {}}, window = {}, document = {getElementById: () => ({style: {}})}, camera = {position: v}, controls = {target: v, update() {}};
+    let _petBoxText = ''; const _framePet = () => {}, _reportPetBox = () => {}, roomScene = {ready: true};
+    let _roomActive = true, _roomRequest = 0, _petView = null;
+    ${code}
+    _roomGoal = true;
+    async function _moveRoom(on) { const token = ++_roomRequest; await wait(3); if (token !== _roomRequest) return _roomMove; _roomActive = on; }
+    return {pet: window.setPetView, room: () => _roomActive};`)(wait);
+  for (const gap of [0, 1, 2, 4, 8]) {
+    const page = make();
+    for (const on of [true, false, true]) { page.pet(on); await wait(gap); }
+    await wait(30);
+    assert.equal(page.room(), false, `间隔 ${gap} 毫秒，停在桌宠`);
+    for (const on of [false, true, false]) { page.pet(on); await wait(gap); }
+    await wait(30);
+    assert.equal(page.room(), true, `间隔 ${gap} 毫秒，停在大窗口`);
+  }
 });
 
 test('动作数据和房间对得上：猫、杯子、笔都在桌上，手里的东西平滑移动不瞬移', () => {

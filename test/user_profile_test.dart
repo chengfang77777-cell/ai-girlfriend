@@ -99,7 +99,7 @@ void main() {
         child: const MaterialApp(
             home: Scaffold(
                 body: SingleChildScrollView(child: UserProfileCard())))));
-    expect(find.text('还没有填'), findsOneWidget);
+    expect(find.text('未填写'), findsOneWidget);
     expect(
         tester
             .widget<FilledButton>(find.byKey(const Key('profile-save')))
@@ -108,7 +108,7 @@ void main() {
 
     await tester.enterText(find.byKey(const Key('profile-name')), '阿哲');
     await tester.pump();
-    expect(find.text('有改动，点「保存」后生效'), findsOneWidget);
+    expect(find.text('修改后需保存才能生效'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('profile-birthday-month')));
     await tester.pumpAndSettle();

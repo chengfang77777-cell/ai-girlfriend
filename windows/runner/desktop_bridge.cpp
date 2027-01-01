@@ -29,6 +29,8 @@ using flutter::EncodableMap;
 using flutter::EncodableValue;
 
 constexpr UINT kTrayMessage = WM_APP + 0x51;
+constexpr UINT kShowMenuMessage = WM_APP + 0x53;
+constexpr wchar_t kTrayWindowClass[] = L"AI_GIRLFRIEND_TRAY";
 constexpr UINT kAsyncResultMessage = WM_APP + 0x52;
 constexpr UINT_PTR kPttTimerId = 0xA11F0001;
 constexpr UINT_PTR kPetCursorTimerId = 0xA11F0002;
@@ -158,6 +160,8 @@ bool IsShellWindowClass(const std::wstring& class_name) {
          class_name == L"Shell_TrayWnd" ||
          class_name == L"Shell_SecondaryTrayWnd" ||
          class_name == L"XamlExplorerHostIslandWindow" ||
+         class_name == L"NotifyIconOverflowWindow" ||
+         class_name == L"TopLevelWindowForOverflowXamlIsland" ||
          class_name == L"Windows.UI.Core.CoreWindow";
 }
 
@@ -179,6 +183,24 @@ std::wstring WindowClass(HWND window) {
   wchar_t name[128] = L"";
   GetClassNameW(window, name, static_cast<int>(sizeof(name) / sizeof(name[0])));
   return name;
+}
+
+// Whether the taskbar or the flyout with the hidden tray icons is at |point|.
+bool TaskbarAt(POINT point) {
+  constexpr const wchar_t* kClasses[] = {
+      L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"NotifyIconOverflowWindow",
+      L"TopLevelWindowForOverflowXamlIsland"};
+  for (const wchar_t* class_name : kClasses) {
+    for (HWND window = FindWindowExW(nullptr, nullptr, class_name, nullptr);
+         window; window = FindWindowExW(nullptr, window, class_name, nullptr)) {
+      RECT rect{};
+      if (IsWindowVisible(window) && !IsCloaked(window) &&
+          GetWindowRect(window, &rect) && PtInRect(&rect, point)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 // Whether |window| hides what is behind it. Click-through and translucent
@@ -371,6 +393,16 @@ DesktopBridge::DesktopBridge(flutter::BinaryMessenger* messenger, HWND window)
   Gdiplus::GdiplusStartupInput startup_input;
   Gdiplus::GdiplusStartup(&gdiplus_token_, &startup_input, nullptr);
   taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
+  WNDCLASSW tray_class{};
+  tray_class.lpfnWndProc = TrayWindowProc;
+  tray_class.hInstance = GetModuleHandle(nullptr);
+  tray_class.lpszClassName = kTrayWindowClass;
+  RegisterClassW(&tray_class);
+  // Never shown. Not a message-only window: those cannot come to the front,
+  // which the menu needs, and do not hear that Explorer restarted.
+  tray_window_ =
+      CreateWindowExW(WS_EX_TOOLWINDOW, kTrayWindowClass, L"", WS_POPUP, 0, 0,
+                      0, 0, nullptr, nullptr, tray_class.hInstance, this);
 
   channel_ = std::make_unique<flutter::MethodChannel<EncodableValue>>(
       messenger, "ai_girlfriend/desktop",
@@ -391,6 +423,10 @@ DesktopBridge::~DesktopBridge() {
   ReleaseDxgi();
   SetPushToTalkKey(0);
   SetTray(false, std::wstring());
+  if (tray_window_) {
+    SetWindowLongPtr(tray_window_, GWLP_USERDATA, 0);
+    DestroyWindow(tray_window_);
+  }
   if (gdiplus_token_ != 0) {
     Gdiplus::GdiplusShutdown(gdiplus_token_);
   }
@@ -452,11 +488,27 @@ void DesktopBridge::HandleMethodCall(
     map[EncodableValue("height")] = EncodableValue(height);
     result->Success(EncodableValue(std::move(map)));
   } else if (method == "setPetMode") {
-    SetPetMode(GetBool(args, "enabled", false), GetInt(args, "width", 340),
-               GetInt(args, "height", 500), GetInt(args, "x", 0),
-               GetInt(args, "y", 0), Find(args, "x") != nullptr,
+    const int width = GetInt(args, "width", 340);
+    const int height = GetInt(args, "height", 500);
+    const RECT figure{GetInt(args, "figureLeft", 0),
+                      GetInt(args, "figureTop", 0),
+                      GetInt(args, "figureRight", width),
+                      GetInt(args, "figureBottom", height)};
+    SetPetMode(GetBool(args, "enabled", false), width, height, figure,
                GetBool(args, "seeThrough", false));
     result->Success(EncodableValue(true));
+  } else if (method == "petDrag") {
+    DragPet(GetString(args, "phase"));
+    result->Success(EncodableValue(true));
+  } else if (method == "resetPetPosition") {
+    ResetPetPosition();
+    result->Success(EncodableValue(true));
+  } else if (method == "pixelsPerCm") {
+    result->Success(EncodableValue(PixelsPerCm()));
+  } else if (method == "showMenu") {
+    // Answer first: the menu stays open until something is chosen.
+    result->Success(EncodableValue(true));
+    PostMessage(tray_window_, kShowMenuMessage, 0, 0);
   } else if (method == "setHitRegions") {
     // A flat list of logical pixels: left, top, width, height, ...
     std::vector<RECT> regions;
@@ -488,15 +540,6 @@ void DesktopBridge::HandleMethodCall(
     result->Success(EncodableValue(true));
   } else if (method == "windowRect") {
     result->Success(EncodableValue(WindowRect()));
-  } else if (method == "startDrag") {
-    ReleaseCapture();
-    SendMessage(window_, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
-    if (pet_mode_) {
-      RECT rect{};
-      GetWindowRect(window_, &rect);
-      window_state::SavePet(POINT{rect.left, rect.top});
-    }
-    result->Success(EncodableValue(true));
   } else if (method == "setTray") {
     tray_items_.clear();
     if (const EncodableValue* items = Find(args, "items")) {
@@ -510,6 +553,7 @@ void DesktopBridge::HandleMethodCall(
           tray_item.id = GetString(item, "id");
           tray_item.label = Utf16FromUtf8(GetString(item, "label"));
           tray_item.checked = GetBool(item, "checked", false);
+          tray_item.group = Utf16FromUtf8(GetString(item, "group"));
           tray_items_.push_back(std::move(tray_item));
         }
       }
@@ -1086,49 +1130,39 @@ bool DesktopBridge::CaptureScreen(int max_width,
   return ok;
 }
 
-void DesktopBridge::SetPetMode(bool enabled, int width, int height, int x,
-                               int y, bool has_position, bool see_through) {
+void DesktopBridge::SetPetMode(bool enabled, int width, int height,
+                               const RECT& figure, bool see_through) {
   const bool visible = IsWindowVisible(window_) != FALSE;
   if (enabled) {
     SetFullscreen(false);
-    if (!pet_mode_) {
+    pet_size_ = SIZE{width, height};
+    pet_figure_ = figure;
+    const bool entering = !pet_mode_;
+    if (entering) {
       saved_placement_.length = sizeof(saved_placement_);
       GetWindowPlacement(window_, &saved_placement_);
       saved_style_ = GetWindowLongPtr(window_, GWL_STYLE);
       saved_ex_style_ = GetWindowLongPtr(window_, GWL_EXSTYLE);
+      if (!pet_foot_known_ && !window_state::LoadPet(&pet_foot_)) {
+        ResetPetPosition();
+      }
+      pet_foot_known_ = true;
+    }
+    if (!entering && see_through == see_through_) {
+      PlacePet(0);
+      return;
     }
     SetClickThrough(false);
-    const int dpi = static_cast<int>(GetDpiForWindow(window_));
-    const int pixel_width = MulDiv(width, dpi, 96);
-    const int pixel_height = MulDiv(height, dpi, 96);
-    int left = x;
-    int top = y;
-    POINT remembered{};
-    if (!has_position &&
-        window_state::LoadPet(&remembered, pixel_width, pixel_height)) {
-      left = remembered.x;
-      top = remembered.y;
-      has_position = true;
-    }
-    if (!has_position) {
-      MONITORINFO monitor{};
-      monitor.cbSize = sizeof(monitor);
-      GetMonitorInfo(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST),
-                     &monitor);
-      const int margin = MulDiv(24, dpi, 96);
-      left = monitor.rcWork.right - pixel_width - margin;
-      top = monitor.rcWork.bottom - pixel_height - margin;
-    }
     // The taskbar only re-reads the tool-window style of a hidden window.
     if (visible) {
       ShowWindow(window_, SW_HIDE);
     }
+    pet_mode_ = true;
     SetWindowLongPtr(window_, GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN);
     SetWindowLongPtr(window_, GWL_EXSTYLE,
                      (saved_ex_style_ & ~static_cast<LONG_PTR>(WS_EX_APPWINDOW)) |
                          WS_EX_TOOLWINDOW | WS_EX_TOPMOST);
-    SetWindowPos(window_, HWND_TOPMOST, left, top, pixel_width, pixel_height,
-                 SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    PlacePet(SWP_FRAMECHANGED);
     // DWMWCP_DONOTROUND / DWMWCP_ROUND
     const int corner = see_through ? 1 : 2;
     DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner,
@@ -1137,8 +1171,8 @@ void DesktopBridge::SetPetMode(bool enabled, int width, int height, int x,
     if (visible) {
       ShowWindow(window_, SW_SHOWNOACTIVATE);
     }
-    pet_mode_ = true;
   } else if (pet_mode_) {
+    pet_dragging_ = false;
     SetHitRegions({});
     if (visible) {
       ShowWindow(window_, SW_HIDE);
@@ -1161,6 +1195,107 @@ void DesktopBridge::SetPetMode(bool enabled, int width, int height, int x,
     SetWindowPlacement(window_, &saved_placement_);
     pet_mode_ = false;
   }
+}
+
+void DesktopBridge::PlacePet(UINT flags) {
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
+  // One pixel up: standing on the lower edge is still on that monitor.
+  const HMONITOR handle = MonitorFromPoint(
+      POINT{pet_foot_.x, pet_foot_.y - 1}, MONITOR_DEFAULTTONEAREST);
+  GetMonitorInfo(handle, &monitor);
+  const int dpi = static_cast<int>(GetDpiForWindow(window_));
+  const auto scaled = [dpi](LONG value) { return MulDiv(value, dpi, 96); };
+  const RECT figure{scaled(pet_figure_.left), scaled(pet_figure_.top),
+                    scaled(pet_figure_.right), scaled(pet_figure_.bottom)};
+  const LONG half = (figure.right - figure.left) / 2;
+  const LONG tall = figure.bottom - figure.top;
+  const RECT& area = monitor.rcWork;
+  POINT foot = pet_foot_;
+  foot.x = std::max(area.left + half, std::min(area.right - half, foot.x));
+  foot.y = std::min(area.bottom, std::max(area.top + tall, foot.y));
+  if (!pet_dragging_) {
+    pet_foot_ = foot;
+  }
+  const RECT window{foot.x - (figure.left + figure.right) / 2,
+                    foot.y - figure.bottom,
+                    foot.x - (figure.left + figure.right) / 2 +
+                        scaled(pet_size_.cx),
+                    foot.y - figure.bottom + scaled(pet_size_.cy)};
+  SetWindowPos(window_, HWND_TOPMOST, window.left, window.top,
+               window.right - window.left, window.bottom - window.top,
+               SWP_NOACTIVATE | flags);
+  // How much of the window lies off this screen, so that the speech bubble and
+  // the buttons can be moved to the part that shows.
+  EncodableList hidden;
+  for (const LONG pixels :
+       {area.left - window.left, area.top - window.top,
+        window.right - area.right, window.bottom - area.bottom}) {
+    hidden.push_back(EncodableValue(
+        static_cast<int>(MulDiv(std::max(0L, pixels), 96, dpi))));
+  }
+  Invoke("onPetPlaced", EncodableValue(std::move(hidden)));
+}
+
+void DesktopBridge::DragPet(const std::string& phase) {
+  POINT cursor{};
+  if (!pet_mode_ || !GetCursorPos(&cursor)) {
+    return;
+  }
+  if (phase == "start") {
+    pet_dragging_ = true;
+    pet_drag_offset_ =
+        POINT{pet_foot_.x - cursor.x, pet_foot_.y - cursor.y};
+    return;
+  }
+  if (!pet_dragging_) {
+    return;
+  }
+  pet_foot_ =
+      POINT{cursor.x + pet_drag_offset_.x, cursor.y + pet_drag_offset_.y};
+  if (phase == "end") {
+    pet_dragging_ = false;
+  }
+  PlacePet(0);
+  if (!pet_dragging_) {
+    window_state::SavePet(pet_foot_);
+  }
+}
+
+void DesktopBridge::ResetPetPosition() {
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
+  GetMonitorInfo(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST),
+                 &monitor);
+  const int margin =
+      MulDiv(120, static_cast<int>(GetDpiForWindow(window_)), 96);
+  pet_foot_ = POINT{monitor.rcWork.right - margin, monitor.rcWork.bottom};
+  if (pet_mode_) {
+    PlacePet(0);
+    window_state::SavePet(pet_foot_);
+  }
+}
+
+double DesktopBridge::PixelsPerCm() const {
+  const double logical_dpi = GetDpiForWindow(window_);
+  double raw = logical_dpi;
+  // The monitor's own dots per inch, from its data sheet.
+  using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+  if (const HMODULE shcore = LoadLibraryW(L"Shcore.dll")) {
+    const auto get_dpi = reinterpret_cast<GetDpiForMonitorFn>(
+        GetProcAddress(shcore, "GetDpiForMonitor"));
+    UINT x = 0;
+    UINT y = 0;
+    constexpr int kRawDpi = 2;  // MDT_RAW_DPI
+    if (get_dpi &&
+        SUCCEEDED(get_dpi(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST),
+                          kRawDpi, &x, &y)) &&
+        x >= 50 && x <= 500) {
+      raw = x;
+    }
+    FreeLibrary(shcore);
+  }
+  return raw / 2.54 * 96.0 / logical_dpi;
 }
 
 void DesktopBridge::SetSeeThrough(bool enabled) {
@@ -1193,7 +1328,7 @@ void DesktopBridge::PollPetCursor() {
     return;
   }
   // Never change under a pressed button: she is being dragged or patted.
-  if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 ||
+  if (menu_open_ || pet_dragging_ || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 ||
       (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) {
     return;
   }
@@ -1201,8 +1336,11 @@ void DesktopBridge::PollPetCursor() {
   if (!GetCursorPos(&cursor)) {
     return;
   }
+  // The taskbar and the tray flyout come first, even where she stands on them.
+  const bool taskbar = TaskbarAt(cursor);
   ScreenToClient(window_, &cursor);
   const bool inside =
+      !taskbar &&
       std::any_of(hit_regions_.begin(), hit_regions_.end(),
                   [&](const RECT& rect) { return PtInRect(&rect, cursor); });
   SetClickThrough(!inside);
@@ -1334,6 +1472,52 @@ void DesktopBridge::SetWindowVisible(bool visible) {
   }
 }
 
+LRESULT CALLBACK DesktopBridge::TrayWindowProc(HWND hwnd,
+                                               UINT message,
+                                               WPARAM wparam,
+                                               LPARAM lparam) {
+  if (message == WM_NCCREATE) {
+    SetWindowLongPtr(
+        hwnd, GWLP_USERDATA,
+        reinterpret_cast<LONG_PTR>(
+            reinterpret_cast<CREATESTRUCT*>(lparam)->lpCreateParams));
+    return DefWindowProc(hwnd, message, wparam, lparam);
+  }
+  auto* bridge =
+      reinterpret_cast<DesktopBridge*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
+  if (!bridge) {
+    return DefWindowProc(hwnd, message, wparam, lparam);
+  }
+  if (message == kTrayMessage) {
+    const UINT event = LOWORD(lparam);
+    if (event == NIN_SELECT || event == NIN_KEYSELECT) {
+      bridge->bring_to_front_ = true;
+      bridge->Invoke("onTrayCommand", EncodableValue(std::string("click")));
+    } else if (event == WM_CONTEXTMENU) {
+      bridge->ShowTrayMenu();
+    }
+    return 0;
+  }
+  if (message == kShowMenuMessage) {
+    bridge->ShowTrayMenu();
+    return 0;
+  }
+  if (bridge->taskbar_created_message_ != 0 &&
+      message == bridge->taskbar_created_message_ && bridge->tray_added_) {
+    // Explorer restarted: the icon has to be registered again.
+    bridge->AddTrayIcon();
+  }
+  return DefWindowProc(hwnd, message, wparam, lparam);
+}
+
+void DesktopBridge::AddTrayIcon() {
+  tray_added_ = Shell_NotifyIconW(NIM_ADD, &tray_data_) != FALSE;
+  if (tray_added_) {
+    tray_data_.uVersion = NOTIFYICON_VERSION_4;
+    Shell_NotifyIconW(NIM_SETVERSION, &tray_data_);
+  }
+}
+
 void DesktopBridge::SetTray(bool enabled, const std::wstring& tooltip) {
   if (!enabled) {
     if (tray_added_) {
@@ -1344,52 +1528,93 @@ void DesktopBridge::SetTray(bool enabled, const std::wstring& tooltip) {
   }
   tray_data_ = {};
   tray_data_.cbSize = sizeof(tray_data_);
-  tray_data_.hWnd = window_;
+  tray_data_.hWnd = tray_window_;
   tray_data_.uID = 1;
-  tray_data_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  tray_data_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
   tray_data_.uCallbackMessage = kTrayMessage;
   tray_data_.hIcon =
       LoadIcon(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON));
   wcsncpy_s(tray_data_.szTip, tooltip.c_str(), _TRUNCATE);
-  if (tray_added_) {
-    Shell_NotifyIconW(NIM_MODIFY, &tray_data_);
-  } else {
-    tray_added_ = Shell_NotifyIconW(NIM_ADD, &tray_data_) != FALSE;
+  if (!tray_added_ || !Shell_NotifyIconW(NIM_MODIFY, &tray_data_)) {
+    AddTrayIcon();
   }
 }
 
 void DesktopBridge::ShowTrayMenu() {
-  if (tray_items_.empty()) {
+  if (menu_open_) {
+    // Clicked again while the menu is up: close it and open it at the new
+    // place. A second menu inside the first one would just not appear.
+    menu_again_ = true;
+    EndMenu();
     return;
+  }
+  menu_open_ = true;
+  std::string chosen;
+  do {
+    menu_again_ = false;
+    chosen = TrackTrayMenu();
+  } while (menu_again_);
+  menu_open_ = false;
+  if (!chosen.empty()) {
+    bring_to_front_ = chosen == "toggle";
+    Invoke("onTrayCommand", EncodableValue(chosen));
+  }
+}
+
+std::string DesktopBridge::TrackTrayMenu() {
+  // A copy: the list may be replaced while the menu is open.
+  const std::vector<TrayItem> items = tray_items_;
+  if (items.empty()) {
+    return std::string();
   }
   const HMENU menu = CreatePopupMenu();
   if (!menu) {
-    return;
+    return std::string();
   }
-  for (size_t i = 0; i < tray_items_.size(); ++i) {
-    const TrayItem& item = tray_items_[i];
+  HMENU submenu = nullptr;
+  std::wstring group;
+  for (size_t i = 0; i < items.size(); ++i) {
+    const TrayItem& item = items[i];
+    HMENU target = menu;
+    if (!item.group.empty()) {
+      if (item.group != group) {
+        submenu = CreatePopupMenu();
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(submenu),
+                    item.group.c_str());
+      }
+      target = submenu;
+    }
+    group = item.group;
     if (item.label == L"-") {
-      AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+      AppendMenuW(target, MF_SEPARATOR, 0, nullptr);
     } else {
-      AppendMenuW(menu, MF_STRING | (item.checked ? MF_CHECKED : MF_UNCHECKED),
+      AppendMenuW(target,
+                  MF_STRING | (item.checked ? MF_CHECKED : MF_UNCHECKED),
                   kTrayMenuBaseId + static_cast<UINT>(i), item.label.c_str());
     }
   }
-  POINT cursor{};
-  GetCursorPos(&cursor);
-  // Required so the menu closes when the user clicks elsewhere.
-  SetForegroundWindow(window_);
-  const UINT command = static_cast<UINT>(TrackPopupMenu(
-      menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, cursor.x, cursor.y,
-      0, window_, nullptr));
-  DestroyMenu(menu);
-  PostMessage(window_, WM_NULL, 0, 0);
-  if (command >= kTrayMenuBaseId &&
-      command < kTrayMenuBaseId + tray_items_.size()) {
-    bring_to_front_ = tray_items_[command - kTrayMenuBaseId].id == "toggle";
-    Invoke("onTrayCommand",
-           EncodableValue(tray_items_[command - kTrayMenuBaseId].id));
+  UINT command = 0;
+  for (int attempt = 0; attempt < 2 && command == 0; ++attempt) {
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    // Required so the menu closes when the user clicks elsewhere.
+    SetForegroundWindow(tray_window_);
+    const ULONGLONG opened = GetTickCount64();
+    command = static_cast<UINT>(TrackPopupMenuEx(
+        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, cursor.x,
+        cursor.y, tray_window_, nullptr));
+    // Nobody closes a menu this fast: the flyout with the tray icons took the
+    // focus back while it was going away. Open it once more.
+    if (menu_again_ || GetTickCount64() - opened > 120) {
+      break;
+    }
   }
+  DestroyMenu(menu);  // takes the submenus with it
+  PostMessage(tray_window_, WM_NULL, 0, 0);
+  if (command < kTrayMenuBaseId || command >= kTrayMenuBaseId + items.size()) {
+    return std::string();
+  }
+  return items[command - kTrayMenuBaseId].id;
 }
 
 void DesktopBridge::SetPushToTalkKey(int virtual_key) {
@@ -1512,16 +1737,6 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(HWND hwnd,
   if (hwnd != window_) {
     return std::nullopt;
   }
-  if (message == kTrayMessage) {
-    const UINT event = LOWORD(lparam);
-    if (event == WM_LBUTTONUP) {
-      bring_to_front_ = true;
-      Invoke("onTrayCommand", EncodableValue(std::string("click")));
-    } else if (event == WM_RBUTTONUP || event == WM_CONTEXTMENU) {
-      ShowTrayMenu();
-    }
-    return 0;
-  }
   if (message == window_state::ShowMessage()) {
     // The app was started a second time.
     Invoke("onTrayCommand", EncodableValue(std::string("show")));
@@ -1569,11 +1784,6 @@ std::optional<LRESULT> DesktopBridge::HandleMessage(HWND hwnd,
   if (message == kAsyncResultMessage) {
     DrainAsyncResults();
     return 0;
-  }
-  if (taskbar_created_message_ != 0 && message == taskbar_created_message_ &&
-      tray_added_) {
-    // Explorer restarted: the icon has to be registered again.
-    tray_added_ = Shell_NotifyIconW(NIM_ADD, &tray_data_) != FALSE;
   }
   return std::nullopt;
 }

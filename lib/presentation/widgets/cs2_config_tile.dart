@@ -53,13 +53,13 @@ class _Cs2ConfigTileState extends State<Cs2ConfigTile> {
       title: const Text('CS2 战况接口'),
       subtitle: Text(_message ??
           (installed
-              ? '已装好，她能准确知道你的血量、比分和击杀'
-              : '往 CS2 目录放一个官方接口的配置文件，她就能准确知道你的血量、比分和击杀')),
+              ? '已安装，可读取血量、比分和击杀'
+              : '在 CS2 目录中安装官方接口的配置文件，用于读取血量、比分和击杀')),
       trailing: installed
           ? const Icon(Icons.check_rounded)
           : FilledButton.tonal(
               onPressed: _working || _installed == null ? null : _install,
-              child: const Text('装上')),
+              child: const Text('安装')),
     );
   }
 }

@@ -81,10 +81,10 @@ void main() {
     storage.characters['c2'] = testCharacter.copyWith(id: 'c2', name: '小白');
     await memory().remember('c2', '在读大三', category: MemoryCategories.basic);
     await mount(tester);
-    expect(find.text('她也知道的'), findsOneWidget);
+    expect(find.text('共享信息'), findsOneWidget);
     await tester.tap(find.text('在读大三'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('让她忘掉'));
+    await tester.tap(find.text('删除'));
     await tester.pumpAndSettle();
     expect(find.text('在读大三'), findsNothing);
     expect(memory().load('c2').facts, isEmpty);
@@ -92,13 +92,13 @@ void main() {
 
   testWidgets('分类列出她记得的事、你说过要发生的事、摘要和日记', (tester) async {
     await mount(tester);
-    expect(find.text('小夏记得的事'), findsOneWidget);
+    expect(find.text('小夏的记忆'), findsOneWidget);
     expect(find.text('喜好'), findsOneWidget);
     expect(find.text('其他'), findsOneWidget);
     expect(find.text('不吃香菜'), findsOneWidget);
-    expect(find.text('3月4日记下 · 你让她记的'), findsOneWidget);
+    expect(find.text('3月4日记下 · 手动添加'), findsOneWidget);
     expect(find.text('养了一只叫团子的猫'), findsOneWidget);
-    expect(find.text('她自己整理的'), findsOneWidget, reason: '旧数据没有时间');
+    expect(find.text('自动整理'), findsOneWidget, reason: '旧数据没有时间');
     expect(find.text('面试'), findsOneWidget);
     expect(find.text('明天下午'), findsOneWidget);
     expect(find.text('我们认识快一个月了。'), findsOneWidget);
@@ -130,7 +130,7 @@ void main() {
 
     await tester.tap(find.text('养了一只叫团子的猫'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('让她忘掉'));
+    await tester.tap(find.text('删除'));
     await tester.pumpAndSettle();
     expect(find.text('养了一只叫团子的猫'), findsNothing);
     expect(memory().load('c1').factTexts, ['不吃香菜和葱']);
@@ -155,7 +155,7 @@ void main() {
 
   testWidgets('不用她记的事可以划掉', (tester) async {
     await mount(tester);
-    await tester.tap(find.byTooltip('不用她记这件事了'));
+    await tester.tap(find.byTooltip('删除此日程'));
     await tester.pumpAndSettle();
     expect(find.text('面试'), findsNothing);
     expect(memory().load('c1').events, isEmpty);

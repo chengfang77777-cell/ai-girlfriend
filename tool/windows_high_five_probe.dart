@@ -194,7 +194,7 @@ Future<void> main() async {
     await until(() async => control().state == 'idle');
     await log(
         'PASS: native mouse/bridge, start/hit/cancel/timeout/chat interruption, brief smile, background focus guard, resume and draft');
-    await storage.setSetting('study_session:preset_01', {
+    await storage.setSetting('study_session', {
       'version': 1,
       'durationMilliseconds': 60000,
       'elapsedMilliseconds': 52000,
@@ -274,7 +274,7 @@ Future<void> main() async {
     await log(
         'PASS: study chat action thankful + happy reached native avatar while countdown remains active');
     check(
-        (storage.getSetting<dynamic>('study_session:preset_01')
+        (storage.getSetting<dynamic>('study_session')
                 as Map)['phase'] ==
             'focusing',
         'Chat paused study countdown');

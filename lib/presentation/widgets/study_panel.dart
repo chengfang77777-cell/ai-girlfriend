@@ -19,6 +19,9 @@ import '../../models/message.dart';
 /// 主页把识别出的话交给陪学面板用：面板打开时登记 [send]，收起时清掉。
 class StudyPanelLink {
   Future<void> Function(String text)? send;
+
+  /// 这一段还剩多少（`24:59`），桌宠小窗里显示；没在计时时为 null
+  final clock = ValueNotifier<String?>(null);
 }
 
 /// A companion beside the existing avatar. Speech and avatar effects belong to
@@ -72,10 +75,16 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
   final _nextStep = TextEditingController();
   final _draftFocus = FocusNode();
   late final ScrollController _scroll;
-  final _history = <Message>[];
+
+  /// 陪学里聊的话各个角色分开放，换回来还在
+  final _histories = <String, List<Message>>{};
+  List<Message> get _history =>
+      _histories.putIfAbsent(_character?.id ?? '', () => []);
   late final StorageService _storage;
-  late final Character? _character;
-  late final String _storageKey;
+  Character? _character;
+
+  /// 计时、目标是你的，不分角色：换谁陪都接着算
+  static const _storageKey = 'study_session';
   Timer? _ticker;
   Future<void> _writes = Future<void>.value();
   String? _error;
@@ -107,8 +116,9 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     _scroll = widget.scrollController ?? ScrollController();
     _storage = ref.read(storageServiceProvider);
     _character = ref.read(currentCharacterProvider);
-    _storageKey = 'study_session:${_character?.id ?? 'none'}';
-    final saved = _storage.getSetting<dynamic>(_storageKey);
+    final saved = _storage.getSetting<dynamic>(_storageKey) ??
+        // 以前是每个角色各存一份
+        _storage.getSetting<dynamic>('study_session:${_character?.id}');
     if (saved is Map) {
       _session.restore(saved);
       _goal.text = _session.goal;
@@ -129,8 +139,24 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     });
   }
 
+  /// 换了人：手上这句作废，计时照走
+  void _onCharacterChanged(Character? next) {
+    if (next == null || next.id == _character?.id) return;
+    setState(() {
+      _cancelReply();
+      _character = next;
+      // 收尾的话换新的人重新想
+      _praise = null;
+      _praiseAsked = false;
+    });
+    _scrollToLatest();
+  }
+
   void _onSessionChanged() {
     if (!mounted || _closing) return;
+    widget.link?.clock.value = _session.phase == StudyPhase.focusing
+        ? _clock(_session.remaining)
+        : null;
     if (_session.phase == StudyPhase.completed && !_completionDelivered) {
       _completionDelivered = true;
       _cancelReply();
@@ -152,10 +178,13 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
         _session.phase == StudyPhase.focusing &&
         _session.remaining <= const Duration(seconds: 60)) {
       _praiseAsked = true;
+      final asked = _character?.id;
       unawaited(_ownWords('我这一段学习马上就要完成了，等你开口时时间刚好到：'
               '${_session.duration.inMinutes} 分钟${_session.goal.isEmpty ? '' : '，做的是「${_session.goal}」'}。'
               '用你自己的方式替我高兴一句，再叫我起来动一动。别说教，别夸大。')
-          .then((line) => _praise = line));
+          .then((line) {
+        if (asked == _character?.id) _praise = line;
+      }));
     }
     setState(() {});
   }
@@ -208,7 +237,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
       _aboutUser() +
       (_character == null
           ? ''
-          : '\n\n${SceneTone.describe(_character.id, TalkScene.study)}');
+          : '\n\n${SceneTone.describe(_character!.id, TalkScene.study)}');
 
   /// 你说的话：她还在想上一句就先放下，听你这句。
   Future<void> _sendVoice(String text) async {
@@ -235,15 +264,16 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
       await widget.onReply(text, emotion, celebrate, action);
     } catch (_) {
       if (mounted && !_closing && token == _generation) {
-        setState(() => _error = '声音暂时没能播放，文字会留在这里。');
+        setState(() => _error = '语音播放失败，文字内容不受影响。');
       }
     }
   }
 
   Future<void> _persist({bool clear = false}) {
     if (_recordCleared && !clear) return _writes;
+    // 清掉时留个空的：不然下次又会翻出以前按角色存的那份
     final snapshot = clear
-        ? null
+        ? const <String, dynamic>{}
         : <String, dynamic>{
             ..._session.toJson(),
             'goal': _goal.text.trim(),
@@ -258,7 +288,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
       }
     }).catchError((Object error) {
       if (mounted && !_closing) {
-        setState(() => _saveError = '进度暂未保存，请重试。');
+        setState(() => _saveError = '进度保存失败，请重试。');
       }
     });
     return _writes;
@@ -321,7 +351,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
   void _rest() {
     _pause(phase: StudyPhase.resting);
     unawaited(_sayFirst('我想休息一下，刚把计时停了。陪我歇会儿，随口说一句。',
-        '好，先歇一会儿。不用补回这段时间，想继续时我还在。'));
+        '好，先歇一会儿。回来点继续就接着计时。'));
   }
 
   void _end() {
@@ -331,7 +361,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     setState(() {});
     _persist();
     unawaited(_sayFirst('我今天先学到这里。说一句收尾的话，可以提醒我记一下下次从哪里继续。',
-        '那今天就到这里。愿意的话，留一句下次从哪里继续；现在可以安心休息。'));
+        '行，今天就到这儿。下次从哪儿接着学，可以先记一笔。'));
   }
 
   Future<void> _send(String raw,
@@ -361,12 +391,12 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     _scrollToLatest();
     final feed = _feed = _alive ? widget.onSpeechBegin?.call() : null;
     try {
-      final api = ref.read(llmApiProvider);
-      if (api == null || _character == null) {
+      final api = ref.read(llmApiProvider), character = _character;
+      if (api == null || character == null) {
         throw StateError('missing configuration');
       }
       final response = await api.sendMessage(
-        character: _character,
+        character: character,
         history: previous,
         userMessage: text,
         additionalSystemPrompt: _situation(),
@@ -414,7 +444,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
       setState(() {
         _busy = false;
         _live = '';
-        _error = '暂时没能收到回复。可以重试，也可以先安静待一会儿。';
+        _error = '回复失败，请重试。';
       });
       _scrollToLatest();
     }
@@ -450,7 +480,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
         context: context,
         builder: (context) => AlertDialog(
               title: const Text('清除本次陪学记录？'),
-              content: const Text('将清除本地目标、计时和续学提示。本次陪学对话也会清空。'),
+              content: const Text('学习目标、计时、续学备注和本次对话都会清除。'),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(context, false),
@@ -480,6 +510,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     _closing = true;
     _generation++;
     widget.link?.send = null;
+    widget.link?.clock.value = null;
     _ticker?.cancel();
     _session.removeListener(_onSessionChanged);
     _session.pause();
@@ -495,13 +526,13 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
   }
 
   String get _phaseLabel => switch (_session.phase) {
-        StudyPhase.ready => '按你的节奏来',
-        StudyPhase.focusing => '安静陪着你',
-        StudyPhase.paused => '已暂停，随时继续',
-        StudyPhase.supporting => '我在，慢慢说',
-        StudyPhase.resting => '休息也是照顾自己',
-        StudyPhase.completed => '这一段，完成了',
-        StudyPhase.ended => '今天辛苦了',
+        StudyPhase.ready => '未开始',
+        StudyPhase.focusing => '专注中',
+        StudyPhase.paused => '已暂停',
+        StudyPhase.supporting => '已暂停',
+        StudyPhase.resting => '休息中',
+        StudyPhase.completed => '已完成',
+        StudyPhase.ended => '已结束',
       };
 
   String _clock(Duration duration) {
@@ -511,6 +542,8 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<Character?>(
+        currentCharacterProvider, (_, next) => _onCharacterChanged(next));
     final colors = Theme.of(context).colorScheme;
     final focusing = _session.phase == StudyPhase.focusing;
     return LayoutBuilder(builder: (context, constraints) {
@@ -527,7 +560,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                 Icon(Icons.spa_outlined, color: colors.primary, size: 22),
                 const SizedBox(width: 9),
                 Expanded(
-                    child: Text('陪我学习',
+                    child: Text('专注陪学',
                         style: Theme.of(context).textTheme.titleLarge)),
                 if (widget.onOpenMusic != null)
                   IconButton(
@@ -603,7 +636,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                     Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
-                            focusing ? '聊几句也没关系，计时会继续。' : '按你的节奏来，休息也没关系。',
+                            focusing ? '聊天不影响计时' : '结束时会语音提醒',
                             style: TextStyle(
                                 fontSize: 11, color: colors.onSurfaceVariant))),
                   ],
@@ -624,7 +657,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                       controller: _goal,
                                       maxLength: 120,
                                       decoration: const InputDecoration(
-                                          hintText: '今天想做什么？（可不填）',
+                                          hintText: '学习目标（选填）',
                                           counterText: ''),
                                       onChanged: (_) => _recordCleared = false),
                                   const SizedBox(height: 10),
@@ -665,7 +698,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                                 fontSize: 12))),
                                   const SizedBox(height: 12),
                                 ] else if (_session.goal.isNotEmpty) ...[
-                                  Text('这一段 · ${_session.goal}',
+                                  Text('目标：${_session.goal}',
                                       style: Theme.of(context)
                                           .textTheme
                                           .bodySmall),
@@ -675,13 +708,13 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                   OutlinedButton(
                                       onPressed:
                                           _busy ? null : () => _send('我学不下去了'),
-                                      child: const Text('我学不下去了')),
+                                      child: const Text('学不下去了')),
                                   TextButton(
                                       onPressed: _rest,
-                                      child: const Text('想休息一下')),
+                                      child: const Text('休息')),
                                   TextButton(
                                       onPressed: _end,
-                                      child: const Text('今天先到这里')),
+                                      child: const Text('结束')),
                                 ]),
                                 if (_session.phase == StudyPhase.ended ||
                                     _nextStep.text.isNotEmpty) ...[
@@ -690,7 +723,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                       controller: _nextStep,
                                       maxLength: 200,
                                       decoration: const InputDecoration(
-                                          hintText: '下次从这里继续…（会用于陪伴回复）',
+                                          hintText: '下次从哪里继续（选填）',
                                           counterText: ''),
                                       onChanged: (_) {
                                         _recordCleared = false;
@@ -718,7 +751,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                           borderRadius:
                                               BorderRadius.circular(16)),
                                       child: Text(
-                                          '我就在这里陪着你。\n想说话时随时叫我，不用先把事情做完。',
+                                          '计时期间可以随时发消息或语音对话。',
                                           style: TextStyle(
                                               color: colors.onSurfaceVariant,
                                               height: 1.8,
@@ -763,7 +796,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                                             child: CircularProgressIndicator(
                                                 strokeWidth: 1.5)),
                                         const SizedBox(width: 8),
-                                        Text('正在听你说…',
+                                        Text('正在回复…',
                                             style: TextStyle(
                                                 fontSize: 12,
                                                 color: colors.primary)),
@@ -803,7 +836,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
                         maxLength: 2000,
                         textInputAction: TextInputAction.send,
                         decoration: const InputDecoration(
-                            hintText: '想说什么，我听着…', counterText: ''),
+                            hintText: '输入消息', counterText: ''),
                         onSubmitted: (text) => _send(text, fromDraft: true))),
                 if (widget.mic != null) ...[
                   const SizedBox(width: 2),

@@ -70,18 +70,19 @@ bool LoadMain(Placement* placement) {
   return Reachable(placement->rect);
 }
 
-bool LoadPet(POINT* position, int width, int height) {
+bool LoadPet(POINT* foot) {
   const std::wstring path = FilePath();
   if (path.empty()) {
     return false;
   }
-  const int x = Read(path, L"pet", L"x");
-  const int y = Read(path, L"pet", L"y");
+  const int x = Read(path, L"pet", L"foot_x");
+  const int y = Read(path, L"pet", L"foot_y");
   if (x == INT_MIN || y == INT_MIN) {
     return false;
   }
-  *position = POINT{x, y};
-  return Reachable(RECT{x, y, x + width, y + height});
+  *foot = POINT{x, y};
+  // One pixel up: standing on the lower edge is still on that monitor.
+  return MonitorFromPoint(POINT{x, y - 1}, MONITOR_DEFAULTTONULL) != nullptr;
 }
 
 void SaveMain(const Placement& placement) {
@@ -97,13 +98,13 @@ void SaveMain(const Placement& placement) {
   Write(path, L"main", L"maximized", placement.maximized ? 1 : 0);
 }
 
-void SavePet(POINT position) {
+void SavePet(POINT foot) {
   const std::wstring path = FilePath();
   if (path.empty()) {
     return;
   }
-  Write(path, L"pet", L"x", position.x);
-  Write(path, L"pet", L"y", position.y);
+  Write(path, L"pet", L"foot_x", foot.x);
+  Write(path, L"pet", L"foot_y", foot.y);
 }
 
 UINT ShowMessage() {

@@ -27,10 +27,10 @@ class MicButton extends StatelessWidget {
       child: IconButton(
         key: const Key('mic-button'),
         tooltip: recording
-            ? '点一下结束并发送'
+            ? '结束并发送'
             : talkKey.isEmpty
                 ? '语音输入'
-                : '语音输入（也可以按住 $talkKey 说话）',
+                : '语音输入（或按住 $talkKey）',
         style: recording
             ? IconButton.styleFrom(
                 backgroundColor: AppTheme.angry.withOpacity(.14))

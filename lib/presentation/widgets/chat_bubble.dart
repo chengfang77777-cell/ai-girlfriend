@@ -21,7 +21,7 @@ class ChatBubble extends StatefulWidget {
   final VoidCallback? onCopy;
   final VoidCallback? onDelete;
 
-  /// 把这句再念一遍
+  /// 把这句重新朗读
   final VoidCallback? onReplayVoice;
 
   /// 你随这句话发的图片
@@ -124,7 +124,7 @@ class _ChatBubbleState extends State<ChatBubble>
                 Icon(Icons.volume_up_outlined,
                     size: 18, color: AppTheme.textSecondary),
                 const SizedBox(width: 8),
-                const Text('再念一遍'),
+                const Text('重新朗读'),
               ],
             ),
           ),
@@ -136,7 +136,7 @@ class _ChatBubbleState extends State<ChatBubble>
                 Icon(Icons.refresh_rounded,
                     size: 18, color: AppTheme.textSecondary),
                 const SizedBox(width: 8),
-                const Text('让她重说一句'),
+                const Text('重新生成'),
               ],
             ),
           ),

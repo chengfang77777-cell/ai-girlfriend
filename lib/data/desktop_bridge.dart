@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io' show Platform;
-import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show EdgeInsets, Rect;
 import 'package:flutter/services.dart';
 
 /// 前台窗口信息（来自 Windows 原生桥）。
@@ -54,10 +54,13 @@ class ScreenShot {
 
 /// 托盘菜单项；[label] 为 `-` 时是分隔线。
 class TrayItem {
-  const TrayItem(this.id, this.label, {this.checked = false});
+  const TrayItem(this.id, this.label, {this.checked = false, this.group = ''});
   final String id;
   final String label;
   final bool checked;
+
+  /// 不为空时收进这个名字的下一级菜单
+  final String group;
 }
 
 /// 工作模式原生文本快照（UI Automation + 剪贴板 + Windows 本地离线 OCR）。
@@ -134,12 +137,21 @@ abstract class DesktopBridge {
       {required List<int> crops, int maxWidth = 1600, int quality = 80});
 
   /// 切换桌宠小窗。[seeThrough] 为 true 时窗口没有背景，只有画出来的东西留在桌面上。
+  /// [figure] 是她在窗口里站的位置：开着的时候再调用只改大小，脚下那一点不动。
   Future<void> setPetMode(bool enabled,
-      {int width = 340,
-      int height = 500,
-      int? x,
-      int? y,
-      bool seeThrough = false});
+      {int width = 340, int height = 500, Rect? figure, bool seeThrough = false});
+
+  /// 拖着小窗走：`start`、`move`、`end`，位置按真实的鼠标算。
+  Future<void> petDrag(String phase);
+
+  /// 让小窗回到屏幕右下角。
+  Future<void> resetPetPosition();
+
+  /// 她所在的屏幕上，一厘米是多少逻辑像素。
+  Future<double> pixelsPerCm();
+
+  /// 在鼠标的位置弹出托盘那份菜单。
+  Future<void> showMenu();
 
   /// 去掉背景的小窗里，哪些地方能点（逻辑像素）；其余地方的点击落到后面的窗口上。
   Future<void> setHitRegions(List<Rect> regions);
@@ -151,7 +163,6 @@ abstract class DesktopBridge {
   /// 点窗口右上角的叉时只收进托盘，不退出（托盘图标在的时候才有效）。
   Future<void> setCloseToTray(bool enabled);
   Future<WindowRect?> windowRect();
-  Future<void> startDrag();
 
   Future<void> setTray({
     required bool enabled,
@@ -210,6 +221,9 @@ abstract class DesktopBridge {
   /// 鼠标移进（true）、移出（false）小窗里能点的地方。
   Stream<bool> get petHover;
 
+  /// 小窗挪了位置：窗口有多少伸到了屏幕外面（逻辑像素），气泡和按钮要让开。
+  Stream<EdgeInsets> get petPlaced;
+
   /// 托盘事件：`click` 为左键单击，`show` 是又打开了一次应用，其余为菜单项 id。
   Stream<String> get trayCommands;
 }
@@ -235,9 +249,18 @@ class NoopDesktopBridge implements DesktopBridge {
   Future<void> setPetMode(bool enabled,
       {int width = 340,
       int height = 500,
-      int? x,
-      int? y,
+      Rect? figure,
       bool seeThrough = false}) async {}
+  @override
+  Future<void> petDrag(String phase) async {}
+  @override
+  Future<void> resetPetPosition() async {}
+  @override
+  Future<double> pixelsPerCm() async => 96 / 2.54;
+  @override
+  Future<void> showMenu() async {}
+  @override
+  Stream<EdgeInsets> get petPlaced => const Stream.empty();
   @override
   Future<void> setHitRegions(List<Rect> regions) async {}
   @override
@@ -250,8 +273,6 @@ class NoopDesktopBridge implements DesktopBridge {
   Future<void> setCloseToTray(bool enabled) async {}
   @override
   Future<WindowRect?> windowRect() async => null;
-  @override
-  Future<void> startDrag() async {}
   @override
   Future<void> setTray({
     required bool enabled,
@@ -326,6 +347,7 @@ class WindowsDesktopBridge implements DesktopBridge {
   final _pttCancel = StreamController<void>.broadcast();
   final _windowCovered = StreamController<bool>.broadcast();
   final _petHover = StreamController<bool>.broadcast();
+  final _petPlaced = StreamController<EdgeInsets>.broadcast();
   final _trayCommands = StreamController<String>.broadcast();
 
   Future<void> _onNativeCall(MethodCall call) async {
@@ -343,6 +365,12 @@ class WindowsDesktopBridge implements DesktopBridge {
         if (argument is bool) _windowCovered.add(argument);
       case 'onPetHover':
         if (argument is bool) _petHover.add(argument);
+      case 'onPetPlaced':
+        if (argument is List && argument.length == 4) {
+          final sides = [for (final v in argument) (v as num).toDouble()];
+          _petPlaced
+              .add(EdgeInsets.fromLTRB(sides[0], sides[1], sides[2], sides[3]));
+        }
       case 'onTrayCommand':
         if (argument is String) _trayCommands.add(argument);
     }
@@ -430,16 +458,42 @@ class WindowsDesktopBridge implements DesktopBridge {
   Future<void> setPetMode(bool enabled,
       {int width = 340,
       int height = 500,
-      int? x,
-      int? y,
+      Rect? figure,
       bool seeThrough = false}) async {
     await _invoke<bool>('setPetMode', {
       'enabled': enabled,
       'width': width,
       'height': height,
       'seeThrough': seeThrough,
-      if (x != null && y != null) ...{'x': x, 'y': y},
+      if (figure != null) ...{
+        'figureLeft': figure.left.round(),
+        'figureTop': figure.top.round(),
+        'figureRight': figure.right.round(),
+        'figureBottom': figure.bottom.round(),
+      },
     });
+  }
+
+  @override
+  Stream<EdgeInsets> get petPlaced => _petPlaced.stream;
+
+  @override
+  Future<void> petDrag(String phase) async {
+    await _invoke<bool>('petDrag', {'phase': phase});
+  }
+
+  @override
+  Future<void> resetPetPosition() async {
+    await _invoke<bool>('resetPetPosition');
+  }
+
+  @override
+  Future<double> pixelsPerCm() async =>
+      await _invoke<double>('pixelsPerCm') ?? 96 / 2.54;
+
+  @override
+  Future<void> showMenu() async {
+    await _invoke<bool>('showMenu');
   }
 
   @override
@@ -470,11 +524,6 @@ class WindowsDesktopBridge implements DesktopBridge {
   }
 
   @override
-  Future<void> startDrag() async {
-    await _invoke<bool>('startDrag');
-  }
-
-  @override
   Future<void> setTray({
     required bool enabled,
     String tooltip = '',
@@ -485,7 +534,12 @@ class WindowsDesktopBridge implements DesktopBridge {
       'tooltip': tooltip,
       'items': [
         for (final item in items)
-          {'id': item.id, 'label': item.label, 'checked': item.checked},
+          {
+            'id': item.id,
+            'label': item.label,
+            'checked': item.checked,
+            'group': item.group,
+          },
       ],
     });
   }

@@ -34,7 +34,7 @@ class _HighFiveControlState extends State<HighFiveControl> {
         setState(() => _starting = false);
         if (!accepted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('她现在腾不出手，等一下再试')),
+            const SnackBar(content: Text('当前无法击掌，请稍后再试')),
           );
         }
       }
@@ -58,12 +58,12 @@ class _HighFiveControlState extends State<HighFiveControl> {
     final canStart = state == 'idle' && widget.enabled && !_starting;
     final canCancel = const {'preparing', 'raising', 'waiting'}.contains(state);
     final label = switch (state) {
-      'preparing' => '等她放下手里的事…',
+      'preparing' => '请稍候…',
       'raising' => '抬手中…',
       'waiting' => '点击人物掌心',
       'hit' => '击掌成功！',
       'returning' => '收手中…',
-      _ => '击个掌',
+      _ => '击掌',
     };
 
     // Keep clicks in the same tap region as the chat field, including on desktop.

@@ -370,6 +370,36 @@ test('桌面只托住胳膊和上身，袖子底下的皮肤跟着布走，肘�
   assert.deepEqual([0, 1, 2, 3, 4].map(row), [[1, 1, 0, 0], [0, 1, 0, 1], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 0]], '肘窝、肘尖、手指、胸口、大腿');
 });
 
+test('穿长外套站着时，垂着的手撑到衣摆外面；短上衣和坐着时不动', async () => {
+  const THREE = await import('../assets/web/js/three.module.js');
+  const build = hem => {
+    const root = new THREE.Group(), nodes = {}, add = (parent, name, x, y, z) => { const b = nodes[name] = new THREE.Bone(); b.name = name; b.position.set(x, y, z); parent.add(b); return b; };
+    const hips = add(root, 'hips', 0, 1, 0);
+    for (const [side, s] of [['left', 1], ['right', -1]]) {
+      add(hips, side + 'UpperLeg', .08 * s, -.05, 0);
+      add(add(add(hips, side + 'UpperArm', .12 * s, .35, 0), side + 'Hand', .02 * s, -.5, 0), side + 'MiddleProximal', 0, -.08, 0);
+    }
+    const bone = new THREE.Bone(); bone.name = 'J_Bip_C_Hips';
+    const geometry = new THREE.BufferGeometry(), points = [];
+    for (let y = 1.1; y > hem; y -= .02) for (const [x, z] of [[.2, 0], [-.2, 0], [0, .15], [0, -.15]]) points.push(x, y, z);
+    const n = points.length / 3; geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+    geometry.setAttribute('skinIndex', new THREE.Float32BufferAttribute(new Float32Array(n * 4), 4)); geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(Float32Array.from({length: n * 4}, (_, i) => i % 4 ? 0 : 1), 4));
+    const mesh = new THREE.Mesh(geometry, {name: 'Tops_01_CLOTH'}); mesh.isSkinnedMesh = true; mesh.skeleton = {bones: [bone], boneInverses: [new THREE.Matrix4().makeTranslation(0, -1, 0)]}; root.add(mesh); root.updateMatrixWorld(true);
+    return {scene: root, nodes, humanoid: {getNormalizedBoneNode: k => nodes[k] || null}};
+  };
+  const run = (vrm, room) => {
+    const context = vm.createContext({THREE, currentVrm: vrm, _roomActive: room, _currentAnimName: null});
+    vm.runInContext(html.slice(html.indexOf('// BEGIN COAT_ARMS'), html.indexOf('// END COAT_ARMS')), context);
+    const hand = k => { vrm.scene.updateMatrixWorld(true); return Math.abs(vrm.nodes[k + 'Hand'].getWorldPosition(new THREE.Vector3()).x); }, before = hand('left');
+    context._applyCoatArms(); const after = [hand('left'), hand('right')];
+    context._undoCoatArms(); assert.ok(Math.abs(hand('left') - before) < 1e-9, '撤掉以后回到原来的姿势');
+    return {before, after};
+  };
+  const long = run(build(.6), false);
+  assert.ok(long.before < .2 && long.after.every(x => x > .22 && x < .32), `两只手都到衣摆外面 ${long.after}`);
+  for (const still of [run(build(.9), false), run(build(.6), true)]) assert.equal(still.after[0], still.before);
+});
+
 test('长发弯腰低头时留在背后，鬓角不陷进脸里', async () => {
   const THREE = await import('../assets/web/js/three.module.js');
   class Collider extends THREE.Object3D { constructor(shape) { super(); this.shape = shape; } }

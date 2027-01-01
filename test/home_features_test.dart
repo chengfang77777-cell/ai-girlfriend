@@ -146,7 +146,7 @@ void main() {
     expect(find.text('那家红薯店叫暖冬'), findsNothing);
 
     await ctrl(tester, LogicalKeyboardKey.keyF);
-    expect(find.text('在你们的聊天里找'), findsOneWidget);
+    expect(find.text('搜索聊天记录'), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, '暖冬');
     await settle(tester, rounds: 40);
     expect(find.text('1 / 1'), findsOneWidget);
@@ -157,10 +157,10 @@ void main() {
 
     await tester.enterText(find.byType(TextField).first, '没聊过的词');
     await settle(tester, rounds: 3);
-    expect(find.text('没找到'), findsOneWidget);
+    expect(find.text('无结果'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await settle(tester, rounds: 3);
-    expect(find.text('在你们的聊天里找'), findsNothing);
+    expect(find.text('搜索聊天记录'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -173,11 +173,11 @@ void main() {
     await tester.enterText(find.byType(TextField).first, '猫');
     await settle(tester);
     expect(find.text('1 / 3'), findsOneWidget);
-    await tester.tap(find.byTooltip('更早的一条（回车）'));
+    await tester.tap(find.byTooltip('上一条（回车）'));
     await settle(tester);
     expect(find.text('2 / 3'), findsOneWidget);
     expect(find.textContaining('猫 20', findRichText: true), findsOneWidget);
-    await tester.tap(find.byTooltip('更近的一条'));
+    await tester.tap(find.byTooltip('下一条'));
     await settle(tester);
     expect(find.text('1 / 3'), findsOneWidget);
   });
@@ -255,7 +255,7 @@ void main() {
     await ctrl(tester, LogicalKeyboardKey.keyJ);
     expect(find.byTooltip('展开聊天记录'), findsOneWidget);
     await ctrl(tester, LogicalKeyboardKey.keyJ);
-    expect(find.byTooltip('收起聊天，只看她'), findsOneWidget);
+    expect(find.byTooltip('收起聊天'), findsOneWidget);
     await ctrl(tester, LogicalKeyboardKey.comma);
     await settle(tester, rounds: 8);
     expect(find.byType(SettingsPage), findsOneWidget);

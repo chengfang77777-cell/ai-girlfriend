@@ -20,6 +20,7 @@ class CompanionSettings {
     this.weatherVolume = defaultWeatherVolume,
     this.petMode = false,
     this.petSeeThrough = true,
+    this.petSizeCm = defaultPetSizeCm,
     this.pushToTalkKey = defaultPushToTalkKey,
     this.openMic = false,
     this.headphones = false,
@@ -87,6 +88,12 @@ class CompanionSettings {
 
   /// 桌宠去掉背景，只留她站在桌面上
   final bool petSeeThrough;
+
+  /// 桌宠从头顶到脚底有多高：屏幕上的厘米数
+  final double petSizeCm;
+  static const double minPetSizeCm = 2,
+      maxPetSizeCm = 15,
+      defaultPetSizeCm = 6;
 
   /// 按键说话的 Windows 虚拟键码，0 为关闭
   final int pushToTalkKey;
@@ -317,6 +324,9 @@ class CompanionSettings {
           read('weather_volume', defaultWeatherVolume).clamp(0.0, 1.0),
       petMode: read('pet_mode', false),
       petSeeThrough: read('pet_see_through', true),
+      petSizeCm: read<num>('pet_size_cm', defaultPetSizeCm)
+          .toDouble()
+          .clamp(minPetSizeCm, maxPetSizeCm),
       pushToTalkKey: read('ptt_key', defaultPushToTalkKey),
       openMic: read('open_mic', false),
       headphones: read('headphones', false),
@@ -362,6 +372,7 @@ class CompanionSettings {
     await storage.setSetting('${_prefix}weather_volume', weatherVolume);
     await storage.setSetting('${_prefix}pet_mode', petMode);
     await storage.setSetting('${_prefix}pet_see_through', petSeeThrough);
+    await storage.setSetting('${_prefix}pet_size_cm', petSizeCm);
     await storage.setSetting('${_prefix}ptt_key', pushToTalkKey);
     await storage.setSetting('${_prefix}open_mic', openMic);
     await storage.setSetting('${_prefix}headphones', headphones);
@@ -399,6 +410,7 @@ class CompanionSettings {
     double? weatherVolume,
     bool? petMode,
     bool? petSeeThrough,
+    double? petSizeCm,
     int? pushToTalkKey,
     bool? openMic,
     bool? headphones,
@@ -437,6 +449,7 @@ class CompanionSettings {
       weatherVolume: (weatherVolume ?? this.weatherVolume).clamp(0.0, 1.0),
       petMode: petMode ?? this.petMode,
       petSeeThrough: petSeeThrough ?? this.petSeeThrough,
+      petSizeCm: petSizeCm ?? this.petSizeCm,
       pushToTalkKey: pushToTalkKey ?? this.pushToTalkKey,
       openMic: openMic ?? this.openMic,
       headphones: headphones ?? this.headphones,

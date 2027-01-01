@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/theme.dart';
 import 'character_portrait.dart';
+import 'press_scale.dart';
 import 'confirm_dialog.dart';
 
 class PersonalityTag {
@@ -62,7 +63,7 @@ class _CharacterCardState extends State<CharacterCard> {
   Future<void> _confirmClear() async {
     if (await confirmAction(context,
         title: '清除聊天记录',
-        message: '确定要清除与「${widget.name}」的全部聊天记录吗？\n清除前会自动备份一份，可以在「设置 - 数据」里恢复。',
+        message: '确定要清除与「${widget.name}」的全部聊天记录吗？\n清除前会自动备份，可在「设置 - 数据」中恢复。',
         confirmLabel: '清除',
         danger: true)) {
       widget.onClearChat?.call();
@@ -89,7 +90,10 @@ class _CharacterCardState extends State<CharacterCard> {
                 offset: const Offset(0, 12)),
           ],
         ),
-        child: Material(
+        child: PressScale(
+          pressed: .97,
+          enabled: widget.onTap != null,
+          child: Material(
           color: AppTheme.card,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(22),
@@ -164,7 +168,7 @@ class _CharacterCardState extends State<CharacterCard> {
                               height: 1.4,
                               color: AppTheme.textPrimary)),
                       const SizedBox(height: 6),
-                      Text(widget.lastLine ?? '还没有聊过',
+                      Text(widget.lastLine ?? '暂无对话',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -176,6 +180,7 @@ class _CharacterCardState extends State<CharacterCard> {
                 ),
               ],
             ),
+          ),
           ),
         ),
       ),
@@ -216,7 +221,7 @@ class _CharacterCardState extends State<CharacterCard> {
   }
 }
 
-/// 头像左上角的“正在陪你”
+/// 头像左上角的“当前角色”
 class _NowBadge extends StatelessWidget {
   const _NowBadge();
 
@@ -230,7 +235,7 @@ class _NowBadge extends StatelessWidget {
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(Icons.favorite_rounded, size: 11, color: Colors.white),
             SizedBox(width: 5),
-            Text('正在陪你',
+            Text('当前角色',
                 style: TextStyle(
                     fontSize: 11.5,
                     height: 1.3,

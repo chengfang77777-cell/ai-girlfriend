@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/theme.dart';
+import 'press_scale.dart';
 
 /// Chat input widget with rounded text field and send button.
 ///
@@ -284,7 +285,7 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                     textInputAction: TextInputAction.send,
                     keyboardType: TextInputType.text,
                     decoration: InputDecoration(
-                      hintText: '说点什么吧…',
+                      hintText: '输入消息',
                       hintStyle: TextStyle(
                         color: AppTheme.textHint,
                         fontSize: 15,
@@ -324,14 +325,19 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                   width: 46,
                   height: 46,
                   child: IconButton.filledTonal(
-                      tooltip: '让她停下（Esc）',
+                      tooltip: '停止朗读（Esc）',
                       onPressed: widget.onStopSpeaking,
                       icon: const Icon(Icons.stop_rounded, size: 22)),
                 ),
                 const SizedBox(width: 8),
               ],
               // Send button
-              Container(
+              PressScale(
+                pressed: .84,
+                enabled: _canSend || (widget.isLoading && widget.onStop != null),
+                child: AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOut,
                 width: 46,
                 height: 46,
                 decoration: BoxDecoration(
@@ -353,8 +359,20 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                           ? widget.onStop
                           : (_canSend ? _sendMessage : null),
                       child: Center(
+                        // 箭头和停止键换着转一下，不是硬切
+                        child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOutBack,
+                        transitionBuilder: (child, animation) =>
+                            ScaleTransition(
+                                scale: animation,
+                                child: RotationTransition(
+                                    turns: Tween<double>(begin: -.12, end: 0)
+                                        .animate(animation),
+                                    child: child)),
                         child: widget.isLoading && widget.onStop != null
                             ? const Icon(Icons.stop_rounded,
+                                key: ValueKey('stop'),
                                 color: Colors.white, size: 22)
                             : widget.isLoading
                             ? SizedBox(
@@ -374,9 +392,11 @@ class _ChatInputState extends State<ChatInput> with WidgetsBindingObserver {
                                     : AppTheme.send.withOpacity(.75),
                                 size: 22,
                               ),
+                        ),
                       ),
                     ),
                   ),
+                ),
                 ),
               ),
             ],

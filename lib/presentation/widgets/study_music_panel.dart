@@ -380,7 +380,7 @@ class _StudyMusicPanelState extends State<StudyMusicPanel> {
                 ),
                 if (widget.onToggleMinimized != null)
                   IconButton(
-                      tooltip: '收起音乐，继续陪学',
+                      tooltip: '收起音乐',
                       onPressed: widget.onToggleMinimized,
                       icon: const Icon(Icons.minimize_rounded)),
                 IconButton(

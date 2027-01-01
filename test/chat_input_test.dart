@@ -44,7 +44,7 @@ void main() {
         tester.widget<Icon>(find.byIcon(Icons.arrow_upward_rounded));
     expect(circle(), isNot(AppTheme.send), reason: '没写字时淡一些');
     await tester.enterText(getInput(), '在吗');
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(circle(), AppTheme.send);
     expect(arrow().color, Colors.white);
     final mic = tester.getCenter(find.byKey(const Key('mic'))).dx;

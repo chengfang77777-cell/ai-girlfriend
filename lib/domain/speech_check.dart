@@ -34,7 +34,7 @@ CheckResult? _wrongVendor(String vendor, String key, StorageService storage) {
   return isArk
       ? (
           ok: false,
-          message: '这是火山方舟的密钥，豆包语音不认。请到豆包语音控制台的「API Key 管理」里另外创建一把'
+          message: '这是火山方舟的密钥，不适用于豆包语音。请在豆包语音控制台的「API Key 管理」中另行创建'
         )
       : null;
 }
@@ -52,8 +52,8 @@ Future<CheckResult> checkTts(
     try {
       final audio = await tts.speak(line);
       return audio == null || audio.isEmpty
-          ? (ok: false, message: '连上了，但没有返回声音')
-          : (ok: true, message: '连接正常，${_seconds(watch)} 秒合成好一句');
+          ? (ok: false, message: '已连接，但没有返回音频')
+          : (ok: true, message: '连接正常，${_seconds(watch)} 秒完成合成');
     } on TtsException catch (error) {
       return (ok: false, message: error.message);
     }
@@ -77,11 +77,11 @@ Future<CheckResult> checkTts(
       ..addText(line)
       ..finish();
     await session.ready.timeout(const Duration(seconds: 20));
-    return (ok: true, message: '连接正常，${_seconds(watch)} 秒开始出声');
+    return (ok: true, message: '连接正常，${_seconds(watch)} 秒开始播放');
   } on SpeechException catch (error) {
     return (ok: false, message: error.message);
   } on TimeoutException {
-    return (ok: false, message: '等了 20 秒没有声音，请检查网络再试');
+    return (ok: false, message: '20 秒内未收到音频，请检查网络后重试');
   } finally {
     await session?.cancel();
     switch (speech) {
@@ -133,13 +133,13 @@ Future<CheckResult> checkAsr(
     final watch = Stopwatch()..start();
     final text = await session.finish();
     return text.isEmpty
-        ? (ok: false, message: '连上了，但没认出测试录音里的话')
-        : (ok: true, message: '连接正常，说完 ${_seconds(watch)} 秒认出“$text”');
+        ? (ok: false, message: '已连接，但未能识别测试录音')
+        : (ok: true, message: '连接正常，${_seconds(watch)} 秒识别出“$text”');
   } on AsrException catch (error) {
     if (engineId == AsrEngines.doubao && await _doubaoRejects(key)) {
       return (
         ok: false,
-        message: '豆包语音的 API Key 无效：请到豆包语音控制台的「API Key 管理」里创建，火山方舟的密钥在这里不能用'
+        message: '豆包语音的 API Key 无效。请在豆包语音控制台的「API Key 管理」中创建，火山方舟的密钥不适用'
       );
     }
     return (ok: false, message: error.message);

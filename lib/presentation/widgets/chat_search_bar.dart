@@ -54,7 +54,7 @@ class ChatSearchBar extends StatelessWidget {
               style: TextStyle(fontSize: 14, color: AppTheme.textPrimary),
               decoration: InputDecoration(
                 isDense: true,
-                hintText: '在你们的聊天里找',
+                hintText: '搜索聊天记录',
                 prefixIcon: const Icon(Icons.search_rounded, size: 19),
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -76,18 +76,18 @@ class ChatSearchBar extends StatelessWidget {
                 empty
                     ? ''
                     : total == 0
-                        ? '没找到'
+                        ? '无结果'
                         : '${current + 1} / $total',
                 style:
                     TextStyle(fontSize: 12.5, color: AppTheme.textSecondary)),
           ),
           GlassIconButton(
-              tooltip: '更早的一条（回车）',
+              tooltip: '上一条（回车）',
               size: 32,
               icon: Icons.keyboard_arrow_up_rounded,
               onPressed: current + 1 < total ? onOlder : null),
           GlassIconButton(
-              tooltip: '更近的一条',
+              tooltip: '下一条',
               size: 32,
               icon: Icons.keyboard_arrow_down_rounded,
               onPressed: current > 0 && total > 0 ? onNewer : null),

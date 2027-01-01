@@ -145,7 +145,7 @@ class _ModelKeyCardState extends ConsumerState<ModelKeyCard> {
         _option.id == LlmProvider.customChatId ||
         _option.id == LlmProvider.customVisionId;
     if (key.isEmpty && !allowEmpty) {
-      setState(() => _testResult = '还没有填密钥');
+      setState(() => _testResult = '尚未填写密钥');
       return;
     }
     setState(() {
@@ -168,18 +168,18 @@ class _ModelKeyCardState extends ConsumerState<ModelKeyCard> {
   /// 状态行：密钥是这里填的、沿用的，还是没有。
   ({String text, bool ok}) _status() {
     if (_option.isAuto) {
-      return (text: '密钥沿用已经填过的；要补填，先在上面选那个模型', ok: true);
+      return (text: '使用已保存的密钥。如需补填，请先在上方选择对应模型', ok: true);
     }
     final typed = _controller.text.trim();
     final resolved = _keys.resolve(widget.role, _option.vendor);
-    if (typed != resolved.key) return (text: '有改动，点「保存」后生效', ok: false);
+    if (typed != resolved.key) return (text: '修改后需保存才能生效', ok: false);
     if (resolved.isEmpty) return (text: '尚未填写密钥', ok: false);
     if (resolved.isOwn) return (text: '已保存', ok: true);
     final vendor = LlmProvider.vendorNames[_option.vendor] ?? _option.vendor;
     return (
       text: resolved.borrowedFrom != null
-          ? '沿用「${resolved.borrowedFrom!.label}」里填过的$vendor密钥；想在这里用另一把，直接改了保存'
-          : '沿用之前填过的$vendor密钥；想在这里用另一把，直接改了保存',
+          ? '正在使用「${resolved.borrowedFrom!.label}」中保存的$vendor密钥。如需更换，修改后保存'
+          : '正在使用已保存的$vendor密钥。如需更换，修改后保存',
       ok: true,
     );
   }
