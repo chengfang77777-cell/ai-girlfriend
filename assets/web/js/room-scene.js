@@ -88,7 +88,24 @@
     return a.map((v, i) => { const to = i < 3 || i > 6 ? b[i] : b[i] * sign; return v + (to - v) * k; });
   }
 
-  function create(THREE, {GLTFLoader, renderer, scene, load}) {
+  /**
+   * 翻到一半的书页弯成什么样。p：翻了几成（0 平躺在她右手边，1 平躺在左手边）；u：离书脊多远（0～1）；w：页宽；v：靠她多少（-.5～.5）。
+   * bend 弯多少：正 = 纸边领先（被指尖挑起来），负 = 纸边拖在后面（松手以后飘落）；skew 斜多少：靠她这边的纸角先起来。
+   * 返回 [离书脊横着多远（朝左手边为正）, 比书脊高多少, 这一点的朝向（弧度）]。
+   * tool/motion_author/room_xianing.py 的 page_at 是同一个算法，手指要捏在同一个地方
+   */
+  const pageRise = u => .0105 * (1 - .30 * u) * Math.sqrt(Math.min(1, (u + .015) * 10));
+  function pageCurve(p, u, w, bend = 0, skew = 0, v = 0) {
+    const turn = x => Math.PI * Math.max(0, Math.min(1, p + bend * (x - .45) + skew * x * v));
+    let x = 0, y = 0;
+    for (let i = 0; i < 24; i++) { const a = turn(u * (i + .5) / 24); x -= Math.cos(a) * w * u / 24; y += Math.sin(a) * w * u / 24; }
+    const a = turn(u), lie = Math.cos(a) ** 2;
+    return [x, y + (pageRise(u) - pageRise(0)) * lie, a];
+  }
+  /** 书页翻了几成：motion.json 里记的是绕书脊转过的角度，每半圈是翻一页（翻完的那页和左边原来那页长得一样，所以可以接着翻下一页） */
+  const pageTurned = (qz, qw) => { const a = 2 * Math.atan2(-qz, qw); return (((a % Math.PI) + Math.PI) % Math.PI) / Math.PI; };
+
+  function create(THREE, {GLTFLoader, renderer, scene, load, squeezer = null}) {
     const group = new THREE.Group();
     group.name = 'room';
     group.visible = false;
@@ -218,7 +235,10 @@
 
     const texLoader = new THREE.TextureLoader();
     const texture = (url, flipY = false) => new Promise((resolve, reject) => texLoader.load(url, t => {
-      t.flipY = flipY; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; t.needsUpdate = true; resolve(t);
+      t.flipY = flipY; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; t.needsUpdate = true;
+      // 换成显卡压缩格式；用不了的话拿回来的还是原来那张
+      if (!squeezer) return resolve(t);
+      squeezer.squeeze(t).then(made => { if (made !== t) squeezer.release(t); resolve(made); });
     }, undefined, () => reject(new Error('贴图加载失败 ' + url))));
     async function loadSet(name, base, list_ = groups) {
       if (sets[name]) return sets[name];
@@ -343,6 +363,40 @@
         pen: [lathe([[0, 0], [.0008, .0005], [.0032, .013]], metal), lathe([[.0034, .013], [.0040, .018], [.0040, .118], [.0036, .124], [0, .125]], body), lathe([[.0043, .078], [.0043, .083]], metal)],
       };
     }
+    /**
+     * 正在翻的那一页。两面直接用桌上那本书左右两页的贴图，所以平躺时和底下的书一模一样，翻起来才画。
+     * [x, 桌面高度, z] 是书脊中点，w、d 是页宽和页长
+     */
+    function turningPage(art, [x, , z], w, d) {
+      const at = art.geometry.attributes.position, uv = art.geometry.attributes.uv, NX = 20, NZ = 6, low = info.desk + .004, top = info.desk + .018;
+      // 左右两页在贴图里的位置：从书的网格上找三个角，反推整页。书脊那一小条在贴图里是另外一块，不算它
+      const fit = side => {
+        const on = []; for (let i = 0; i < at.count; i++) { const u = (at.getX(i) - x) * side / w, v = (at.getZ(i) - z) / d + .5; if (u > .1 && u < 1.01 && v > -.01 && v < 1.01 && at.getY(i) > low && at.getY(i) < top) on.push([u, v, uv.getX(i), uv.getY(i)]); }
+        if (on.length < 4) return null;
+        const near = (u, v) => on.reduce((a, b) => (b[0] - u) ** 2 + (b[1] - v) ** 2 < (a[0] - u) ** 2 + (a[1] - v) ** 2 ? b : a), o = near(.1, 0), a = near(1, 0), b = near(.1, 1);
+        return (u, v) => { const s = (Math.max(.065, u) - o[0]) / (a[0] - o[0]); return [2, 3].map(k => o[k] + (a[k] - o[k]) * s + (b[k] - o[k]) * v); };
+      };
+      const right = fit(-1), left = fit(1); if (!right || !left) return null;
+      const g = keep(new THREE.BufferGeometry()), n = (NX + 1) * (NZ + 1), front = [], back = [], index = [];
+      for (let i = 0; i <= NX; i++) for (let j = 0; j <= NZ; j++) { front.push(...right(i / NX, j / NZ)); back.push(...left(i / NX, j / NZ)); if (i < NX && j < NZ) { const k = i * (NZ + 1) + j; index.push(k, k + NZ + 1, k + 1, k + 1, k + NZ + 1, k + NZ + 2); } }
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3)); g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(front, 2)); g.setAttribute('aBack', new THREE.Float32BufferAttribute(back, 2)); g.setIndex(index);
+      const m = keep(new THREE.ShaderMaterial({uniforms: {...mats.art.uniforms, uBase: {value: new THREE.Color(1, 1, 1)}}, side: THREE.DoubleSide, toneMapped: false,
+        vertexShader: 'attribute vec2 aBack; varying vec2 vUv, vBack; varying vec3 vN; void main() { vUv = uv; vBack = aBack; vN = normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+        fragmentShader: `uniform sampler2D mapA, mapB; uniform float uMix, uShade, uFlash; uniform vec3 uBase; varying vec2 vUv, vBack; varying vec3 vN; void main() { bool up = vN.y * (gl_FrontFacing ? 1. : -1.) > 0.; vec2 q = gl_FrontFacing ? vUv : vBack;
+          vec3 c = mix(texture2D(mapA, q).rgb, texture2D(mapB, q).rgb, uMix) * uBase * mix(up ? .80 : .66, 1., smoothstep(0., .9, up ? abs(vN.y) : 0.)); ${OVERCAST} gl_FragColor = vec4(c, 1.);
+          #include <colorspace_fragment>
+          }`}));
+      const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false;
+      const pos = g.attributes.position; let now = '';
+      const turn = (p, bend = 0, skew = 0) => {
+        const key = [p, bend, skew].map(v => v.toFixed(4)).join(); mesh.visible = p > .002 && p < .998; if (!mesh.visible || key === now) return; now = key;
+        for (let i = 0; i <= NX; i++) for (let j = 0; j <= NZ; j++) { const v = .5 - j / NZ, [px, py] = pageCurve(p, i / NX, w, bend, skew, v); pos.setXYZ(i * (NZ + 1) + j, px, pageRise(0) + .0008 + py, -v * d); }
+        pos.needsUpdate = true; g.computeVertexNormals();
+      };
+      turn(0); return {mesh, turn};
+    }
+
     // 一缕热气：从 at 往上飘
     const STEAM = ['gl_FragColor = vec4(uColor, a * vK * uPower);',
       'float a = fract(uTime * .16 + aSeed); p += vec3(.012 * sin(uTime * .9 + aSeed * 20. + a * 4.) * a * 1.6, a * .15, .008 * cos(uTime * .7 + aSeed * 9.) * a) * uGrow; k = sin(a * 3.14159) * (1. - a * .4);'];
@@ -366,14 +420,16 @@
       for (const [name, track] of Object.entries(tracks)) {
         const node = new THREE.Group(), spec = specs[name] || {};
         for (const part of builtIn[name] || []) { node.add(part); lit.push(part.material); }
-        for (const [suffix, make] of [['', () => shaded(0xffffff, true)], ['_glass', glassy]]) {
+        const page = spec.page && meshes.art ? turningPage(meshes.art, track.rest, ...spec.page) : null;          // 书页：弯着翻，不用房间文件里那块硬板
+        if (page) node.add(page.mesh);
+        for (const [suffix, make] of page ? [] : [['', () => shaded(0xffffff, true)], ['_glass', glassy]]) {
           const mesh = meshes['prop_' + name + suffix];
           if (mesh) { mesh.geometry = keep(creased(mesh.geometry)); mesh.material = make(); mesh.frustumCulled = false; if (suffix) mesh.renderOrder = 2; lit.push(mesh.material); node.add(mesh); }
         }
         const bitten = name === 'cookie' && node.children[0] ? bitable(node.children[0].material) : null;
         // 点它她就去做：哪几段动作里拿的是它。盒子是它自己坐标里的，跟着它一起动
         const box = new THREE.Box3(); node.updateMatrixWorld(true); for (const part of node.children) { part.geometry.computeBoundingBox(); box.union(part.geometry.boundingBox.clone().applyMatrix4(part.matrix)); }
-        const prop = {name, node, box, clips: Object.keys(track.clips), hover: 0, paint: node.children.map(c => c.material), bitten, track, rest: track.rest, shadow: spec.shadow ? blob() : null, spread: spec.shadow || 0, steam: spec.hot ? steamAt([0, 0, 0]) : null, hot: spec.hot || 0, pose: null, from: null};
+        const prop = {name, node, page, box, clips: Object.keys(track.clips), hover: 0, paint: node.children.map(c => c.material), bitten, track, rest: track.rest, shadow: spec.shadow ? blob() : null, spread: spec.shadow || 0, steam: spec.hot ? steamAt([0, 0, 0]) : null, hot: spec.hot || 0, pose: null, from: null};
         group.add(node); if (prop.shadow) group.add(prop.shadow); if (prop.steam) group.add(prop.steam);
         list.push(prop);
       }
@@ -576,6 +632,7 @@
       for (const p of props.list) {
         const rows = p.track.clips[name], want = rows ? sampleRow(rows, f) : p.rest, a = p.pose = carry > 0 && p.from ? mixPose(p.from, want, smooth(1 - carry)) : want;
         p.node.position.set(a[0], a[1], a[2]); p.node.quaternion.set(a[3], a[4], a[5], a[6]).normalize(); if (a.length > 7) p.node.scale.set(a[7], a[8], a[9]);
+        if (p.page) { p.page.turn(pageTurned(a[5], a[6]), a.length > 7 ? a[7] - 1 : 0, a.length > 7 ? a[9] - 1 : 0); p.node.quaternion.identity(); p.node.scale.set(1, 1, 1); }          // 书页那一行的缩放记的是弯多少、斜多少
         if (p.bitten) { const bite = track(clip, 'bite', at); if (motion?.clips[name]?.bite && bite > -.5) p.bitten.uniforms.uBite.value = Math.round(bite); }
         if (p.steam) p.steam.position.copy(props.v.set(0, p.hot, 0).applyQuaternion(p.node.quaternion).add(p.node.position));
         if (p.shadow) { const above = Math.max(0, a[1] - info.desk); p.shadow.position.x = a[0]; p.shadow.position.z = a[2]; p.shadow.scale.setScalar(p.spread + above * .6); p.shadow.material.uniforms.uA.value = .55 * Math.exp(-above * 11); }
@@ -676,5 +733,5 @@
     };
   }
 
-  return {create, MODES, GROUPS, HABITS, FADE_SECONDS, pickHabit, habitGap, resolveMode, sampleRow, propTracks, mixPose, seesOutside};
+  return {create, MODES, GROUPS, HABITS, FADE_SECONDS, pickHabit, habitGap, resolveMode, sampleRow, propTracks, mixPose, seesOutside, pageCurve, pageTurned};
 });

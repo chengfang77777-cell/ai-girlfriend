@@ -77,6 +77,10 @@ final visionProviderProvider = Provider<LlmProvider>((ref) {
       _autoPick(ref, LlmProvider.autoVision);
 });
 
+/// 记下这个模型不能用了：免费额度用完的一直记着，欠费、下线的这次运行里先不用。
+void _giveUp(FreeQuota quota, String id, ApiRequestException error) =>
+    error.message == qwenFreeTierMessage ? quota.markOut(id) : quota.block(id);
+
 /// 建一个模型客户端：记用量；选的是「自动」时，免费额度用完当场换下一个。
 /// [self] 是这个客户端所在的 provider，换完之后从它那里拿新的。
 DeepSeekApi? _buildApi(
@@ -101,29 +105,42 @@ DeepSeekApi? _buildApi(
   }
 
   // 主力卡住时顶上的：同一家、同一把密钥，而且免费额度用完自己会停，不会悄悄扣费
-  final spare = !auto || role != ModelRole.chat
-      ? null
-      : LlmProvider.autoChat
-          .where((p) =>
-              p.id != provider.id &&
-              p.vendor == provider.vendor &&
-              (FreeQuota.table[p.id]?.stopsItself ?? false))
-          .firstOrNull;
-  final backup = spare == null
-      ? null
-      : AutoLlmApi(
-          apiKey: apiKey,
-          provider: spare,
-          onUsage: (prompt, completion) {
-            meter.add(prompt, completion);
-            quota.add(spare.id, prompt + completion);
-          },
-          next: (error) {
-            quota.markOut(spare.id);
-            return null;
-          },
-        );
-  if (backup != null) ref.onDispose(backup.dispose);
+  final spares = !auto || role != ModelRole.chat
+      ? const <LlmProvider>[]
+      : [
+          for (final p in LlmProvider.autoChat)
+            if (p.id != provider.id &&
+                p.vendor == provider.vendor &&
+                (FreeQuota.table[p.id]?.stopsItself ?? false))
+              p
+        ];
+  final spareApis = <String, AutoLlmApi>{};
+  // 每次现挑第一个还免费的：前一个用完了，就轮到下一个当备用
+  AutoLlmApi? spareApi() {
+    final spare = spares.where((p) => quota.isFree(p.id)).firstOrNull;
+    return spare == null
+        ? null
+        : spareApis.putIfAbsent(
+            spare.id,
+            () => AutoLlmApi(
+                  apiKey: apiKey,
+                  provider: spare,
+                  onUsage: (prompt, completion) {
+                    meter.add(prompt, completion);
+                    quota.add(spare.id, prompt + completion);
+                  },
+                  next: (error) {
+                    _giveUp(quota, spare.id, error);
+                    return spareApi();
+                  },
+                ));
+  }
+
+  ref.onDispose(() {
+    for (final api in spareApis.values) {
+      api.dispose();
+    }
+  });
 
   final api = !auto
       ? DeepSeekApi(apiKey: apiKey, provider: provider, onUsage: onUsage)
@@ -131,16 +148,10 @@ DeepSeekApi? _buildApi(
           apiKey: apiKey,
           provider: provider,
           onUsage: onUsage,
-          backup: backup == null
-              ? null
-              : () => quota.isFree(spare!.id) ? backup : null,
+          backup: spares.isEmpty ? null : spareApi,
           onBackupUsed: (id) => VoiceLog.write('[回复] 主力模型卡住了，这句由 $id 回'),
           next: (error) {
-            if (error.message == qwenFreeTierMessage) {
-              quota.markOut(provider.id);
-            } else {
-              quota.block(provider.id);
-            }
+            _giveUp(quota, provider.id, error);
             repick();
             final other = self(container);
             // 没有别的可换：把原来的错误告诉用户

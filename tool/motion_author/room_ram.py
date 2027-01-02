@@ -1,12 +1,12 @@
 """拉姆在会客厅：捏着杯耳喝红茶、端详自己的指甲、掌心卷起一圈花瓣（风魔法）、困了直接睡。
 blender -b --python room_ram.py -- <输出目录> [动作,..|person:<存到哪.blend>]"""
 import os; HERE = os.path.dirname(os.path.abspath(__file__))
-CFG = dict(id='ram', model='ram.vrm', seat=.344, desk=.700, half=.74, window=(-1.1, 2.1, 1.5), window_x=.03, win_twist=16, win_head=24, lookdown=(.0, -.45, .705), chin_x=.030, think=('R', False), back=(.221, .10, 1.30), stance={'L': (.052, -.300, 4, 0, .04), 'R': (-.052, -.300, 4, 0, .04)}, style=dict(happy='cover', angry='cross', wave=.5, energy=.45, tilt=4))
+CFG = dict(id='ram', lean=4.5, rest=dict(body=dict(lean=24, tilt=4, fwd=.05, hp=-26, hr=-5, side=-2, shL=(-2, 3), shR=(-2, 3)), top='R', gap=.0045, L=(-.245, 62, -.97, -.24, 'fore', 'flat'), R=(.040, -.285, .95, -.25, 'over')), model='ram.vrm', seat=.344, desk=.700, half=.74, window=(-1.1, 2.1, 1.5), window_x=.03, win_twist=16, win_head=24, lookdown=(.0, -.45, .705), chin_x=.030, chin_swing=(.09, .0), think=('L', False), back=(.221, .10, 1.30), stance={'L': (.052, -.300, 4, 0, .04), 'R': (-.052, -.300, 4, 0, .04)}, style=dict(happy='cover', angry='cross', wave=.5, energy=.45, tilt=4))
 exec(open(os.path.join(HERE, 'stage.py'), encoding='utf-8').read())
 PROPS['cup'] = Prop((-.118, -.472, DESK + .0052), cyl(.055, (.017, 0), (.019, .07), (.0285, .24), (.035, .49), (.0385, .78), (.0425, 1)), Q(Z, math.radians(-63)), shadow=.0, hot=.06); PROPS['petal'] = Prop((-.10, -.36, DESK + .25), None, size=(.01, .01, .01))
 HANDLE = V((-.0555, 0, .036))
 @clip('sit_chin', 9.0)
-def chin(t, D): return chin_clip(t, D, 'R')
+def chin(t, D): return chin_clip(t, D, 'L')
 @clip('sit_doze', 12.0)
 def doze(t, D): return chin_clip(t, D, 'L', fist=True, doze=True)
 

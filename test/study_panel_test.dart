@@ -6,6 +6,7 @@ import 'package:ai_girlfriend/data/storage_service.dart';
 import 'package:ai_girlfriend/domain/character_provider.dart';
 import 'package:ai_girlfriend/domain/chat_provider.dart';
 import 'package:ai_girlfriend/models/character.dart';
+import 'package:ai_girlfriend/models/message.dart';
 import 'package:ai_girlfriend/presentation/widgets/study_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -65,6 +66,8 @@ void main() {
   Future<void> mount(WidgetTester tester,
       {DeepSeekApi? api,
       StudyPanelLink? link,
+      String Function(String, String)? background,
+      Future<void> Function(Character, Message, Message)? onTalked,
       void Function(String?, String?)? onReplyMeta}) async {
     await tester.binding.setSurfaceSize(const Size(1000, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -85,6 +88,8 @@ void main() {
               child: StudyPanel(
                 link: link,
                 onReplyMeta: onReplyMeta,
+                background: background,
+                onTalked: onTalked,
                 onClose: () {},
                 onMessageStart: () => callbackOrder.add('message-start'),
                 onQuietChanged: (value) {
@@ -217,6 +222,74 @@ void main() {
     expect(find.text('第3句'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     expect(link.send, isNull, reason: '面板收起后不再接语音');
+  });
+
+  testWidgets('话音刚落就开始想：确定是这句就接着用，不再问一遍；聊完交出去记', (tester) async {
+    Future<void> settle() async {
+      for (var i = 0; i < 12; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    final link = StudyPanelLink();
+    final asked = <String>[];
+    final api = DeepSeekApi(
+        apiKey: 'test',
+        maxRetries: 1,
+        client: MockClient((request) async {
+          asked.add(request.body);
+          return http.Response.bytes(
+              utf8.encode('data: ${jsonEncode({
+                    'choices': [
+                      {
+                        'delta': {
+                          'content': jsonEncode({
+                            'emotion': 'neutral',
+                            'action': 'nod',
+                            'reply': '第${asked.length}次想的'
+                          })
+                        }
+                      }
+                    ]
+                  })}\n\ndata: [DONE]\n\n'),
+              200);
+        }));
+    final talked = <(String, String)>[];
+    final metas = <String?>[];
+    await mount(tester,
+        api: api,
+        link: link,
+        background: (id, query) => '她记得：$id 怕通信原理。问的是$query',
+        onTalked: (_, said, answer) async =>
+            talked.add((said.content, answer.content)),
+        onReplyMeta: (_, action) => metas.add(action));
+
+    link.prepare!('通信原理好难');
+    await settle();
+    expect(asked, hasLength(1));
+    expect(asked.single, contains('study 怕通信原理。问的是通信原理好难'));
+    expect(find.textContaining('次想的'), findsNothing, reason: '还没确定，先不显示');
+    expect(metas, isEmpty);
+
+    unawaited(link.send!('通信原理好难。'));
+    await settle();
+    expect(asked, hasLength(1), reason: '接着用，不再问');
+    expect(find.text('第1次想的'), findsOneWidget);
+    expect(metas, ['nod']);
+    expect(talked, [('通信原理好难。', '第1次想的')]);
+
+    // 又往下说了：先想的那条作废
+    link.prepare!('我想');
+    await settle();
+    unawaited(link.send!('我想先看第三章'));
+    await settle();
+    expect(asked, hasLength(3));
+    expect(find.text('第3次想的'), findsOneWidget);
+    expect(find.text('第2次想的'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    expect(link.prepare, isNull);
   });
 
   testWidgets('她没回上来时，休息用准备好的话', (tester) async {

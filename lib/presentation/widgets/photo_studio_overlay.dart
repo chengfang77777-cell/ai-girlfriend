@@ -14,6 +14,7 @@ class PhotoStudioOverlay extends StatefulWidget {
     required this.action,
     required this.backgroundId,
     this.roomName,
+    this.canCheer = true,
     required this.capturing,
     required this.onCameraPreset,
     required this.onEmotion,
@@ -30,6 +31,9 @@ class PhotoStudioOverlay extends StatefulWidget {
 
   /// 她的 3D 房间叫什么；没有房间时为空
   final String? roomName;
+
+  /// 这个角色会不会举手欢呼；文静的角色不列这一项
+  final bool canCheer;
   final bool capturing;
   final ValueChanged<String> onCameraPreset;
   final ValueChanged<String> onEmotion;
@@ -178,12 +182,13 @@ class _PhotoStudioOverlayState extends State<PhotoStudioOverlay> {
                         style: TextStyle(
                             fontSize: 12, color: AppTheme.textSecondary)),
                     for (final a in _actions)
-                      ChoiceChip(
-                        label: Text(a.label),
-                        visualDensity: VisualDensity.compact,
-                        selected: widget.action == a.id,
-                        onSelected: (_) => widget.onAction(a.id),
-                      ),
+                      if (a.id != 'cheer' || widget.canCheer)
+                        ChoiceChip(
+                          label: Text(a.label),
+                          visualDensity: VisualDensity.compact,
+                          selected: widget.action == a.id,
+                          onSelected: (_) => widget.onAction(a.id),
+                        ),
                   ],
                 ),
                 const SizedBox(height: 6),

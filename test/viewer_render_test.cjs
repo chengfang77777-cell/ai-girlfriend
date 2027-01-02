@@ -43,6 +43,7 @@ function loadingHarness() {
     },
     loadClip: async () => ({name: 'greeting'}),
     _tuneModel() {}, _hangTail() {}, _placeChair() {}, _roomActive: false,
+    textureSqueezer: {squeezeMaterials: async () => {}}, _materialsOf: () => [],
   });
   vm.runInContext(
     html.slice(html.indexOf('async function loadModel('), html.indexOf('function _applyPose(')), context);

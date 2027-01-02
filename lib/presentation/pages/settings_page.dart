@@ -37,6 +37,7 @@ import '../widgets/cs2_config_tile.dart';
 import '../widgets/custom_endpoint_editor.dart';
 import '../widgets/data_safety_card.dart';
 import '../widgets/data_transfer_card.dart';
+import '../widgets/mic_tile.dart';
 import '../widgets/model_key_card.dart';
 import '../widgets/page_route.dart';
 import '../widgets/press_scale.dart';
@@ -189,6 +190,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       section: SettingsSection.voice,
       title: '按键说话',
       keywords: '麦克风 快捷键 语音输入',
+      advanced: false
+    ),
+    (
+      id: 'mic',
+      section: SettingsSection.voice,
+      title: '麦克风',
+      keywords: '录音设备 耳机 测试 音量 没声音 听不到',
       advanced: false
     ),
     (
@@ -414,7 +422,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   static const _companionOnly = {
     'moods', 'dailyLife', 'touch', 'memory', 'memoryList', 'clearMemory', //
     'shareProfile', 'timetable', //
-    'pushToTalk', 'openMic', 'headphones', 'thinkingSound',
+    'pushToTalk', 'mic', 'openMic', 'headphones', 'thinkingSound',
   };
 
   /// 正在生成音色
@@ -1364,6 +1372,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 ),
               )),
           _item(
+              'mic',
+              MicTile(
+                bridge: companion.bridge,
+                voice: companion.voice,
+                selected: settings.micDevice,
+                onSelected: (id) =>
+                    _update(settings.copyWith(micDevice: id)),
+              )),
+          _item(
               'openMic',
               SwitchListTile(
                 secondary: const Icon(Icons.hearing_outlined),
@@ -1940,7 +1957,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     // 记忆存在设置里，和聊天记录在同一份备份里
     await backupNow(ProviderScope.containerOf(context, listen: false),
         BackupReason.beforeClear);
-    await ref.read(companionControllerProvider).memory.clear(character.id);
+    await ref.read(companionControllerProvider).clearMemory(character.id);
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text('已清除$name的长期记忆')));

@@ -4,7 +4,7 @@
 
 **A 3D character companion for Windows, with voice chat, long-term memory, and dedicated modes for work, games, video and study.**
 
-![Version](https://img.shields.io/badge/version-4.21.2-ff6b9d)
+![Version](https://img.shields.io/badge/version-4.22.0-ff6b9d)
 ![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
 ![Flutter](https://img.shields.io/badge/Flutter-3.24.5-02569B?logo=flutter&logoColor=white)
 ![License](https://img.shields.io/badge/code-MIT-yellow)
@@ -71,7 +71,7 @@ You can create custom characters and import `.vrm` models. Imported models do no
 
 Requires 64-bit Windows 10 or 11 with the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (included in Windows 11).
 
-1. Download `ai_girlfriend_4.21.2_windows_x64.zip` from [Releases](https://github.com/chengfang77777-cell/ai-girlfriend/releases/latest).
+1. Download `ai_girlfriend_4.22.0_windows_x64.zip` from [Releases](https://github.com/chengfang77777-cell/ai-girlfriend/releases/latest).
 2. Extract it to any folder and run `ai_girlfriend.exe`. Do not run it from inside the archive.
 3. The program is not digitally signed. If Windows shows "Windows protected your PC" on first launch, choose More info - Run anyway.
 

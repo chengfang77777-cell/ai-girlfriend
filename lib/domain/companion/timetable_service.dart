@@ -1,4 +1,5 @@
 import '../../data/storage_service.dart';
+import 'holidays.dart';
 
 /// 一门课在一周里的一次。
 ///
@@ -350,9 +351,10 @@ class Timetable {
     return (sections[course.from - 1].$1, sections[to - 1].$2);
   }
 
-  /// 这一天的课，按时间先后；同一门课连着的几节合成一次。
+  /// 这一天的课，按时间先后；同一门课连着的几节合成一次。法定节假日没有课。
   List<ClassTime> on(DateTime day) {
     final week = weekOf(day);
+    if (Holidays.of(day) != null) return const [];
     // 填了开学日、又还没开学：没有课
     if (firstMonday != null && (week == null || week > lastWeek)) return const [];
     DateTime at(int minutes) =>
@@ -666,10 +668,16 @@ class TimetableService {
       }
 
       String day(DateTime d, {bool status = false}) {
+        final holiday = Holidays.of(d);
+        if (holiday != null) return '$holiday放假，没课';
         final list = table.on(d);
-        return list.isEmpty
-            ? '没课'
-            : list.map((c) => line(c, status: status)).join('；');
+        return [
+          list.isEmpty
+              ? '没课'
+              : list.map((c) => line(c, status: status)).join('；'),
+          // 补哪天的课各个学校不一样
+          if (Holidays.isMakeupWorkday(d)) '（调休上班，可能要补课，以学校通知为准）',
+        ].join();
       }
 
       final tomorrow = DateTime(now.year, now.month, now.day + 1);

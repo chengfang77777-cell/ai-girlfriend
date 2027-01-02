@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../data/storage_service.dart';
 import '../../models/character.dart';
+import 'holidays.dart';
 
 /// 自定义作息单条时段。
 class DailySlot {
@@ -24,7 +25,8 @@ class DailySlot {
       };
 }
 
-/// 她自己的作息（B5）：每个角色一张按时段排的日程，工作日和周末各一张。
+/// 她自己的作息（B5）：每个角色一张按时段排的日程，工作日和休息日各一张，
+/// 还在上学的另有一张寒暑假的。
 ///
 /// 写进“此刻的情况”，她说起自己在做什么、今天做了什么时和时间对得上（原来全凭模型现编，
 /// 上午说在上课、下午问起又说一整天都在宿舍）。同一天里每段挑的说法是固定的
@@ -187,6 +189,49 @@ class DailyLife {
     'preset_07': [],
   };
 
+  /// 还在上学的：寒暑假里没有课，人也不一定在学校
+  static const _break = <String, List<String>>{
+    'preset_01': [
+      '00:30 z 睡觉',
+      '09:00 - 起床，慢慢吃早饭',
+      '10:30 - {改论文|看书|整理相册}',
+      '12:30 - 吃午饭（{番茄牛腩|咖喱饭|葱油拌面}）',
+      '14:00 - {改论文|烤点心|拍点照片}',
+      '18:00 - 吃晚饭',
+      '19:30 - {追那档旅行综艺|和室友打视频|看书}',
+      '23:30 - 准备睡了',
+    ],
+    'preset_02': [
+      '01:30 z 睡觉',
+      '11:00 - 睡到自然醒',
+      '12:00 - 吃午饭，{麻辣香锅|螺蛳粉|酸菜鱼}',
+      '13:30 - {约朋友打羽毛球|打手游|刷短视频}',
+      '18:00 - 吃晚饭',
+      '19:30 - {打手游上分|追剧|和室友打视频}',
+      '00:00 - 刷手机，不想睡',
+    ],
+    'preset_03': [
+      '01:30 z 睡觉',
+      '09:00 - 起床',
+      '10:00 - {预习下学期的课|刷题|看书}',
+      '12:30 - 吃午饭',
+      '14:00 - {看书|刷题|看一部电影}',
+      '18:00 - 吃晚饭',
+      '19:30 - {追番|看书|整理笔记}',
+      '00:30 - 熬夜不想睡',
+    ],
+    'preset_05': [
+      '00:00 z 睡觉',
+      '08:30 - 起床吃早饭',
+      '09:30 - {练琴|做手工|给多肉换盆}',
+      '12:00 - 吃午饭',
+      '13:30 - {烤小饼干|看动画片|练琴}',
+      '18:00 - 吃晚饭',
+      '19:30 - {看动画片|做手工|看绘本}',
+      '22:30 - 准备睡了',
+    ],
+  };
+
   /// 自定义角色：一张笼统的作息，人设里写了别的就以人设为准。
   static const _generic = [
     '00:30 z 睡觉',
@@ -290,7 +335,9 @@ class DailyLife {
       {StorageService? storage}) {
     final saved = loadCustom(storage, character.id);
     if (saved != null) return saved;
-    final weekend = now.weekday >= DateTime.saturday;
+    final away = _break[character.id];
+    if (away != null && Holidays.schoolBreak(now) != null) return away;
+    final weekend = Holidays.isRestDay(now);
     final custom = !_weekday.containsKey(character.id);
     if (custom) return weekend ? _genericWeekend : _generic;
     final rest = _weekend[character.id];
@@ -309,7 +356,12 @@ class DailyLife {
     // 0 点之后、第一段之前（比如 00:10 而第一段是 00:30 睡觉）算在最后一段里
     var index = slots.lastIndexWhere((slot) => slot.start <= minutes);
     if (index < 0) index = slots.length - 1;
-    String text(int i) => _pick(slots[i].text, character.id, now, slots[i].order);
+    // 自己写的作息只有一张，里面的上课上班在放假时不算
+    final dayOff = Holidays.of(now) != null &&
+        !(_weekend[character.id]?.isEmpty ?? false);
+    String text(int i) => dayOff && slots[i].busy
+        ? '做自己的事'
+        : _pick(slots[i].text, character.id, now, slots[i].order);
     final current = slots[index];
     final earlier = <String>[];
     for (var i = index - 1; i >= 0 && earlier.length < 2; i--) {
@@ -320,10 +372,14 @@ class DailyLife {
     return LifeNow(
       doing: text(index),
       asleep: current.asleep,
-      busy: current.busy,
+      busy: current.busy && !dayOff,
       earlier: earlier,
       next: next == null ? null : '${_clock(slots[next].start)} ${text(next)}',
       custom: savedCustom == null && !_weekday.containsKey(character.id),
+      dayOff: dayOff,
+      vacation: _break.containsKey(character.id)
+          ? Holidays.schoolBreak(now)
+          : null,
     );
   }
 
@@ -343,6 +399,11 @@ class DailyLife {
     final life = at(character, now, storage: storage);
     final elsewhere = place != null && _elsewhere.hasMatch(life.doing);
     final buffer = StringBuffer('=== 你今天的生活（说起自己在做什么时要和这个对得上）===\n');
+    if (life.dayOff) {
+      buffer.writeln('今天放假，你不用上课，也不用上班。');
+    } else if (life.vacation != null) {
+      buffer.writeln('学校在放${life.vacation}，你没有课。');
+    }
     if (life.asleep) {
       buffer.writeln('按你的作息，这个点你本来已经睡了。我这时候找你，你是还没睡着或者被我吵醒了：'
           '声音软一点、迷迷糊糊的，也会催我早点睡。');
@@ -397,6 +458,8 @@ class LifeNow {
     required this.earlier,
     required this.next,
     required this.custom,
+    this.dayOff = false,
+    this.vacation,
   });
 
   /// 现在在做什么
@@ -416,6 +479,12 @@ class LifeNow {
 
   /// 自定义角色用的是笼统的作息
   final bool custom;
+
+  /// 今天是法定节假日，她也跟着放假
+  final bool dayOff;
+
+  /// 她学校在放寒假、暑假；没在放、或者她不上学时是 null
+  final String? vacation;
 }
 
 class _Slot {

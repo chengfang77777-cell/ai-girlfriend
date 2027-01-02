@@ -4,7 +4,7 @@
 
 **Windows 桌面 3D 角色陪伴应用。支持语音对话、长期记忆，以及工作、游戏、看剧和学习四种陪伴模式。**
 
-![Version](https://img.shields.io/badge/version-4.21.2-ff6b9d)
+![Version](https://img.shields.io/badge/version-4.22.0-ff6b9d)
 ![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
 ![Flutter](https://img.shields.io/badge/Flutter-3.24.5-02569B?logo=flutter&logoColor=white)
 ![License](https://img.shields.io/badge/code-MIT-yellow)
@@ -69,7 +69,7 @@
 
 需要 64 位 Windows 10 或 11，并安装 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 自带）。
 
-1. 在 [Releases](https://github.com/chengfang77777-cell/ai-girlfriend/releases/latest) 下载 `ai_girlfriend_4.21.2_windows_x64.zip`。
+1. 在 [Releases](https://github.com/chengfang77777-cell/ai-girlfriend/releases/latest) 下载 `ai_girlfriend_4.22.0_windows_x64.zip`。
 2. 解压到任意文件夹，运行 `ai_girlfriend.exe`。请先解压，不要在压缩包内直接运行。
 3. 程序没有数字签名，首次运行时 Windows 可能提示“已保护你的电脑”，点击「更多信息 - 仍要运行」。
 

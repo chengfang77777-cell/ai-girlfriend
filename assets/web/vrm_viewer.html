@@ -32,6 +32,7 @@ if (new URLSearchParams(location.search).has('room')) document.getElementById('b
 import * as THREE from 'three';
 import {OrbitControls} from '/js/OrbitControls.js';
 import {GLTFLoader} from '/js/GLTFLoader.js';
+import {createTextureSqueezer} from '/js/gpu-textures.js';
 import {VRMLoaderPlugin, VRMUtils, VRMSpringBoneCollider, VRMSpringBoneColliderShapeSphere, VRMSpringBoneColliderShapeCapsule} from '/js/three-vrm.module.js';
 import {VRMAnimationLoaderPlugin, createVRMAnimationClip} from '/js/three-vrm-animation.module.js';
 
@@ -468,6 +469,10 @@ for (const [name, clip] of Object.entries({pet_cat: 'sit_pet', look_out: 'sit_wi
   read_book: 'sit_read', swirl_wine: 'sit_swirl', water_plants: 'sit_water', play_shuttle: 'sit_shuttle', play_phone: 'sit_game',
   wind_magic: 'sit_wind', knead_dough: 'sit_knead', stir_bowl: 'sit_stir'})) ACTION_MAP[name] = {anim: clip + '.vrma', room: clip, emotion: 'neutral'};
 
+// 性子文静的人不做的动作，换成她会做的：温念不会握着拳头举过头欢呼，开心时是双手合在胸前
+const QUIET_ACTIONS = {治愈邻家: {cheer: 'happy'}};
+const _inCharacter = name => QUIET_ACTIONS[window._characterName]?.[name] || name;
+
 // 有些动作照搬到椅子上不好看（抱臂会扫过脸、挥手会挡脸），坐着时换成专门做的坐姿版
 // 打哈欠、托腮想事情只有做过坐姿版的房间才换，没做过的照旧
 const SEATED_ACTIONS = {
@@ -502,7 +507,7 @@ async function triggerAction(actionName, emotion, replyId) {
   if (typeof _stopThinking === 'function') _stopThinking();
   console.log('[VRMA] triggerAction called with:', actionName, 'emotion:', emotion);
   const key = (actionName || 'talk').toLowerCase();
-  const map = ACTION_MAP[key];
+  const map = ACTION_MAP[_inCharacter(key)];
   const faceEmotion = (emotion && EMOTION_EXPRESSIONS[emotion])
     ? emotion
     : (map ? map.emotion : 'neutral');
@@ -653,6 +658,10 @@ renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
   let pageHealth='ok';
   renderer.domElement.addEventListener('webglcontextlost',()=>{pageHealth='lost';});
   window.pageHealth=()=>renderer.getContext().isContextLost()?'lost':pageHealth;
+// 贴图加载时换成显卡压缩格式，显存只占原来的四分之一
+const textureSqueezer=createTextureSqueezer(renderer);
+textureSqueezer.warm();
+window.textureStats=()=>({...textureSqueezer.stats,supported:textureSqueezer.supported,textures:renderer.info.memory.textures});
 renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
 renderer.setSize(window.innerWidth,window.innerHeight);
 renderer.outputColorSpace=THREE.SRGBColorSpace;
@@ -854,7 +863,7 @@ const _hipsWorld = new THREE.Vector3();
 let _roomActive = false, _roomRequest = 0, _roomLoading = null, _backgroundTheme = new URLSearchParams(location.search).get('background');
 let _roomGazeWeight = 0;
 const roomScene = window.RoomScene?.create(THREE, {
-  GLTFLoader, renderer, scene,
+  GLTFLoader, renderer, scene, squeezer: textureSqueezer,
   load: async (url, kind) => {
     const res = await fetch(url);
     if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
@@ -1710,6 +1719,12 @@ async function _warmUp(vrm, current) {
   gl.deleteSync(done);
 }
 
+function _materialsOf(vrm) {
+  const list = [];
+  vrm.scene.traverse?.(object => { for (const material of [object.material].flat()) if (material) list.push(material); });
+  return list;
+}
+
 // 让加载好的模型进场：先摆成问候的第一帧再加进场景（不会闪一下 T 字站姿），头发裙子先稳住。
 async function _installModel(vrm, seq) {
   currentVrm=vrm;
@@ -1724,6 +1739,8 @@ async function _installModel(vrm, seq) {
 
   // 预加载问候动作（此刻模型尚未进入场景，不会渲染出 T-pose）
   const greetingClip = await loadClip(ANIMATIONS.greeting);
+  await textureSqueezer.squeezeMaterials(_materialsOf(vrm));
+  if (seq !== _modelLoads || currentVrm !== vrm) return;
   // 着色器和贴图也在进场前备好，她一露面就是活的
   await _warmUp(vrm, () => seq === _modelLoads);
   // 等这些的一会儿又换了角色：这个模型已经被后一次加载撤掉了
@@ -1924,8 +1941,8 @@ function _applyTalkMotion(dt, eyes, pose) {
     node.quaternion.multiply(q);
     _talk.applied.push([node, q]);
   }
-  // 上身往前凑一点（听你说话、你在打字时）
-  const lean = (pose ? pose.lean : 0) * g;
+  // 上身往前凑一点（听你说话、你在打字时）。坐在桌边时不凑：小臂搁在桌上，一凑就陷进桌面
+  const lean = _roomActive ? 0 : (pose ? pose.lean : 0) * g;
   const chest = Math.abs(lean) > 1e-4
     ? currentVrm.humanoid.getNormalizedBoneNode('upperChest') || currentVrm.humanoid.getNormalizedBoneNode('chest')
     : null;
@@ -2449,7 +2466,7 @@ window.studioPose = async (name, emotion) => {
   const studio = _studio, pick = ++studio.pick;
   Object.assign(studio, {name, emotion});
   studio.action = null;
-  const map = ACTION_MAP[name], anim = map && _seated(map.anim);
+  const map = ACTION_MAP[_inCharacter(name)], anim = map && _seated(map.anim);
   if (!anim) { _isInConversation = false; void playIdleAnimation(); }
   else {
     // 停在半路的那一次先作废，同一个动作再点一遍就重新做

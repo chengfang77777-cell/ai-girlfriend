@@ -57,6 +57,9 @@ class FakeHost implements CompanionHost {
   void interruptSpeech() => interruptions++;
   @override
   void showCompanionNotice(String message) => notices.add(message);
+  final asides = <String>[];
+  @override
+  void sayAside(String line) => asides.add(line);
 }
 
 void main() {
@@ -1408,5 +1411,111 @@ void main() {
     expect(host.delivered, isEmpty, reason: '知性御姐沈知意节奏更从容');
     await tick(advance: const Duration(seconds: 20));
     expect(host.delivered, hasLength(1));
+  });
+
+  group('按键说话没成', () {
+    Future<void> talk(int amplitude) async {
+      await controller.voice.pushStart();
+      for (var i = 0; i < 8; i++) {
+        bridge.mic.add(pcmChunk(amplitude));
+      }
+      await controller.voice.pushEnd();
+      await pumpEventQueue();
+    }
+
+    test('麦克风没声音：她开口说，不进聊天记录', () async {
+      await storage.setSetting('apikey.asr.mimo', 'k');
+      await create();
+      await talk(1);
+      expect(host.asides, hasLength(1));
+      expect(host.asides.single, contains('麦克风'));
+      expect(host.notices, hasLength(1));
+      expect(storage.getMessages(testCharacter.id), isEmpty);
+    });
+
+    test('关了自动朗读就只留窗口里的提示', () async {
+      await storage.setSetting('apikey.asr.mimo', 'k');
+      autoPlay = false;
+      await create();
+      await talk(1);
+      expect(host.asides, isEmpty);
+      expect(host.notices, hasLength(1));
+    });
+  });
+
+  group('陪学里聊的', () {
+    Message said(String text, {bool user = true}) => Message(
+        id: '$text${user ? 'u' : 'a'}',
+        characterId: testCharacter.id,
+        role: user ? 'user' : 'assistant',
+        content: text,
+        timestamp: now);
+
+    test('收起陪学后整理进记忆，普通聊天里她就知道', () async {
+      await create();
+      nextReply = {
+        'summary': '快期末了，在复习通信原理',
+        'add': [
+          {'text': '通信原理学得吃力', 'category': '近况'}
+        ],
+        'diary': '陪着复习了一会儿',
+      };
+      await controller.studyTalked(testCharacter, said('通信原理好难，不知道怎么复习'),
+          said('先看哪章？', user: false));
+      expect(bodies, isEmpty, reason: '还没到整理的时候');
+      await controller.settleStudyTalk();
+      expect(bodies, hasLength(1));
+      expect(jsonEncode(bodies.single), contains('我学习时和'));
+      expect(controller.buildSituation(testCharacter.id), contains('通信原理学得吃力'));
+      expect(controller.studyBackground(testCharacter.id), contains('通信原理学得吃力'));
+      expect(storage.getMessages(testCharacter.id), isEmpty,
+          reason: '不混进聊天记录');
+      // 整理过的不再整理
+      await controller.settleStudyTalk();
+      expect(bodies, hasLength(1));
+    });
+
+    test('没整理成的留着，下次启动接着来；清掉记录就没了', () async {
+      await create();
+      nextReply = {'不相干': true};
+      await controller.studyTalked(
+          testCharacter, said('我数学基础很差'), said('嗯', user: false));
+      await controller.settleStudyTalk();
+      nextReply = {
+        'summary': '基础不好',
+        'add': [
+          {'text': '数学基础差', 'category': '其他'}
+        ]
+      };
+      controller.dispose();
+      live = null;
+      await create();
+      await pumpEventQueue();
+      expect(controller.memory.load(testCharacter.id).factTexts, ['数学基础差']);
+
+      await controller.studyTalked(
+          testCharacter, said('这句话不要留下来'), said('好', user: false));
+      await controller.forgetStudyTalk(testCharacter.id);
+      final before = bodies.length;
+      await controller.settleStudyTalk();
+      expect(bodies, hasLength(before));
+    });
+
+    test('“记住……”当场记下；关了记忆就不记', () async {
+      await create();
+      await controller.studyTalked(
+          testCharacter, said('记住我每天晚上复习'), said('好', user: false));
+      expect(controller.memory.load(testCharacter.id).factTexts.single,
+          contains('每天晚上复习'));
+      await controller
+          .updateSettings(controller.settings.copyWith(memory: false));
+      final before = bodies.length;
+      await controller.studyTalked(
+          testCharacter, said('通信原理真的很难'), said('嗯', user: false));
+      await controller.settleStudyTalk();
+      expect(bodies, hasLength(before));
+      expect(controller.studyBackground(testCharacter.id),
+          isNot(contains('每天晚上复习')));
+    });
   });
 }

@@ -101,7 +101,7 @@ test('each response triggers exactly one facial pulse, even for repeated moods',
   const html=fs.readFileSync(require.resolve('../assets/web/vrm_viewer.html'),'utf8');
   const source=html.slice(html.indexOf('async function triggerAction('), html.indexOf('// 兼容旧入口'));
   const moods=[];
-  const context=vm.createContext({highFive:null,console:{log(){}}, ACTION_MAP:{}, EMOTION_EXPRESSIONS:Emotion.PROFILES,
+  const context=vm.createContext({highFive:null,console:{log(){}}, _inCharacter:n=>n, ACTION_MAP:{}, EMOTION_EXPRESSIONS:Emotion.PROFILES,
     window:{EmotionDriver:Emotion}, _isGreetingDone:true, setEmotion:e=>moods.push(e)});
   vm.runInContext(source, context);
   await context.triggerAction('talk','happy'); await context.triggerAction('talk','happy');
@@ -183,7 +183,7 @@ test('explicit neutral emotion is preserved even when the body action is happy',
   const html=fs.readFileSync(require.resolve('../assets/web/vrm_viewer.html'),'utf8');
   const source=html.slice(html.indexOf('async function triggerAction('), html.indexOf('// 兼容旧入口'));
   const moods=[];
-  const context=vm.createContext({highFive:null,console:{log(){}}, ACTION_MAP:{happy:{emotion:'happy'}},
+  const context=vm.createContext({highFive:null,console:{log(){}}, _inCharacter:n=>n, ACTION_MAP:{happy:{emotion:'happy'}},
     EMOTION_EXPRESSIONS:Emotion.PROFILES, _isGreetingDone:false,
     setEmotion:(e,id)=>moods.push([e,id])});
   vm.runInContext(source,context);
@@ -195,7 +195,7 @@ test('neutral talk clears a role reaction without entering conversation or stopp
   const html=fs.readFileSync(require.resolve('../assets/web/vrm_viewer.html'),'utf8');
   const source=html.slice(html.indexOf('async function triggerAction('), html.indexOf('// 兼容旧入口'));
   const d=Emotion.createDriver(); d.setEmotion('happy','previous-role');
-  const context=vm.createContext({highFive:null,console:{log(){}}, ACTION_MAP:{},
+  const context=vm.createContext({highFive:null,console:{log(){}}, _inCharacter:n=>n, ACTION_MAP:{},
     EMOTION_EXPRESSIONS:Emotion.PROFILES, _isGreetingDone:true, _isInConversation:false,
     setEmotion:(e,id)=>d.setEmotion(e,id), stopIdleTimer(){throw new Error('idle must continue');}});
   vm.runInContext(source,context);

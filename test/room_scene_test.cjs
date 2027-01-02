@@ -134,7 +134,7 @@ test('页面接上了：进房间换坐姿动作、不画 2D 背景；桌宠和�
 test('页面用到的每个脚本都登记打包、也会同步到页面目录（漏一个整页就起不来）', () => {
   const pubspec = fs.readFileSync(path.join(__dirname, '../pubspec.yaml'), 'utf8');
   const display = fs.readFileSync(path.join(__dirname, '../lib/presentation/widgets/avatar_display.dart'), 'utf8');
-  const used = new Set([...html.matchAll(/["'](?:\.\/)?js\/([\w.-]+\.js)["']/g)].map(m => m[1]));
+  const used = new Set([...html.matchAll(/["'](?:\.?\/)?js\/([\w.-]+\.js)["']/g)].map(m => m[1]));
   assert.ok(used.has('room-scene.js') && used.size > 8);
   for (const name of used) {
     assert.ok(pubspec.includes(`- assets/web/js/${name}`), `pubspec.yaml 里没有 ${name}`);
@@ -310,4 +310,36 @@ test('托腮时手肘撑在桌上：中途你说话，她顺着放手的动作�
   const {clips} = JSON.parse(fs.readFileSync(path.join(__dirname, '../assets/scenes/wennian/motion.json'), 'utf8'));
   for (const name of ['sit_chin', 'sit_doze', 'sit_think']) { const [from, to] = clips[name].lean; assert.ok(from > 1 && to > from && to < clips[name].duration - 1.5); }
   assert.match(html, /else if \(!_takeElbowsOff\(\)\) void playIdleAnimation\(\);/);
+});
+
+test('书页弯着翻：纸不伸长、不穿过桌面，翻满一半再接着翻下一页', () => {
+  const w = .108;
+  // 用真动作里记下来的样子查：翻了几成、弯多少、斜多少
+  const rows = JSON.parse(fs.readFileSync(path.join(__dirname, '../assets/scenes/xianing/motion.json'), 'utf8')).clips.sit_read.props.page;
+  const shape = a => [RoomScene.pageTurned(a[5], a[6]), a[7] - 1, a[9] - 1];
+  for (const [p, bend, skew] of rows.map(shape)) for (const v of [-.5, 0, .5]) {
+    let length = 0, last = RoomScene.pageCurve(p, 0, w, bend, skew, v);
+    for (let i = 1; i <= 40; i++) { const at = RoomScene.pageCurve(p, i / 40, w, bend, skew, v); length += Math.hypot(at[0] - last[0], at[1] - last[1]); last = at; assert.ok(at[1] > -.004, `翻到 ${p.toFixed(2)} 时纸低于书面 ${at[1]}`); }
+    assert.ok(Math.abs(length - w) < .012, `翻到 ${p.toFixed(2)} 时纸长 ${length}`);
+  }
+  assert.ok(RoomScene.pageCurve(0, 1, w)[0] < -.1 && RoomScene.pageCurve(1, 1, w)[0] > .1);
+  const turned = a => RoomScene.pageTurned(-Math.sin(a / 2), Math.cos(a / 2));
+  assert.ok(Math.abs(turned(Math.PI * .3) - .3) < 1e-6 && Math.abs(turned(Math.PI * 1.3) - .3) < 1e-6);
+});
+
+test('夏柠翻书一气呵成：纸翻起来以后中途不停，两次翻法不一样', () => {
+  const m = JSON.parse(fs.readFileSync(path.join(__dirname, '../assets/scenes/xianing/motion.json'), 'utf8')), rows = m.clips.sit_read.props.page;
+  const p = rows.map(a => RoomScene.pageTurned(a[5], a[6])), turns = [];
+  for (let i = 1; i < p.length; i++) { if (p[i] > .1 && p[i - 1] <= .1) turns.push([]); if (p[i] > .1 && p[i] < .9) turns.at(-1).push(p[i] - p[i - 1]); }
+  assert.equal(turns.length, 2);
+  for (const t of turns) assert.ok(Math.min(...t) * m.fps > .4, `翻到一半几乎停住：${(Math.min(...t) * m.fps).toFixed(2)}`);
+  assert.notEqual(turns[0].length, turns[1].length);
+});
+
+test('温念不举双手欢呼：聊天和拍照都换成合手开心，别人照旧', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../assets/web/vrm_viewer.html'), 'utf8');
+  const code = html.match(/const QUIET_ACTIONS[\s\S]*?const _inCharacter.*\n/)[0];
+  const pick = (who, name) => new Function('window', `${code} return _inCharacter(${JSON.stringify(name)});`)({_characterName: who});
+  assert.equal(pick('治愈邻家', 'cheer'), 'happy'); assert.equal(pick('治愈邻家', 'nod'), 'nod'); assert.equal(pick('活泼青梅', 'cheer'), 'cheer');
+  assert.equal(html.match(/ACTION_MAP\[_inCharacter\(/g).length, 2);
 });

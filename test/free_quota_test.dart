@@ -148,6 +148,20 @@ void main() {
       expect(container.read(llmApiProvider), isNot(isA<AutoLlmApi>()));
     });
 
+    test('备用的用完了，轮到下一个当备用；重启后也不会没有备用', () {
+      var api = container.read(llmApiProvider)! as AutoLlmApi;
+      final spare = api.backup!()! as AutoLlmApi;
+      expect(spare.provider.id, 'bailian_deepseek');
+      final after = spare.next(
+          const ApiRequestException(qwenFreeTierMessage, statusCode: 403));
+      expect(after!.provider.id, 'bailian_kimi', reason: '这句话当场由下一个接着答');
+      expect(api.backup!()!.provider.id, 'bailian_kimi');
+
+      container.invalidate(llmApiProvider);
+      api = container.read(llmApiProvider)! as AutoLlmApi;
+      expect(api.backup!()!.provider.id, 'bailian_kimi');
+    });
+
     test('方舟的用量记满九成后，下一次就换掉，不等它扣费', () {
       container.read(freeQuotaProvider).markOut('bailian_deepseek_1017');
       container.read(freeQuotaVersionProvider.notifier).state++;
@@ -215,21 +229,29 @@ void main() {
         userMessage: '在吗');
 
     test('免费额度用完：同一句话由下一个模型答上', () async {
-      final reasons = <String>[];
-      final second = DeepSeekApi(
-          apiKey: 'k', client: MockClient((_) async => reply('在呢')));
-      final api = AutoLlmApi(
-        apiKey: 'k',
-        provider: LlmProvider.bailianDeepseek,
-        client: MockClient((_) async => http.Response(
-            '{"error":{"code":"AllocationQuota.FreeTierOnly"}}', 403)),
-        next: (error) {
-          reasons.add(error.message);
-          return second;
-        },
-      );
-      expect((await ask(api))['reply'], '在呢');
-      expect(reasons, [qwenFreeTierMessage]);
+      for (final body in const [
+        '{"error":{"code":"AllocationQuota.FreeTierOnly"}}',
+        // 2027-01-02 百炼实际返回的
+        r'{"error":{"message":"Free quota exhausted. To continue accessing the '
+            r'model on a paid basis, please add funds or disable the \"use free '
+            r'tier only\" mode in the management console.",'
+            r'"type":"insufficient_quota","code":"insufficient_quota"}}',
+      ]) {
+        final reasons = <String>[];
+        final second = DeepSeekApi(
+            apiKey: 'k', client: MockClient((_) async => reply('在呢')));
+        final api = AutoLlmApi(
+          apiKey: 'k',
+          provider: LlmProvider.bailianDeepseek,
+          client: MockClient((_) async => http.Response(body, 403)),
+          next: (error) {
+            reasons.add(error.message);
+            return second;
+          },
+        );
+        expect((await ask(api))['reply'], '在呢');
+        expect(reasons, [qwenFreeTierMessage]);
+      }
     });
 
     test('密钥不对不换，直接报出来', () async {

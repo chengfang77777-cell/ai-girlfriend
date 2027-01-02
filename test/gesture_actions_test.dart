@@ -35,6 +35,13 @@ void main() {
     expect(DeepSeekApi.allowedActions.difference(_vrmaActions), gestures);
   });
 
+  test('温念性子文静，提示词里不给她列举手欢呼', () {
+    for (final c in PresetCharacters.getPresets()) {
+      expect(c.buildSystemPrompt().contains('cheer'), c.name != '治愈邻家',
+          reason: c.name);
+    }
+  });
+
   test('代码现算的动作全删了：动作库、提示词、待机小动作里都不再有', () {
     final js = File('assets/web/js/gesture-library.js').readAsStringSync();
     expect(js, isNot(contains(RegExp(r'^  G\.', multiLine: true))));

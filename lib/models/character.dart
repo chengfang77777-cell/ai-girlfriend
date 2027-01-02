@@ -66,6 +66,9 @@ class Character {
     this.wechatChatLog,
   });
 
+  /// 性子文静、不会举着双手欢呼的角色（页面里的 QUIET_ACTIONS 也会拦下来）
+  static bool canCheer(String? name) => name != '治愈邻家';
+
   /// Builds a system prompt string that describes this character
   /// for use with the AI chat API. This prompt instructs the model
   /// how to role-play as the character.
@@ -152,7 +155,8 @@ class Character {
     buffer.writeln('- 认同、回应：nod 点头 / agree 连连点头说对对对 / clap 鼓掌');
     buffer.writeln('- 想事情、疑惑：think 托着下巴想 / shrug 摊手（不知道、没办法）');
     buffer.writeln('- 解释、讲道理、给建议：explain 一边说一边用手比划');
-    buffer.writeln('- 开心：happy 开心 / laugh 笑得前仰后合 / cheer 举起双手欢呼加油 / blow_kiss 飞吻');
+    buffer.writeln('- 开心：happy 开心 / laugh 笑得前仰后合 / '
+        '${canCheer(name) ? 'cheer 举起双手欢呼加油 / ' : ''}blow_kiss 飞吻');
     buffer.writeln('- 不满、拒绝：angry 生气 / refuse 摇头');
     buffer.writeln('- 难过、无奈：sad 难过');
     buffer.writeln('- 吃惊：surprised 吓一跳');

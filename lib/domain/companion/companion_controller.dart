@@ -43,6 +43,7 @@ import 'companion_mode.dart';
 import 'game_state/game_state_models.dart';
 import 'game_state/game_state_service.dart';
 import 'voice_input.dart';
+import 'voice_trouble.dart';
 import 'work_context_sense.dart';
 import 'work_rhythm.dart';
 import 'world_context.dart';
@@ -80,6 +81,9 @@ abstract class CompanionHost {
 
   /// 给用户一条简短提示。
   void showCompanionNotice(String message);
+
+  /// 让她说一句和聊天内容无关的话（“没听到你的声音”）：只念出来，不进聊天记录。
+  void sayAside(String line);
 }
 
 /// 聊天前由控制器准备好的附加信息。
@@ -136,7 +140,10 @@ class CompanionController extends ChangeNotifier {
     voice = VoiceInput(
       bridge: bridge,
       recognizer: recognizer,
-      onText: (text) async => host?.submitVoiceText(text),
+      onText: (text) async {
+        _trouble.solved();
+        await host?.submitVoiceText(text);
+      },
       onState: (state) {
         // 你一开口就先把画面留下：等你说完、识别完，画面往往已经变了
         if (state == VoiceInputState.recording && _mode == CompanionMode.game) {
@@ -145,6 +152,13 @@ class CompanionController extends ChangeNotifier {
         notifyListeners();
       },
       onError: (message) => host?.showCompanionNotice(message),
+      // 打游戏、收进托盘时看不到窗口里的提示，要她开口说
+      onProblem: (problem) {
+        final character = host?.companionCharacter;
+        if (character == null || !_autoPlayOf()) return;
+        final line = _trouble.line(problem, character.id);
+        if (line != null) host?.sayAside(line);
+      },
       onSpeechStart: () => host?.interruptSpeech(),
       onLikelyDone: (text) => host?.prepareVoiceReply(text),
       // 她说话时开放麦不会一听到声音就打断她，要连续说满两秒
@@ -275,6 +289,7 @@ class CompanionController extends ChangeNotifier {
   /// 课表和作业
   late final TimetableService timetable;
   late final VoiceInput voice;
+  late final _trouble = VoiceTrouble(_clock);
 
   /// 游戏实时状态高速轮询定时器（1.5 秒一次，仅在游戏陪伴且开启游戏感知时运行）
   Timer? _gameStateTimer;
@@ -642,9 +657,12 @@ class CompanionController extends ChangeNotifier {
     await bridge.setCloseToTray(_settings.closeToTray);
     await _syncTalkKey();
     if (_settings.petMode) await _applyPetMode();
+    await voice.setDevice(_settings.micDevice);
     if (_settings.openMic) await voice.setOpenMic(true);
     _restartTimer();
     notifyListeners();
+    // 上次陪学完就退出了、还没来得及记的
+    unawaited(settleStudyTalk());
   }
 
   /// 修改设置：写盘、应用到系统（小窗、按键、麦克风、托盘），并通知界面。
@@ -678,6 +696,9 @@ class CompanionController extends ChangeNotifier {
     if (previous.pushToTalkKey != next.pushToTalkKey) await _syncTalkKey();
     if (previous.closeToTray != next.closeToTray) {
       await bridge.setCloseToTray(next.closeToTray);
+    }
+    if (previous.micDevice != next.micDevice) {
+      await voice.setDevice(next.micDevice);
     }
     if (previous.openMic != next.openMic) {
       await voice.setOpenMic(next.openMic);
@@ -956,7 +977,7 @@ class CompanionController extends ChangeNotifier {
       if (_settings.paused) return;
       final notice = await timetable.takeDue();
       if (notice != null) {
-        VoiceLog.write('[提醒] 课表：${notice.title}');
+        VoiceLog.write('[提醒] 课表或作业');
         await _announce(
             subject: notice.subject,
             reason: notice.reason,
@@ -2144,6 +2165,137 @@ class CompanionController extends ChangeNotifier {
     ));
   }
 
+  // ---------------------------------------------------------------- 陪学
+
+  static const _studyTalkKey = 'companion_study_talk_v1';
+
+  /// 陪学里安静了这么久，就把刚说的整理进记忆
+  static const studySettleAfter = Duration(seconds: 60);
+  Timer? _studyTimer;
+
+  /// 陪学时带上的：今天的日子、她记得的你的事、你的日程和课表。
+  String studyBackground(String characterId, {String query = ''}) {
+    if (!_started) return '';
+    final now = _clock();
+    final world = WorldContext.buildContextLine(storage, now: now);
+    return [
+      '现在是 ${now.year}年${now.month}月${now.day}日 星期${_weekdays[now.weekday - 1]} '
+          '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}。$world',
+      timetable.render(now, query: query),
+      if (_settings.memory) ...[
+        memory.renderEvents(characterId, now),
+        memory.render(characterId, query: query),
+      ],
+    ].where((part) => part.isNotEmpty).join('\n\n');
+  }
+
+  /// 陪学里聊完一轮。陪学的对话不在聊天记录里：你说“记住……”和将来的安排当场记下，
+  /// 其余的攒着，安静一会儿、收起陪学或者下次启动时整理进记忆。
+  Future<void> studyTalked(
+      Character character, Message said, Message reply) async {
+    if (!_started || !_settings.memory) return;
+    final pending = _studyTalk();
+    final list = pending.putIfAbsent(character.id, () => [])
+      ..addAll([said, reply]);
+    if (list.length > 60) list.removeRange(0, list.length - 60);
+    await _saveStudyTalk(pending);
+    _studyTimer?.cancel();
+    _studyTimer = Timer(studySettleAfter, () => unawaited(settleStudyTalk()));
+    final content = MemoryService.rememberRequest(said.content);
+    if (content != null) {
+      await memory.remember(character.id, content,
+          category: MemoryCategories.guess(content));
+    }
+    final api = _apiOf();
+    if (api == null) return;
+    await memory.noteEvents(
+      characterId: character.id,
+      userText: said.content,
+      previousLine: list.length > 2 ? list[list.length - 3].content : '',
+      complete: _jsonCompleter(api, maxTokens: 300),
+    );
+  }
+
+  /// 把攒着的陪学对话整理进记忆；没整理成的留着下次再来。
+  Future<void> settleStudyTalk() async {
+    _studyTimer?.cancel();
+    final api = _apiOf();
+    if (!_started || !_settings.memory || api == null) return;
+    try {
+      for (final MapEntry(key: id, value: talk) in _studyTalk().entries) {
+        final character = storage.getCharacter(id);
+        // 只有“嗯”“开始吧”这种的不值得问一次模型，攒着
+        final words = talk
+            .where((m) => m.isUser)
+            .fold<int>(0, (sum, m) => sum + m.content.trim().length);
+        if (character == null || words < 6) continue;
+        final done = await memory.absorbStudyTalk(
+          characterId: id,
+          characterName: CharacterNames.nameOf(character),
+          talk: talk,
+          complete: _jsonCompleter(api, maxTokens: 1500),
+        );
+        if (!done) continue;
+        // 整理的这几秒里又说了新的：只去掉整理过的
+        final latest = _studyTalk();
+        final seen = {for (final m in talk) m.id};
+        latest[id]?.removeWhere((m) => seen.contains(m.id));
+        await _saveStudyTalk(latest);
+      }
+    } catch (error) {
+      debugPrint('[Companion] study talk not settled: $error');
+    }
+  }
+
+  /// 你清掉了陪学记录：还没整理的也不留。
+  Future<void> forgetStudyTalk(String characterId) {
+    _studyTimer?.cancel();
+    return _saveStudyTalk(_studyTalk()..remove(characterId));
+  }
+
+  /// 清除她的长期记忆，连还没整理的陪学对话一起。
+  Future<void> clearMemory(String characterId) async {
+    await forgetStudyTalk(characterId);
+    await memory.clear(characterId);
+  }
+
+  Map<String, List<Message>> _studyTalk() {
+    final raw = storage.getSetting<dynamic>(_studyTalkKey);
+    final result = <String, List<Message>>{};
+    if (raw is! Map) return result;
+    for (final entry in raw.entries) {
+      final id = entry.key, list = entry.value;
+      if (id is! String || list is! List) continue;
+      result[id] = [
+        for (final item in list)
+          if (item is Map && item['text'] is String && item['ms'] is int)
+            Message(
+              id: '${item['id']}',
+              characterId: id,
+              role: item['user'] == true ? 'user' : 'assistant',
+              content: item['text'] as String,
+              timestamp: DateTime.fromMillisecondsSinceEpoch(item['ms'] as int),
+            ),
+      ];
+    }
+    return result;
+  }
+
+  Future<void> _saveStudyTalk(Map<String, List<Message>> talk) =>
+      storage.setSetting(_studyTalkKey, {
+        for (final entry in talk.entries)
+          if (entry.value.isNotEmpty)
+            entry.key: [
+              for (final m in entry.value)
+                {
+                  'id': m.id,
+                  'user': m.isUser,
+                  'text': m.content,
+                  'ms': m.timestamp.millisecondsSinceEpoch,
+                },
+            ],
+      });
+
   /// 聊完一轮：按你这句话和她回复的表情改她的心情、涨亲密度。
   Future<void> _moodAfterReply(String characterId, List<Message> history) async {
     try {
@@ -2244,6 +2396,7 @@ class CompanionController extends ChangeNotifier {
     _gameStateTimer?.cancel();
     _overheardTimer?.cancel();
     _petSizeTimer?.cancel();
+    _studyTimer?.cancel();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }

@@ -52,6 +52,8 @@ class _TestHost implements CompanionHost {
   void interruptSpeech() {}
   @override
   void showCompanionNotice(String message) => notices.add(message);
+  @override
+  void sayAside(String line) {}
 }
 
 void main() {

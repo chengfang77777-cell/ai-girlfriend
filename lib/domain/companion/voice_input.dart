@@ -141,6 +141,18 @@ enum VoiceInputState {
   transcribing,
 }
 
+/// 你按着键说的这句话出了什么岔子。
+enum VoiceProblem {
+  /// 录到的全是静音：耳机静音了、没开机，或者选错了麦克风
+  silent,
+
+  /// 麦克风打不开
+  noMic,
+
+  /// 有声音，识别服务出错
+  failed,
+}
+
 /// 只是“嗯”“好的”“哈哈”这类应声，没有要她回应的内容。
 ///
 /// 她正在说话或正在准备回复时，这样的话不发出去（发出去她会停下来回应你一声“嗯”）；
@@ -225,6 +237,7 @@ class VoiceInput {
     required this.onText,
     this.onState,
     this.onError,
+    this.onProblem,
     this.onSpeechStart,
     this.isSpeaking,
     this.isBusy,
@@ -247,6 +260,9 @@ class VoiceInput {
   /// 状态变化，或者边说边出的文字有更新
   final void Function(VoiceInputState state)? onState;
   final void Function(String message)? onError;
+
+  /// 按键说的话没成。[onError] 只在窗口里提示，窗口藏着时看不到，要靠这个让她开口说。
+  final void Function(VoiceProblem problem)? onProblem;
 
   /// 该让她停下来听你说了：按下说话键、她闲着时你一开口、
   /// 或者她正在说话时你连续说满 [bargeInMs]。
@@ -287,11 +303,20 @@ class VoiceInput {
   /// 开放麦此刻能不能听：她自己在外放说话时要捂住耳朵，否则会听见自己
   final bool Function()? canListen;
 
-  /// 诊断日志（每句话的时长、音量、识别耗时、怎么处理的）
+  /// 诊断日志（每句话的时长、音量、识别耗时、怎么处理的）。只记字数，不记说了什么
   final void Function(String line)? onLog;
 
   final EnergyVad _vad;
   StreamSubscription<Uint8List>? _subscription;
+
+  /// 用哪个麦克风，空串是系统默认的
+  String _device = '';
+
+  /// 设置里正在试麦克风：收到的声音只用来显示音量，不当作在说话
+  void Function(double rms)? _testing;
+
+  /// 一整句里最响的 0.1 秒都不到这个音量：不是说得轻，是麦克风根本没在收音
+  static const silentRms = 15.0;
   bool _micOn = false;
   bool _openMic = false;
 
@@ -365,13 +390,38 @@ class VoiceInput {
   Future<bool> _ensureMic() async {
     if (_micOn) return true;
     _subscription ??= bridge.micChunks.listen(_onChunk);
-    _micOn = await bridge.micStart();
-    if (!_micOn) onError?.call('打不开麦克风，请检查系统的麦克风权限和默认录音设备');
+    _micOn = await bridge.micStart(device: _device);
+    if (!_micOn) onError?.call('打不开麦克风，请检查系统的麦克风权限和录音设备');
     return _micOn;
   }
 
+  /// 换一个麦克风；正开着的话当场换过去。
+  Future<void> setDevice(String id) async {
+    if (id == _device) return;
+    _device = id;
+    if (!_micOn) return;
+    await bridge.micStop();
+    _micOn = await bridge.micStart(device: id);
+  }
+
+  /// 试麦克风：每 0.1 秒报一次音量。打不开返回 false。
+  Future<bool> startTest(void Function(double rms) onLevel) async {
+    _testing = onLevel;
+    _vad.reset();
+    _cancelCurrent('在设置里测试麦克风');
+    if (await _ensureMic()) return true;
+    _testing = null;
+    return false;
+  }
+
+  Future<void> stopTest() async {
+    if (_testing == null) return;
+    _testing = null;
+    await _releaseMicIfIdle();
+  }
+
   Future<void> _releaseMicIfIdle() async {
-    if (_openMic || _push != null || !_micOn) return;
+    if (_openMic || _push != null || _testing != null || !_micOn) return;
     _micOn = false;
     await bridge.micStop();
   }
@@ -422,7 +472,10 @@ class VoiceInput {
       onError?.call('语音输入需要先在设置的「语音输入」里填好密钥');
       return;
     }
-    if (!await _ensureMic()) return;
+    if (!await _ensureMic()) {
+      onProblem?.call(VoiceProblem.noMic);
+      return;
+    }
     // 开放麦正录着的半句并进按键这句里，不单独发
     _cancelCurrent('按下了说话键');
     _vad.reset();
@@ -449,12 +502,25 @@ class VoiceInput {
     final utterance = _push;
     if (utterance == null) return;
     _push = null;
-    if (utterance.bytes >= _minPushBytes) _hint(utterance);
+    final silent =
+        utterance.peakRms < silentRms && utterance.bytes >= 16000;
+    if (utterance.bytes >= _minPushBytes && !silent) _hint(utterance);
     await _releaseMicIfIdle();
     if (utterance.bytes < _minPushBytes) {
       utterance.session.cancel();
       _log('按键太短（${utterance.bytes ~/ 32} 毫秒），不发');
       _syncState();
+      return;
+    }
+    if (silent) {
+      // 没有声音就不用等识别了，马上告诉你
+      utterance.session.cancel();
+      _partial = '';
+      _log('麦克风没有声音（${utterance.bytes ~/ 32} 毫秒，'
+          '峰值音量 ${utterance.peakRms.round()}），不发');
+      _syncState();
+      onError?.call('没有收到麦克风的声音。请检查耳机的静音开关，或在设置的「声音」里更换并测试麦克风');
+      onProblem?.call(VoiceProblem.silent);
       return;
     }
     await _finish(utterance);
@@ -473,7 +539,7 @@ class VoiceInput {
       return;
     }
     utterance.bargedIn = true;
-    _log('听出你在说「$text」，打断她');
+    _log('听出你在说话（${_plainLength(text)} 个字），打断她');
     onSpeechStart?.call();
   }
 
@@ -508,6 +574,8 @@ class VoiceInput {
   }
 
   void _onChunk(Uint8List chunk) {
+    final testing = _testing;
+    if (testing != null) return testing(pcm16Rms(chunk));
     _micMs += chunk.length ~/ 32; // 16 kHz、16 位单声道：每毫秒 32 字节
     if (_audible || _busy) _herActiveAtMs = _micMs;
     final push = _push;
@@ -638,12 +706,6 @@ class VoiceInput {
       final latency = utterance.clock.elapsedMilliseconds - endedAt;
       if (text.isEmpty) {
         _log('识别为空（$audio，用时 $latency 毫秒）');
-        if (utterance.push &&
-            utterance.peakRms < 15 &&
-            utterance.bytes >= 16000) {
-          onError?.call(
-              '没收到麦克风声音（峰值音量 ${utterance.peakRms.round()}），请检查耳机静音开关或 Windows 默认录音设备');
-        }
         return;
       }
       final String decision;
@@ -667,14 +729,17 @@ class VoiceInput {
         decision = '发出';
         _send(text);
       }
-      _log('识别「$text」（$audio，说完后 $latency 毫秒出结果）→ $decision');
+      _log('识别出 ${_plainLength(text)} 个字'
+          '（$audio，说完后 $latency 毫秒出结果）→ $decision');
     } on AsrException catch (error) {
       _log('识别失败：${error.message}（$audio）');
       onError?.call(error.message);
+      if (utterance.push) onProblem?.call(VoiceProblem.failed);
     } catch (error) {
       debugPrint('[VoiceInput] transcribe failed: $error');
       _log('识别失败：$error');
       onError?.call('语音识别失败，请再说一次');
+      if (utterance.push) onProblem?.call(VoiceProblem.failed);
     } finally {
       _pending--;
       if (!identical(_push, utterance) && !identical(_current, utterance)) {
@@ -695,7 +760,7 @@ class VoiceInput {
     if (_deferred.isEmpty || _audible || _busy || _vad.speaking) return;
     final text = _deferred.join(' ');
     _deferred.clear();
-    _log('她说完了，补发「$text」');
+    _log('她说完了，补发刚才那句（${_plainLength(text)} 个字）');
     _send(text);
   }
 

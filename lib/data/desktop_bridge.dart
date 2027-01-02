@@ -122,6 +122,30 @@ typedef WindowRect = ({int x, int y, int width, int height, bool visible});
 
 /// 桌面陪伴用到的系统能力。Windows 上由 runner 里的 `DesktopBridge` 实现，
 /// 其余平台与单元测试使用 [NoopDesktopBridge]。
+/// 一个录音设备。
+class MicDevice {
+  const MicDevice({
+    required this.id,
+    required this.name,
+    this.isDefault = false,
+    this.muted = false,
+    this.volume = 1,
+  });
+
+  /// Windows 里的设备编号，拔插之后不变
+  final String id;
+  final String name;
+
+  /// Windows 的默认录音设备
+  final bool isDefault;
+
+  /// 在 Windows 声音设置里被静音了（耳机自己的静音开关读不到）
+  final bool muted;
+
+  /// Windows 里调的输入音量，0～1
+  final double volume;
+}
+
 abstract class DesktopBridge {
   bool get isSupported;
 
@@ -173,7 +197,11 @@ abstract class DesktopBridge {
   /// [virtualKey] 为 Windows 虚拟键码，0 表示关闭按键说话。
   Future<void> setPushToTalkKey(int virtualKey);
 
-  Future<bool> micStart();
+  /// 现在能用的录音设备。
+  Future<List<MicDevice>> micDevices();
+
+  /// [device] 是 [MicDevice.id]；空串、或者那个设备已经拔掉时用系统默认的。
+  Future<bool> micStart({String device = ''});
   Future<void> micStop();
   Future<void> quit();
 
@@ -282,7 +310,9 @@ class NoopDesktopBridge implements DesktopBridge {
   @override
   Future<void> setPushToTalkKey(int virtualKey) async {}
   @override
-  Future<bool> micStart() async => false;
+  Future<List<MicDevice>> micDevices() async => const [];
+  @override
+  Future<bool> micStart({String device = ''}) async => false;
   @override
   Future<void> micStop() async {}
   @override
@@ -550,7 +580,24 @@ class WindowsDesktopBridge implements DesktopBridge {
   }
 
   @override
-  Future<bool> micStart() async => await _invoke<bool>('micStart') ?? false;
+  Future<List<MicDevice>> micDevices() async {
+    final raw = await _invoke<List<Object?>>('micDevices') ?? const [];
+    return [
+      for (final item in raw)
+        if (item is Map && item['id'] is String)
+          MicDevice(
+            id: item['id'] as String,
+            name: (item['name'] as String?) ?? '',
+            isDefault: item['isDefault'] == true,
+            muted: item['muted'] == true,
+            volume: (item['volume'] as num?)?.toDouble() ?? 1,
+          ),
+    ];
+  }
+
+  @override
+  Future<bool> micStart({String device = ''}) async =>
+      await _invoke<bool>('micStart', {'device': device}) ?? false;
 
   @override
   Future<void> micStop() async {

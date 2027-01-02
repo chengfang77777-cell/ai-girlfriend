@@ -95,7 +95,7 @@ void main() {
       await pumpEventQueue();
 
       expect(errors, hasLength(1));
-      expect(errors.single, contains('没收到麦克风声音'));
+      expect(errors.single, contains('没有收到麦克风的声音'));
     });
   });
 }

@@ -193,8 +193,13 @@ class FakeBridge extends NoopDesktopBridge {
   Future<void> setPushToTalkKey(int virtualKey) async =>
       pttKeys.add(virtualKey);
   @override
-  Future<bool> micStart() async {
+  Future<List<MicDevice>> micDevices() async => mics;
+  List<MicDevice> mics = const [];
+  final micsOpened = <String>[];
+  @override
+  Future<bool> micStart({String device = ''}) async {
     micStarts++;
+    micsOpened.add(device);
     return micAvailable;
   }
 

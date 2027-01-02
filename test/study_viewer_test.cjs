@@ -23,7 +23,7 @@ test('study focus suppresses interruptions; completion chimes and celebrates wit
 });
 test('a superseded body request does not start idle over its replacement',async()=>{
   let idle=0;
-  const c=vm.createContext({_roomActive:false,highFive:null,console:{log(){}},ACTION_MAP:{happy:{anim:'happy',emotion:'happy'}},
+  const c=vm.createContext({_roomActive:false,highFive:null,console:{log(){}},_inCharacter:n=>n, ACTION_MAP:{happy:{anim:'happy',emotion:'happy'}},
     EMOTION_EXPRESSIONS:{happy:{}},setEmotion(){},_isGreetingDone:true,_isInConversation:false,_seated:anim=>anim,
     stopIdleTimer(){},clearIdleCycleTimer(){},playAnimation:async()=>null,playIdleAnimation:()=>idle++});
   vm.runInContext(html.slice(html.indexOf('async function triggerAction('),html.indexOf('// 兼容旧入口')),c);

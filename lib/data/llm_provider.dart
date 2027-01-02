@@ -12,8 +12,19 @@ const arkOverdueMessage = '密钥没问题，但火山引擎的账户欠费了�
 /// 被拒绝、但不是密钥错的几种情况。
 const accountProblemMessages = [qwenFreeTierMessage, arkOverdueMessage];
 
+/// 百炼说的是不是“免费额度用完了”。同一件事它有两种写法：
+/// 错误码 `AllocationQuota.FreeTierOnly`，或者（2027-01-02 实测，兼容接口）
+/// 错误码 `insufficient_quota` + 说明 `Free quota exhausted…"use free tier only"…`。
+/// 错误码和说明都要传进来；光凭 `insufficient_quota` 分不清是不是欠费，所以不认它。
+bool isFreeTierExhausted(String text) {
+  final lower = text.toLowerCase();
+  return lower.contains('freetieronly') ||
+      lower.contains('free quota exhausted') ||
+      lower.contains('free tier only');
+}
+
 /// 服务端返回 401 / 403 时该怎么说：先看是不是账户的问题，都不是才说密钥不对。
-String authFailureMessage(String body) => body.contains('FreeTierOnly')
+String authFailureMessage(String body) => isFreeTierExhausted(body)
     ? qwenFreeTierMessage
     : body.contains('AccountOverdue')
         ? arkOverdueMessage

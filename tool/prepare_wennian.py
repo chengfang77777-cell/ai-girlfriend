@@ -2,7 +2,7 @@
 
     python tool/prepare_wennian.py <VRoid 导出的 wennian.vrm> assets/models/iyashi.vrm [头像.webp]
 
-奶茶色齐肩发配猫耳，浅粉针织开衫、奶白圆领内搭、燕麦色格裙、中筒袜。
+奶茶色齐肩发配猫耳，浅粉针织开衫、奶白底可可色条纹的圆领针织衫、燕麦色格裙、中筒袜。
 脸型、发型、体型在 VRoid 工程 wennian.vroid 里调，颜色和图案在这里改，改完重跑。
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).parent))
-from vroid_dress import Model, cable, canvas, chart, cuff, dye, enrich, fabric, feet, finish, folds, iris, outline, repaint, sheen, shrink, tuck, weave  # noqa: E402
+from vroid_dress import Model, cable, canvas, chart, cuff, dye, enrich, fabric, feet, finish, folds, iris, outline, parts, repaint, sheen, shrink, tuck, weave  # noqa: E402
 
 PINK, ROSE, CREAM, COCOA = (247, 201, 204), (232, 160, 168), (255, 247, 236), (150, 104, 82)
 
@@ -60,15 +60,23 @@ def coat(place: np.ndarray):
 
 
 def suit(place: np.ndarray):
-    """贴身的一层：圆领内搭、安全裤、中筒袜，其余地方透明露出皮肤"""
+    """贴身的一层：条纹圆领针织衫、安全裤、中筒袜，其余地方透明露出皮肤。
+    针织衫不能是一片奶白：夜里灯光一暖就和皮肤一个颜色，看着像没穿"""
     x, y, z = np.abs(place[..., 0]), place[..., 1], place[..., 2]
 
     def paint(blank: Image.Image) -> Image.Image:
         a = np.zeros((*x.shape, 3))
         a[:] = CREAM
-        ring = np.hypot(x, (z - .022) * 1.05) - .076  # 离脖子中轴多远：绕着脖子剪一圈就是圆领
+        ring = np.hypot(x, (z - .022) * 1.05) - .066  # 离脖子中轴多远：绕着脖子剪一圈就是圆领
         shirt = (y > .80) & ((ring > 0) | (y < 1.24)) & (x < .21)
-        a[shirt & (ring < .005) & (y > 1.24)] = ROSE
+        top = shirt & (y > .86)
+        a[top] = (250, 248, 246)
+        a[top & ((1.262 - y) % .0245 < .0095) & (y < 1.262)] = COCOA
+        turn = np.nan_to_num(np.arctan2(place[..., 0], -z + .02))
+        a[top] *= (.965 + .035 * np.cos(turn * 150))[top][:, None]
+        band = shirt & (ring < .0095) & (y > 1.20)  # 领口一圈罗纹
+        a[band] = COCOA
+        a[band] *= (.95 + .10 * np.cos(turn * 60))[band][:, None]
         socks = y < .425
         for low, high, color in ((.392, .400, COCOA), (.376, .384, COCOA)):
             a[(y > low) & (y < high)] = color
@@ -127,6 +135,16 @@ def main() -> None:
                        * np.clip((np.abs(p[:, 0]) - .02) / .04, 0, 1) * (np.abs(p[:, 0]) < .20))
     shrink(model, ("Onepiece_00",), .012, chest)
     shrink(model, ("Body_00_SKIN",), .018, chest)
+    # 胳膊往前抬（托腮、想事情）时，肩前和腋下的内搭会从开衫里顶出来：收一圈，开衫盖着、看不见的那几片去掉
+    shoulder = lambda p: (np.clip((np.abs(p[:, 0]) - .075) / .03, 0, 1) * np.clip((.25 - np.abs(p[:, 0])) / .04, 0, 1)  # noqa: E731
+                          * np.clip((p[:, 1] - 1.05) / .05, 0, 1))
+    shrink(model, ("Onepiece_00", "Body_00_SKIN"), .014, shoulder)
+    for name in ("Onepiece_00", "Body_00_SKIN"):
+        part = parts(model, name)[0]
+        place, faces = model.rows(part["attributes"]["POSITION"]), model.rows(part["indices"]).reshape(-1, 3)
+        x = np.abs(place[:, 0])
+        under = ((x > .105) & (x < .30) & (place[:, 1] > 1.05))[faces].all(1)
+        faces[under] = faces[under][:, :1]
     repaint(model, {
         "Onepiece_00": suit(chart(model, "Onepiece_00", 2048)), "Tops_01": coat(chart(model, "Tops_01", 2048)),
         "Bottoms_01": skirt, "Shoes_01": shoes, "HAIR": hair, "CatEar": ear,
@@ -135,7 +153,7 @@ def main() -> None:
     # 毛绒针织开衫：厚，褶子宽；内搭是棉的；格裙是斜纹呢；乐福鞋是皮的
     enrich(model, "Tops_01", cable(2048, 12, 10), folds(model, chart(model, "Tops_01", 2048), 1.4), tint=.03, fold=.06, relief=.42,
            soft=.5, shade=(.86, .76, .80))
-    enrich(model, "Onepiece_00", np.zeros((2048, 2048)), folds(model, chart(model, "Onepiece_00", 2048)) * .5, soft=.55, shade=(.86, .79, .78))
+    enrich(model, "Onepiece_00", np.zeros((2048, 2048)), folds(model, chart(model, "Onepiece_00", 2048)) * .15, soft=.55, shade=(.82, .78, .82))
     enrich(model, "Bottoms_01", weave(1024, "twill"), tint=.04, soft=.6, shade=(.80, .72, .72))
     fabric(model, "Shoes_01", None, sheen((255, 246, 234), (-.35, .6, .2, .15, .5), (.5, .35, .10, .30, .2)), soft=.6)
     outline(model, "HAIR", .06, (.36, .18, .15))

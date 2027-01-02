@@ -1,7 +1,7 @@
 class AppConstants {
   // App info
   static const String appName = 'AI 女友';
-  static const String appVersion = '4.21.2';
+  static const String appVersion = '4.22.0';
 
   // DeepSeek API configuration
   static const String deepseekBaseUrl = 'https://api.deepseek.com';

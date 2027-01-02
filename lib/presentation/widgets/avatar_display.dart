@@ -750,6 +750,7 @@ class _AvatarDisplayState extends State<AvatarDisplay>
         'eye-life.js',
         'presence.js',
         'scene-light.js',
+        'gpu-textures.js',
         'room-weather.js',
         'room-decor.js',
         'room-scene.js',

@@ -5,9 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme.dart';
+import '../../data/deepseek_api.dart';
 import '../../data/storage_service.dart';
 import '../../data/study_companion.dart';
 import '../../data/user_profile.dart';
+import '../../data/voice_log.dart';
+import '../../domain/ahead_reply.dart';
 import '../../domain/character_provider.dart';
 import '../../domain/companion/scene_tone.dart';
 import '../../domain/voice_provider.dart' show SpeechFeed;
@@ -19,6 +22,9 @@ import '../../models/message.dart';
 /// 主页把识别出的话交给陪学面板用：面板打开时登记 [send]，收起时清掉。
 class StudyPanelLink {
   Future<void> Function(String text)? send;
+
+  /// 你多半说完了、最终识别结果还没出来：先想着怎么回
+  void Function(String text)? prepare;
 
   /// 这一段还剩多少（`24:59`），桌宠小窗里显示；没在计时时为 null
   final clock = ValueNotifier<String?>(null);
@@ -39,6 +45,9 @@ class StudyPanel extends ConsumerStatefulWidget {
     this.link,
     this.onSpeechBegin,
     this.onReplyMeta,
+    this.background,
+    this.onTalked,
+    this.onCleared,
     this.mic,
   });
 
@@ -60,6 +69,16 @@ class StudyPanel extends ConsumerStatefulWidget {
 
   /// 表情和动作先于第一句话到达。给了它才会边写边显示，开始、休息、学完时也由她自己说一句。
   final void Function(String? emotion, String? action)? onReplyMeta;
+
+  /// 她平时记得的事、你的日程和课表，拼进陪学的提示词
+  final String Function(String characterId, String query)? background;
+
+  /// 聊完一轮：你说的和她回的
+  final Future<void> Function(Character character, Message said, Message reply)?
+      onTalked;
+
+  /// 清掉了这个角色的陪学记录
+  final Future<void> Function(String characterId)? onCleared;
   final Future<void> Function(
       String text, String emotion, bool celebrate, String action) onReply;
 
@@ -104,6 +123,12 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
   String _live = '';
   SpeechFeed? _feed;
 
+  /// 你话音刚落就开始想的那条；[after] 是当时对话的最后一条
+  ({AheadReply reply, String? after, DateTime at})? _ahead;
+
+  /// 正接着往下写的那条
+  AheadReply? _attached;
+
   /// 快学完时提前想好的那句：时间一到马上就能说
   String? _praise;
   bool _praiseAsked = false;
@@ -130,6 +155,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     }
     _completionDelivered = _session.phase == StudyPhase.completed;
     widget.link?.send = _sendVoice;
+    widget.link?.prepare = _prepare;
     _session.addListener(_onSessionChanged);
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_session.phase == StudyPhase.focusing && ++_ticksSinceSave >= 30) {
@@ -226,7 +252,7 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     if (_alive) unawaited(_deliver(line, 'neutral', false));
   }
 
-  String _situation() =>
+  String _situation([String query = '']) =>
       buildStudySystemPrompt(
         goal: _session.goal.isEmpty ? _goal.text.trim() : _session.goal,
         elapsedSeconds: _session.elapsed.inSeconds,
@@ -235,9 +261,61 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
           ? ''
           : '\n用户主动留下的下次继续提示：${_nextStep.text.trim()}') +
       _aboutUser() +
+      _background(query) +
       (_character == null
           ? ''
           : '\n\n${SceneTone.describe(_character!.id, TalkScene.study)}');
+
+  String _background(String query) {
+    final known = widget.background?.call(_character?.id ?? '', query) ?? '';
+    return known.isEmpty ? '' : '\n\n$known';
+  }
+
+  /// 带给模型的最近几句
+  List<Message> get _recent =>
+      _history.skip(_history.length > 12 ? _history.length - 12 : 0).toList();
+
+  /// 你话音刚落：先想着。你又往下说了会带着新的文字再来一次。
+  void _prepare(String text) {
+    final api = ref.read(llmApiProvider), character = _character;
+    if (!_alive || _closing || api == null || character == null) return;
+    if (_ahead?.reply.matches(text) ?? false) return;
+    _dropAhead();
+    final history = _recent, situation = _situation(text);
+    _ahead = (
+      reply: AheadReply(text)
+        ..start((onDelta, onMeta, token) => api.sendMessage(
+              character: character,
+              history: history,
+              userMessage: text,
+              additionalSystemPrompt: situation,
+              onReplyDelta: onDelta,
+              onMeta: onMeta,
+              cancelToken: token,
+            )),
+      after: _history.lastOrNull?.id,
+      at: DateTime.now(),
+    );
+  }
+
+  void _dropAhead() {
+    _ahead?.reply.cancel();
+    _ahead = null;
+  }
+
+  /// 说的就是先想着的那句、这中间也没聊别的，就接着用。
+  AheadReply? _takeAhead(String text) {
+    final ahead = _ahead;
+    if (ahead != null &&
+        ahead.reply.matches(text) &&
+        ahead.after == _history.lastOrNull?.id &&
+        DateTime.now().difference(ahead.at) < const Duration(seconds: 8)) {
+      _ahead = null;
+      return ahead.reply;
+    }
+    _dropAhead();
+    return null;
+  }
 
   /// 你说的话：她还在想上一句就先放下，听你这句。
   Future<void> _sendVoice(String text) async {
@@ -296,6 +374,8 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
 
   void _cancelReply() {
     _generation++;
+    _attached?.cancel();
+    _attached = null;
     _feed?.cancel();
     _feed = null;
     _live = '';
@@ -372,10 +452,12 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
       _draftFocus.requestFocus();
       return;
     }
-    final previous = retry
-        ? List<Message>.of(_failedHistory ?? [])
-        : List<Message>.of(
-            _history.skip(_history.length > 12 ? _history.length - 12 : 0));
+    final previous =
+        retry ? List<Message>.of(_failedHistory ?? []) : _recent;
+    final ahead = _takeAhead(text);
+    final watch = Stopwatch()..start();
+    VoiceLog.write('[陪学] 发出：${text.length} 个字'
+        '${ahead == null ? '' : '，话音刚落时就开始想了'}');
     final token = ++_generation;
     widget.onMessageStart?.call();
     setState(() {
@@ -395,27 +477,45 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
       if (api == null || character == null) {
         throw StateError('missing configuration');
       }
-      final response = await api.sendMessage(
-        character: character,
-        history: previous,
-        userMessage: text,
-        additionalSystemPrompt: _situation(),
-        onReplyDelta: !_alive
-            ? null
-            : (delta) {
-                if (!mounted || _closing || token != _generation) return;
-                feed?.add(delta);
-                setState(() => _live += delta);
-                _scrollToLatest();
-              },
-        onMeta: !_alive
-            ? null
-            : (emotion, action) {
-                if (!mounted || _closing || token != _generation) return;
-                feed?.emotion = emotion;
-                widget.onReplyMeta?.call(emotion, action);
-              },
-      );
+      void onDelta(String delta) {
+        if (!mounted || _closing || token != _generation) return;
+        if (_live.isEmpty) {
+          VoiceLog.write('[陪学] 语言模型首字 +${watch.elapsedMilliseconds}ms');
+        }
+        feed?.add(delta);
+        setState(() => _live += delta);
+        _scrollToLatest();
+      }
+
+      void onMeta(String? emotion, String? action) {
+        if (!mounted || _closing || token != _generation) return;
+        feed?.emotion = emotion;
+        widget.onReplyMeta?.call(emotion, action);
+      }
+
+      Map<String, String>? early;
+      if (ahead != null) {
+        _attached = ahead;
+        try {
+          early = await ahead.attach(onDelta: onDelta, onMeta: onMeta);
+        } on CancelledException {
+          return;
+        } catch (_) {
+          // 一个字都没写出来就断了：当没提前想过，重新问
+          if (_live.isNotEmpty || token != _generation) rethrow;
+        }
+        if (!mounted || _closing || token != _generation) return;
+        _attached = null;
+      }
+      final response = early ??
+          await api.sendMessage(
+            character: character,
+            history: previous,
+            userMessage: text,
+            additionalSystemPrompt: _situation(text),
+            onReplyDelta: _alive ? onDelta : null,
+            onMeta: _alive ? onMeta : null,
+          );
       if (!mounted || _closing || token != _generation) return;
       final reply = response['reply']?.trim() ?? '';
       if (reply.isEmpty) throw StateError('empty reply');
@@ -430,6 +530,11 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
         _history.add(
             _message('assistant', reply, emotion: emotion, action: action));
       });
+      unawaited(widget.onTalked
+          ?.call(character, _message('user', text), _history.last)
+          .catchError((Object error) {
+        debugPrint('[Study] not remembered: $error');
+      }));
       _scrollToLatest();
       _feed = null;
       if (spoken) {
@@ -480,7 +585,8 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
         context: context,
         builder: (context) => AlertDialog(
               title: const Text('清除本次陪学记录？'),
-              content: const Text('学习目标、计时、续学备注和本次对话都会清除。'),
+              content: const Text('学习目标、计时、续学备注和本次对话都会清除。\n'
+                  '已经整理进长期记忆的内容不受影响，可在「记忆管理」中删除。'),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(context, false),
@@ -501,6 +607,8 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     _draft.clear();
     _history.clear();
     widget.onQuietChanged(false);
+    final cleared = _character?.id;
+    if (cleared != null) await widget.onCleared?.call(cleared);
     await _persist(clear: true);
     if (mounted) setState(() {});
   }
@@ -510,6 +618,9 @@ class _StudyPanelState extends ConsumerState<StudyPanel> {
     _closing = true;
     _generation++;
     widget.link?.send = null;
+    widget.link?.prepare = null;
+    _ahead?.reply.cancel();
+    _attached?.cancel();
     widget.link?.clock.value = null;
     _ticker?.cancel();
     _session.removeListener(_onSessionChanged);

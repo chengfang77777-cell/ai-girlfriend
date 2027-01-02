@@ -6,7 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
-import 'llm_provider.dart' show qwenFreeTierMessage;
+import 'llm_provider.dart' show isFreeTierExhausted, qwenFreeTierMessage;
 import 'mimo_asr.dart';
 import 'qwen_tts.dart' show WebSocketConnector;
 import 'speech_recognizer.dart';
@@ -232,7 +232,8 @@ class _QwenAsrSession implements RecognitionSession {
       case 'task-failed':
         debugPrint('[QwenAsr] task failed: ${header['error_code']} '
             '${header['error_message']}');
-        _fail(AsrException('${header['error_code']}'.contains('FreeTierOnly')
+        _fail(AsrException(isFreeTierExhausted(
+                '${header['error_code']} ${header['error_message']}')
             ? qwenFreeTierMessage
             : '语音识别服务返回错误（${header['error_code']}）'));
     }

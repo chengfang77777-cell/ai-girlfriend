@@ -28,6 +28,17 @@ def bez(t, keys):
         if tt <= keys[i + 1][0]:
             p1, p2 = keys[i][1], keys[i + 1][1]; p0 = keys[i - 1][1] if i else p1; p3 = keys[i + 2][1] if i + 2 < len(keys) else p2; u = (tt - keys[i][0]) / (keys[i + 1][0] - keys[i][0])
             return .5 * ((2 * p1) + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (3 * p1 - p0 - 3 * p2 + p3) * u ** 3)
+def flow(t, keys, sg=.035):
+    '''keys=[(时间,值)]：一口气经过所有关键点，中间不停也不冲过头，只在首尾和来回折返的地方慢下来。
+    track 是每到一个关键点就停一下，用来写“停住”；连贯的一个动作用这个'''
+    T = [k[0] for k in keys]; Y_ = [k[1] for k in keys]; h = [b - a for a, b in zip(T, T[1:])]; d = [(b - a) / c for a, b, c in zip(Y_, Y_[1:], h)]
+    m = [0.] + [0. if a * b <= 0 else (2 * h1 + h0 + h1 + 2 * h0) / ((2 * h1 + h0) / a + (h1 + 2 * h0) / b) for a, b, h0, h1 in zip(d, d[1:], h, h[1:])] + [0.]
+    def at(x):
+        if x <= T[0]: return Y_[0]
+        if x >= T[-1]: return Y_[-1]
+        i = next(j for j in range(len(h)) if x <= T[j + 1]); u = (x - T[i]) / h[i]
+        return (1 + 2 * u) * (1 - u) ** 2 * Y_[i] + u * (1 - u) ** 2 * h[i] * m[i] + u * u * (3 - 2 * u) * Y_[i + 1] + u * u * (u - 1) * h[i] * m[i + 1]
+    return sum(w * at(t + o * sg) for o, w in ((-2, .06), (-1, .24), (0, .40), (1, .24), (2, .06)))
 def nlerp(a, b, k): return a.lerp(b, k).normalized() if a.dot(b) > -.98 else a.slerp(b, k)
 def TH(rad, pal, mcp=16., ip=12., phi=-15.):
     """拇指按关节摆：rad 往旁边张开、pal 往掌心前方抬起、mcp/ip 两节弯多少、phi 弯的时候往哪边收（负=顺着手掌，正=对着别的手指）。单位度。

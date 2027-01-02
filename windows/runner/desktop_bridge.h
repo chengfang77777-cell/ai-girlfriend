@@ -143,7 +143,10 @@ class DesktopBridge {
   void SetPushToTalkKey(int virtual_key);
   void PollPushToTalkKey();
 
-  bool MicStart();
+  // Recording devices: id, name, isDefault, muted, volume.
+  flutter::EncodableList MicDevices();
+  // [device] is an id from MicDevices; empty or unplugged means the default.
+  bool MicStart(const std::wstring& device);
   void MicStop();
   void OnMicData(WAVEHDR* header);
 

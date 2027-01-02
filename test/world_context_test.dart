@@ -67,7 +67,7 @@ void main() {
       // 写入上下文句子同时包含节日与天气
       expect(
         WorldContext.buildContextLine(storage, now: now),
-        '今天是中秋节；北京当前多云 18°C。',
+        '今天是中秋节；今天是中秋节假期（9月25日到9月27日）；北京当前多云 18°C。',
       );
 
       // 离线 / HTTP 错误静默返回 null 不抛异常

@@ -175,7 +175,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
       ),
     );
     if (confirmed != true) return;
-    await _memory.clear(characterId);
+    await ref.read(companionControllerProvider).clearMemory(characterId);
     if (mounted) setState(() {});
     _notice('已清除$name的长期记忆');
   }

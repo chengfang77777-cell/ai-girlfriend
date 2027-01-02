@@ -19,8 +19,7 @@ def bleed(im, used, reach=12):
     k = ~core & np.where(used, d <= ERODE * 1.5 + .1, d <= reach); a[k] = a[y[k], x[k]]; return Image.fromarray(a)
 ERODE = 2; PNG = {os.path.basename(f)[:-4]: f for f in glob.glob(B + '/*.png')}; USED = islands({n.rsplit('_', 1)[0]: Image.open(f).size for n, f in PNG.items()})
 for n, f in PNG.items(): bleed(Image.open(f), USED[n.rsplit('_', 1)[0]]).save(f'{D}/{n}.webp', quality=Q, method=5)
-SKY = 'sky' if ID == 'suwan' else f'sky_{ID}'
-for m in ('day', 'dusk', 'night', 'late'): Image.open(f'{H}/art/{SKY}_{"night" if m == "late" else m}.png').save(f'{D}/sky_{m}.webp', quality=88, method=5)
+# 窗外图 sky_*.webp 不在这里收：由 outside.py + outside_post.py 出。sky_rooms.py / sky_suwan.py 那几张只在烘焙时当窗外的光
 for a, b in ((B + '/room.glb', 'room.glb'), (B + '/scene.json', 'scene.json'), (M_ + f'/room_{ID}_motion.json', 'motion.json')):
     if os.path.exists(a): shutil.copy(a, f'{D}/{b}')
 for f in glob.glob(M_ + '/sit_*.vrma'): shutil.copy(f, D)

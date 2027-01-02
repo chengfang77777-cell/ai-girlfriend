@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -6,7 +7,8 @@ import 'package:flutter/foundation.dart';
 /// 怎么处理的，她什么时候开始出声……出了“没听见”“很慢”这类问题时看它。
 ///
 /// 写在“文档/ai_girlfriend_logs/voice.log”，超过 1 MB 时把旧的改名为 voice.1.log
-/// （只留一份旧的）。不记录任何密钥。没有调用 [init]（单元测试）时只走 debugPrint。
+/// （只留一份旧的）。不记录任何密钥，
+/// 也不记录你说了什么：聊天记录是加密存的，日志是明文，只写字数。没有调用 [init]（单元测试）时只走 debugPrint。
 class VoiceLog {
   VoiceLog._();
 
@@ -22,12 +24,44 @@ class VoiceLog {
       final dir = Directory('$documentsPath${Platform.pathSeparator}ai_girlfriend_logs');
       if (!await dir.exists()) await dir.create(recursive: true);
       final file = File('${dir.path}${Platform.pathSeparator}voice.log');
+      for (final old in [
+        file,
+        File('${dir.path}${Platform.pathSeparator}voice.1.log'),
+      ]) {
+        await _scrub(old);
+      }
       _written = await file.exists() ? await file.length() : 0;
       _file = file;
       write('---- 启动 ----');
     } catch (error) {
       debugPrint('[VoiceLog] unavailable: $error');
       _file = null;
+    }
+  }
+
+  /// 4.21.3 以前会把你说的话写进日志：把那些原话去掉，别的留着。
+  @visibleForTesting
+  static String withoutWords(String text) {
+    String count(Match m) => '（${m[2]!.length} 个字）';
+    return text
+        .replaceAllMapped(RegExp(r'(识别|听出你在说|补发)「([^\n]*?)」(?=（|，打断她|$)', multiLine: true),
+            (m) => '${m[1]}${count(m)}')
+        .replaceAllMapped(
+            RegExp(r'(\[回复\] 发出：)(?!（?\d+ 个字）?$)([^\n]*)$', multiLine: true),
+            (m) => '${m[1]}${count(m)}')
+        .replaceAllMapped(RegExp(r'(\[提醒\] 课表)：([^\n]*)$', multiLine: true),
+            (m) => '${m[1]}或作业');
+  }
+
+  static Future<void> _scrub(File file) async {
+    try {
+      if (!await file.exists()) return;
+      final text =
+          utf8.decode(await file.readAsBytes(), allowMalformed: true);
+      final clean = withoutWords(text);
+      if (clean != text) await file.writeAsString(clean, flush: true);
+    } catch (error) {
+      debugPrint('[VoiceLog] scrub failed: $error');
     }
   }
 

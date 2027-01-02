@@ -2,6 +2,12 @@
 
 #include <dwmapi.h>
 #include <objidl.h>
+#include <endpointvolume.h>
+#include <mmdeviceapi.h>
+// Needs the property key macros that mmdeviceapi.h brings in.
+#include <functiondiscoverykeys_devpkey.h>
+#include <mmddk.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
@@ -564,8 +570,11 @@ void DesktopBridge::HandleMethodCall(
   } else if (method == "setPushToTalkKey") {
     SetPushToTalkKey(GetInt(args, "key", 0));
     result->Success(EncodableValue(true));
+  } else if (method == "micDevices") {
+    result->Success(EncodableValue(MicDevices()));
   } else if (method == "micStart") {
-    result->Success(EncodableValue(MicStart()));
+    result->Success(EncodableValue(
+        MicStart(Utf16FromUtf8(GetString(args, "device")))));
   } else if (method == "micStop") {
     MicStop();
     result->Success(EncodableValue(true));
@@ -1667,7 +1676,88 @@ void DesktopBridge::PollPushToTalkKey() {
   }
 }
 
-bool DesktopBridge::MicStart() {
+namespace {
+
+// The endpoint id behind a waveIn index. Indexes move when a device is plugged
+// in or out, the id does not.
+std::wstring WaveInEndpointId(UINT index) {
+  const auto handle = reinterpret_cast<HWAVEIN>(static_cast<UINT_PTR>(index));
+  size_t bytes = 0;
+  if (waveInMessage(handle, DRV_QUERYFUNCTIONINSTANCEIDSIZE,
+                    reinterpret_cast<DWORD_PTR>(&bytes),
+                    0) != MMSYSERR_NOERROR ||
+      bytes < sizeof(wchar_t)) {
+    return std::wstring();
+  }
+  std::wstring id(bytes / sizeof(wchar_t), L'\0');
+  if (waveInMessage(handle, DRV_QUERYFUNCTIONINSTANCEID,
+                    reinterpret_cast<DWORD_PTR>(id.data()),
+                    bytes) != MMSYSERR_NOERROR) {
+    return std::wstring();
+  }
+  id.resize(wcslen(id.c_str()));
+  return id;
+}
+
+}  // namespace
+
+EncodableList DesktopBridge::MicDevices() {
+  EncodableList devices;
+  Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
+                              CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) {
+    return devices;
+  }
+  std::wstring default_id;
+  Microsoft::WRL::ComPtr<IMMDevice> preferred;
+  if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole,
+                                                    &preferred))) {
+    wchar_t* id = nullptr;
+    if (SUCCEEDED(preferred->GetId(&id))) {
+      default_id = id;
+      CoTaskMemFree(id);
+    }
+  }
+  const UINT count = waveInGetNumDevs();
+  for (UINT i = 0; i < count; ++i) {
+    const std::wstring id = WaveInEndpointId(i);
+    Microsoft::WRL::ComPtr<IMMDevice> device;
+    if (id.empty() || FAILED(enumerator->GetDevice(id.c_str(), &device))) {
+      continue;
+    }
+    std::wstring name;
+    Microsoft::WRL::ComPtr<IPropertyStore> properties;
+    if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties))) {
+      PROPVARIANT value;
+      PropVariantInit(&value);
+      if (SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName, &value)) &&
+          value.vt == VT_LPWSTR && value.pwszVal) {
+        name = value.pwszVal;
+      }
+      PropVariantClear(&value);
+    }
+    BOOL muted = FALSE;
+    float volume = 1.0f;
+    Microsoft::WRL::ComPtr<IAudioEndpointVolume> endpoint;
+    if (SUCCEEDED(device->Activate(
+            __uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+            reinterpret_cast<void**>(endpoint.GetAddressOf())))) {
+      endpoint->GetMute(&muted);
+      endpoint->GetMasterVolumeLevelScalar(&volume);
+    }
+    EncodableMap entry;
+    entry[EncodableValue("id")] = EncodableValue(Utf8FromUtf16(id.c_str()));
+    entry[EncodableValue("name")] = EncodableValue(Utf8FromUtf16(name.c_str()));
+    entry[EncodableValue("isDefault")] = EncodableValue(id == default_id);
+    entry[EncodableValue("muted")] = EncodableValue(muted != FALSE);
+    entry[EncodableValue("volume")] =
+        EncodableValue(static_cast<double>(volume));
+    devices.push_back(EncodableValue(std::move(entry)));
+  }
+  return devices;
+}
+
+bool DesktopBridge::MicStart(const std::wstring& device) {
   if (wave_in_) {
     return true;
   }
@@ -1678,9 +1768,23 @@ bool DesktopBridge::MicStart() {
   format.wBitsPerSample = 16;
   format.nBlockAlign = 2;
   format.nAvgBytesPerSec = 32000;
-  if (waveInOpen(&wave_in_, WAVE_MAPPER, &format,
-                 reinterpret_cast<DWORD_PTR>(window_), 0,
-                 CALLBACK_WINDOW) != MMSYSERR_NOERROR) {
+  UINT index = WAVE_MAPPER;
+  if (!device.empty()) {
+    const UINT count = waveInGetNumDevs();
+    for (UINT i = 0; i < count; ++i) {
+      if (WaveInEndpointId(i) == device) {
+        index = i;
+        break;
+      }
+    }
+  }
+  const auto open = [&](UINT target) {
+    return waveInOpen(&wave_in_, target, &format,
+                      reinterpret_cast<DWORD_PTR>(window_), 0,
+                      CALLBACK_WINDOW) == MMSYSERR_NOERROR;
+  };
+  // The chosen one is there but will not open: better the default than nothing.
+  if (!open(index) && (index == WAVE_MAPPER || !open(WAVE_MAPPER))) {
     wave_in_ = nullptr;
     return false;
   }

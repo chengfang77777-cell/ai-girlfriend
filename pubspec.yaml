@@ -1,7 +1,7 @@
 name: ai_girlfriend
 description: AI 女友 - Windows 桌面 3D 角色陪伴应用
 publish_to: 'none'
-version: 4.21.2+43
+version: 4.22.0+45
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -60,6 +60,7 @@ flutter:
     - assets/web/js/eye-life.js
     - assets/web/js/presence.js
     - assets/web/js/scene-light.js
+    - assets/web/js/gpu-textures.js
     - assets/web/js/room-weather.js
     - assets/web/js/room-decor.js
     - assets/web/js/room-scene.js

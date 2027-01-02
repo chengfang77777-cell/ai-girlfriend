@@ -130,6 +130,23 @@ GLASSES, FRAME = ("Accessory_GlassesHiFrame", "Accessory_GlassesHiLens"), (228, 
 PUSH, SIZE, REST = 40, 1.10, -.084  # 往上推多少度，放大多少，镜片下沿停在头顶前后哪个位置
 
 
+def nails(skin: Image.Image) -> Image.Image:
+    """粉色甲油。手指甲在皮肤贴图上自成一列（右手是镜像的），原来是灰蓝底加小花；脚趾甲是旁边橙色那列，不动"""
+    image = np.asarray(skin.convert("RGBA")).astype(float)
+    k = image.shape[0] / 2048
+    y, x = (np.mgrid[0:image.shape[0], 0:image.shape[1]] + .5) / k
+    u = np.minimum(x, 2048 - x)                       # 左右手合到一边算
+    on = (u > 639) & (u < 704) & (y > 1612) & (y < 2045) & (image[..., 3] > 0)
+    paint = np.ones(image.shape[:2] + (3,)) * (244, 132, 172)
+    for middle in (1683, 1767, 1849, 1932, 2017):     # 五片指甲的正面：中间亮一点，靠一侧一道柔和的反光
+        face = np.exp(-(((u - 671) / 24) ** 4 + ((y - middle) / 17) ** 4))[..., None]
+        gloss = np.exp(-(((u - 672) / 15) ** 4 + ((y - middle + 6) / 3.2) ** 2))[..., None]
+        paint += face * np.array((8., 16., 12.))
+        paint += gloss * .75 * ((255, 232, 240) - paint)
+    image[..., :3] = np.where(on[..., None], paint.clip(0, 255), image[..., :3])
+    return Image.fromarray(image.astype(np.uint8), "RGBA")
+
+
 def sunglasses(model: Model) -> None:
     """太阳镜：把戴在眼睛上的眼镜推到头顶，镜片下沿搁在头发上，镜腿往后插进头发"""
     gltf = model.gltf
@@ -179,7 +196,8 @@ def sunglasses(model: Model) -> None:
 def main() -> None:
     model = Model(Path(sys.argv[1]))
     cuff(model, "N00_005_01_Tops", .026, .034, .075, .040)
-    repaint(model, {"N00_005_01_Tops": hoodie, "N00_001_03_Bottoms": skirt, "N00_004_01_Shoes": shoes, "Onepiece_00_CLOTH": socks})
+    repaint(model, {"N00_005_01_Tops": hoodie, "N00_001_03_Bottoms": skirt, "N00_004_01_Shoes": shoes, "Onepiece_00_CLOTH": socks,
+                    "Body_00_SKIN": nails})
     # 加绒卫衣：厚，褶子宽；裙子是斜纹料；鞋是皮面的
     enrich(model, "N00_005_01_Tops", weave(2048, "fleece"), folds(model, chart(model, "N00_005_01_Tops", 2048), 1.35),
            tint=.02, fold=.06, soft=.55, shade=(.83, .77, .80))

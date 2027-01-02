@@ -9,7 +9,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/character.dart';
 import 'doubao_tts.dart' show DoubaoSpeechSession;
-import 'llm_provider.dart' show qwenFreeTierMessage;
+import 'llm_provider.dart' show isFreeTierExhausted, qwenFreeTierMessage;
 import 'qwen_tts.dart';
 import 'storage_service.dart';
 import 'voice_profiles.dart';
@@ -667,7 +667,7 @@ class QwenRealtimeTts implements SpeechEngine {
   static String _messageOf(Object? error) {
     final text = '$error';
     debugPrint('QwenRealtimeTts: $text');
-    if (text.contains('FreeTierOnly')) return qwenFreeTierMessage;
+    if (isFreeTierExhausted(text)) return qwenFreeTierMessage;
     if (text.toLowerCase().contains('voice')) {
       return '这个音色暂时用不了，请在设置里重新生成音色';
     }

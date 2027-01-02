@@ -747,8 +747,8 @@ class _TimetablePageState extends ConsumerState<TimetablePage> {
             _heading(
                 '课表',
                 week == null
-                    ? '点击课程可编辑'
-                    : '当前为第 $week 周，浅色课程本周不上；点击课程可编辑'),
+                    ? '点击课程可编辑。法定节假日不提醒上课'
+                    : '当前为第 $week 周，浅色课程本周不上；点击课程可编辑。法定节假日不提醒上课'),
             Wrap(spacing: 8, runSpacing: 8, children: [
               FilledButton.tonalIcon(
                   key: const ValueKey('timetable-image'),

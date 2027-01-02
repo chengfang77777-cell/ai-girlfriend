@@ -24,6 +24,7 @@ class CompanionSettings {
     this.pushToTalkKey = defaultPushToTalkKey,
     this.openMic = false,
     this.headphones = false,
+    this.micDevice = '',
     this.memory = true,
     this.paused = false,
     this.blockedApps = defaultBlockedApps,
@@ -103,6 +104,9 @@ class CompanionSettings {
 
   /// 戴着耳机：她说话时也继续听，可以直接打断她
   final bool headphones;
+
+  /// 用哪个麦克风（Windows 的设备编号）；空串是跟着系统默认走
+  final String micDevice;
 
   /// 长期记忆
   final bool memory;
@@ -330,6 +334,7 @@ class CompanionSettings {
       pushToTalkKey: read('ptt_key', defaultPushToTalkKey),
       openMic: read('open_mic', false),
       headphones: read('headphones', false),
+      micDevice: read('mic_device', ''),
       memory: read('memory', true),
       // 暂停只在本次运行内有效，重启后恢复陪伴
       paused: false,
@@ -376,6 +381,7 @@ class CompanionSettings {
     await storage.setSetting('${_prefix}ptt_key', pushToTalkKey);
     await storage.setSetting('${_prefix}open_mic', openMic);
     await storage.setSetting('${_prefix}headphones', headphones);
+    await storage.setSetting('${_prefix}mic_device', micDevice);
     await storage.setSetting('${_prefix}memory', memory);
     await storage.setSetting('${_prefix}blocked_apps', blockedApps);
     await storage.setSetting('${_prefix}game_apps', gameApps);
@@ -414,6 +420,7 @@ class CompanionSettings {
     int? pushToTalkKey,
     bool? openMic,
     bool? headphones,
+    String? micDevice,
     bool? memory,
     bool? paused,
     List<String>? blockedApps,
@@ -453,6 +460,7 @@ class CompanionSettings {
       pushToTalkKey: pushToTalkKey ?? this.pushToTalkKey,
       openMic: openMic ?? this.openMic,
       headphones: headphones ?? this.headphones,
+      micDevice: micDevice ?? this.micDevice,
       memory: memory ?? this.memory,
       paused: paused ?? this.paused,
       blockedApps: blockedApps ?? this.blockedApps,

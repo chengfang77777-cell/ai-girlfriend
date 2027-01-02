@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../../core/rooms.dart';
 import '../../data/storage_service.dart';
 import '../../data/user_profile.dart';
+import 'holidays.dart';
 
 /// 现实世界上下文：内置公历与 2025–2030 农历重要节日 + 可选城市 Open-Meteo 天气缓存。
 class WorldContext {
@@ -251,7 +252,7 @@ class WorldContext {
     }
   }
 
-  /// 构建可同步拼入 `buildSituation` 的现实背景短句（无节日且无缓存天气时为空）。
+  /// 构建可同步拼入 `buildSituation` 的现实背景短句（不过节、不放假、也没有缓存的天气时为空）。
   static String buildContextLine(StorageService? storage, {DateTime? now}) {
     final t = now ?? DateTime.now();
     final parts = <String>[];
@@ -259,6 +260,8 @@ class WorldContext {
     if (festivals.isNotEmpty) {
       parts.add('今天是${festivals.join('、')}');
     }
+    final holiday = Holidays.describe(t);
+    if (holiday.isNotEmpty) parts.add(holiday);
     final weather = cachedWeather(storage, now: t);
     if (weather != null) {
       parts.add(weather);

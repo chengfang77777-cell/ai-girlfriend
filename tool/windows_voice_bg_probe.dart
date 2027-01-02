@@ -127,8 +127,8 @@ class _MeteredBridge extends NoopDesktopBridge {
   @override
   Stream<Uint8List> get micChunks => _controller.stream;
   @override
-  Future<bool> micStart() async {
-    final ok = await inner.micStart();
+  Future<bool> micStart({String device = ''}) async {
+    final ok = await inner.micStart(device: device);
     _micOn = ok;
     log('micStart -> $ok');
     return ok;

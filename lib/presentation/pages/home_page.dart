@@ -247,7 +247,12 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
 
   @override
   void prepareVoiceReply(String text) {
-    if (!mounted || _studyMode || _sendsInFlight > 0) return;
+    if (!mounted) return;
+    if (_studyMode) {
+      _studyLink.prepare?.call(text);
+      return;
+    }
+    if (_sendsInFlight > 0) return;
     if (_ahead?.reply.matches(text) ?? false) return;
     unawaited(_thinkAhead(text));
   }
@@ -330,6 +335,16 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     VoiceLog.write('[提示] $message');
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  void sayAside(String line) {
+    final character = ref.read(currentCharacterProvider);
+    if (!mounted || character == null) return;
+    _reactionId = '${character.id}:${++_replyGeneration}';
+    _triggerAction('talk', 'neutral');
+    _showPetBubble(line);
+    _speakLine(character, line);
   }
 
   /// 朗读一句她说的话（音色选择规则与普通回复一致）。
@@ -757,6 +772,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     ref.read(voiceNotifierProvider.notifier).stop();
     _stopAvatarAudio();
     _cancelHighFive();
+    if (_studyMode) unawaited(_companion.settleStudyTalk());
     setState(() {
       _studyMode = !_studyMode;
       if (!_studyMode) _musicOpen = false;
@@ -1156,8 +1172,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
     _activeCancelToken = cancelToken;
     final replyWatch = Stopwatch()..start();
     var loggedFirstWords = false;
-    VoiceLog.write(
-        '[回复] 发出：${text.length > 30 ? '${text.substring(0, 30)}…' : text}');
+    VoiceLog.write('[回复] 发出：${text.length} 个字');
 
     final generation = ++_replyGeneration;
     final liveToken = ++_liveToken;
@@ -2100,6 +2115,10 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
             link: _studyLink,
             onSpeechBegin: _beginStudySpeech,
             onReplyMeta: _triggerAction,
+            background: (id, query) =>
+                _companion.studyBackground(id, query: query),
+            onTalked: _companion.studyTalked,
+            onCleared: _companion.forgetStudyTalk,
             onOpenMusic: () => setState(() {
               if (_musicOpen && _musicMinimized) {
                 _musicMinimized = false;
@@ -2632,6 +2651,7 @@ class _HomePageState extends ConsumerState<HomePage> implements CompanionHost {
                   action: _studioAction,
                   backgroundId: background.id,
                   roomName: Rooms.of(character)?.name,
+                  canCheer: Character.canCheer(character?.name),
                   capturing: _capturingPhoto,
                   onCameraPreset: (preset) {
                     setState(() => _studioCamera = preset);

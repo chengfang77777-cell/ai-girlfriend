@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/character.dart';
-import 'llm_provider.dart' show qwenFreeTierMessage;
+import 'llm_provider.dart' show isFreeTierExhausted, qwenFreeTierMessage;
 import 'speech_engine.dart';
 import 'storage_service.dart';
 import 'voice_profiles.dart';
@@ -143,7 +143,7 @@ class QwenSpeechSession implements SpeechSession {
   }
 
   static String _friendlyError(String code, String message) {
-    if (code.contains('FreeTierOnly')) return qwenFreeTierMessage;
+    if (isFreeTierExhausted('$code $message')) return qwenFreeTierMessage;
     if (message.contains('voice') || message.contains('411')) {
       return '这个音色暂时用不了，请在设置里重新生成音色';
     }

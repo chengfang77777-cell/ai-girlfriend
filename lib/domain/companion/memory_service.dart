@@ -1037,9 +1037,51 @@ class MemoryService {
     }
     final batch = pendingBatch(characterId, messages);
     if (batch.isEmpty) return false;
+    final done = await _consolidate(
+      characterId: characterId,
+      characterName: characterName,
+      batch: batch,
+      complete: complete,
+      screenDigest: screenDigest,
+      moveCursor: true,
+    );
+    if (done) {
+      _failedAt.remove(characterId);
+    } else {
+      _failedAt[characterId] = _clock();
+    }
+    return done;
+  }
+
+  /// 把陪学时说的话也整理进记忆。这些话不在聊天记录里，所以不挪 [CompanionMemory.cursorMs]。
+  /// 正在整理别的、或者没整理成时返回 false，过一会儿再来。
+  Future<bool> absorbStudyTalk({
+    required String characterId,
+    required String characterName,
+    required List<Message> talk,
+    required JsonCompleter complete,
+  }) async {
+    if (talk.isEmpty || _running.contains(characterId)) return false;
+    return _consolidate(
+      characterId: characterId,
+      characterName: characterName,
+      batch: talk,
+      complete: complete,
+      scene: '学习时',
+    );
+  }
+
+  Future<bool> _consolidate({
+    required String characterId,
+    required String characterName,
+    required List<Message> batch,
+    required JsonCompleter complete,
+    String screenDigest = '',
+    String scene = '',
+    bool moveCursor = false,
+  }) async {
     _running.add(characterId);
     final clears = _clears[characterId] ?? 0;
-    var done = false;
     try {
       final memory = load(characterId);
       final pinned = memory.facts.where((fact) => fact.pinned).toList();
@@ -1067,7 +1109,7 @@ class MemoryService {
       }
       user
         ..writeln()
-        ..writeln('下面是我和$characterName之间新增的对话（$day）：')
+        ..writeln('下面是我$scene和$characterName之间新增的对话（$day）：')
         ..writeln(transcript);
       if (screenDigest.trim().isNotEmpty) {
         user
@@ -1128,19 +1170,16 @@ class MemoryService {
                 : latest.summary,
             facts: _applyChanges(latest.facts, auto, parsed),
             diary: diary,
-            cursorMs: batch.last.timestamp.millisecondsSinceEpoch,
+            cursorMs: moveCursor
+                ? batch.last.timestamp.millisecondsSinceEpoch
+                : null,
           ));
-      return done = true;
+      return true;
     } catch (error) {
       debugPrint('[Memory] consolidate failed: $error');
       return false;
     } finally {
       _running.remove(characterId);
-      if (done) {
-        _failedAt.remove(characterId);
-      } else {
-        _failedAt[characterId] = _clock();
-      }
     }
   }
 
